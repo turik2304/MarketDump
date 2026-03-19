@@ -1,0 +1,51 @@
+flowchart LR
+    subgraph external["External Sources"]
+        bybit["Bybit"]
+        santiment["Santiment"]
+        telegram["Telegram"]
+    end
+
+    subgraph collectors["Collectors"]
+        bybit_collector["Bybit Collector"]
+        santiment_collector["Santiment Collector"]
+        telegram_collector["Telegram Collector"]
+    end
+
+    subgraph core["Core Contracts"]
+        market_event["MarketEvent"]
+        data_collector["DataCollector"]
+        event_bus["EventBus"]
+        repositories["Repository Interfaces"]
+        decision_engine["DecisionEngine"]
+        risk_manager["RiskManager"]
+        trade_executor["TradeExecutor"]
+        ai_provider["AiAnalysisProvider"]
+    end
+
+    subgraph runtime["Runtime Modules"]
+        pipeline["Analysis Pipeline"]
+        ai_engine["AI Engine"]
+        strategy["Strategy Engine"]
+        storage["Storage"]
+    end
+
+    bybit --> bybit_collector
+    santiment --> santiment_collector
+    telegram --> telegram_collector
+
+    bybit_collector --> market_event
+    santiment_collector --> market_event
+    telegram_collector --> market_event
+
+    market_event --> event_bus
+    event_bus --> pipeline
+    event_bus --> storage
+
+    pipeline --> ai_engine
+    ai_engine --> strategy
+    strategy --> risk_manager
+    risk_manager --> decision_engine
+    decision_engine --> trade_executor
+
+    storage --> repositories
+    ai_engine --> ai_provider

@@ -1,0 +1,9 @@
+flowchart LR
+    core["1. Core"] --> pipeline["2. Pipeline"]
+    pipeline --> storage["3. Storage"]
+    storage --> bybit["4. Bybit Collector"]
+    bybit --> ai["5. AI Engine"]
+    ai --> strategy["6. Strategy and Risk"]
+    strategy --> santiment["7. Santiment"]
+    santiment --> telegram["8. Telegram"]
+    telegram --> learning["9. Learning and RAG"]

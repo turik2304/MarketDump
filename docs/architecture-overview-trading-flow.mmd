@@ -1,0 +1,20 @@
+flowchart TD
+    incoming["Incoming Market Events"] --> normalize["Normalize to MarketEvent"]
+    normalize --> store["Store Raw Events"]
+    normalize --> batch["Batch Relevant Context"]
+
+    batch --> analyze["AI Analysis"]
+    analyze --> signals["Structured Signals"]
+    signals --> consensus["Consensus Check"]
+
+    consensus -->|Weak| skip["Log and Skip"]
+    consensus -->|Strong Enough| risk["Risk Assessment"]
+
+    risk -->|Rejected| block["Log and Skip"]
+    risk -->|Approved| size["Position Sizing"]
+
+    size --> decide["Create TradingDecision"]
+    decide --> execute["Paper or Live Execution"]
+    execute --> outcome["Track Outcome"]
+    outcome --> learn["RAG and Performance Feedback"]
+    learn --> analyze
