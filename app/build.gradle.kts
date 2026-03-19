@@ -1,0 +1,23 @@
+plugins {
+    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.serialization)
+    application
+}
+
+kotlin {
+    jvmToolchain(17)
+}
+
+application {
+    mainClass.set("com.marketdump.ApplicationKt")
+}
+
+dependencies {
+    implementation(project(":core"))
+    implementation(libs.kotlin.logging)
+    implementation(libs.slf4j.api)
+    implementation(libs.koin.core)
+    runtimeOnly(libs.logback.classic)
+
+    testImplementation(libs.junit.jupiter)
+}
