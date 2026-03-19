@@ -1,7 +1,7 @@
 package com.marketdump.core.model
 
-import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 
 /**
  * Normalized output produced by an AI analysis provider.

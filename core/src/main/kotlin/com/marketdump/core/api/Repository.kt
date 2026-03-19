@@ -4,7 +4,7 @@ import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.MarketEvent
 import com.marketdump.core.model.TradingDecision
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 
 /**
  * Persistence boundary for raw market events.

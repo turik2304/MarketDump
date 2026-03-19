@@ -1,7 +1,7 @@
 package com.marketdump.core.util
 
 import java.util.Locale
-import kotlinx.datetime.Instant
+import kotlin.time.Instant
 
 /**
  * Returns the trimmed value or `null` when it is blank.

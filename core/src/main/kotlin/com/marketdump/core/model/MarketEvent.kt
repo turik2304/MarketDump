@@ -1,7 +1,7 @@
 package com.marketdump.core.model
 
-import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
+import kotlin.time.Instant
 
 /**
  * Unified event model emitted by all collectors and consumed by storage, analysis, and strategy layers.
