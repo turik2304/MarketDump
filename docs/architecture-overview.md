@@ -7,6 +7,7 @@ For the full rationale and design decisions, see:
 - `docs/adr/002-santiment-integration.md`
 - `docs/adr/003-bybit-integration.md`
 - `docs/adr/004-telegram-integration.md`
+- test msg
 
 ## High-Level System View
 
