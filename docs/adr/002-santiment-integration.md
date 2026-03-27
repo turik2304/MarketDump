@@ -1,27 +1,81 @@
-# ADR-002: Santiment API Integration
-
-**Status:** Proposed  
-**Date:** 2026-02-22  
-**Authors:** Artur Sibagatullin  
-**Parent ADR:** [ADR-001: System Architecture](001-system-architecture.md)
-
 ---
+status: draft
+date: 2026-03-27
+authors: Artur Sibagatullin
+deciders: Artur Sibagatullin
+---
+
+# ADR-002: Santiment GraphQL Integration for On-Chain, Social, and Development Analytics
+
+**Parent ADR:** [ADR-001: System Architecture](001-system-architecture.md)
 
 ## 1. Context
 
-Santiment is the primary source of on-chain, social, and development data for MarketDump. We use the **Business Max ($399/month)** plan for real-time access without delays. This ADR describes: which metrics we fetch, why each is needed, how to interpret them, what polling frequency to use, and how all of this is converted into trading signals.
+Santiment is the primary source of on-chain, social, and development data for MarketDump. We use **Business Max ($399/mo)** for real-time access without delays. This ADR describes: which metrics we fetch, polling strategy, composite signal detection, and how signals feed into the self-teaching loop.
 
 **References:**
-- API Endpoint: `https://api.santiment.net/graphql`
+- API: `https://api.santiment.net/graphql`
 - GraphiQL: https://api.santiment.net/graphiql
-- Documentation: https://academy.santiment.net/sanapi
-- Metrics Catalog: https://academy.santiment.net/metrics
-- Fetching Metrics: https://academy.santiment.net/sanapi/fetching-metrics
-- Common Queries: https://academy.santiment.net/sanapi/common-queries
+- Docs: https://academy.santiment.net/sanapi
+- Metrics: https://academy.santiment.net/metrics
+
+**Cost of inaction:** Without on-chain data, the system relies solely on price action — the same information available to every retail trader. On-chain metrics (whale movements, exchange flows, MVRV) provide alpha that price charts alone cannot.
+
+**Success metric:** Santiment-derived composite signals must improve decision quality vs a price/volume-only baseline. If a metric category does not demonstrably improve outcomes after 90 days, it should be pruned to reduce cost and noise.
 
 ---
 
-## 2. Authentication
+## 2. Decision Drivers
+
+1. **Real-time data access** — 30-day lag on cheaper plans is unusable for automated trading.
+2. **API budget efficiency** — 80K calls/month must cover 10 assets × 43 metrics × multiple frequencies.
+3. **Signal quality over quantity** — Individual metrics produce noise; composite signals are more reliable.
+4. **Calibratable confidence** — Thresholds must be adjustable based on empirical accuracy, not hardcoded.
+5. **Graceful degradation** — System must continue with stale data if API unavailable.
+6. **Dynamic asset tracking** — Asset list should support promotion/demotion based on market activity.
+7. **Temporal alignment** — Each metric category must declare freshness, lag, and valid decision horizon to prevent misleading composites.
+
+---
+
+## 3. Options Considered
+
+### Option A: Raw Metric Forwarding
+
+Fetch metrics, forward raw values to AI engine. No signal detection in the module.
+
+### Option B: Composite Signals with Static Thresholds (original implementation)
+
+Rule-based detection with hardcoded sigma thresholds and confidence scores.
+
+### Option C: Composite Signals with Self-Calibrating Thresholds
+
+Same rules, but thresholds loaded from a calibration store updated by the self-teaching loop.
+
+### Comparison
+
+| Driver | A: Raw Forwarding | B: Static Thresholds | C: Self-Calibrating |
+|---|---|---|---|
+| Real-time access | Same | Same | Same |
+| API efficiency | Same batching | Same batching | Same batching |
+| Signal quality | LLM-dependent, inconsistent | Good but static | Adapts to changing conditions |
+| Calibratable confidence | N/A | Hardcoded weights | Weights evolve from outcomes |
+| Graceful degradation | Same | Same | Same + falls back to defaults |
+| Dynamic assets | Same | Hardcoded list | Adjusts based on signal quality |
+| Temporal alignment | N/A | Not enforced | Can enforce per-category |
+
+---
+
+## 4. Decision
+
+**Option C: Composite Signal Detection with Self-Calibrating Thresholds.**
+
+Current 6-rule composite signal detection with a calibration layer. Thresholds and confidence weights loaded from calibration store, updated by the self-teaching loop (ADR-001 §11). Current hardcoded values become defaults for cold start.
+
+**Migration path:** Defaults → calibration store starts empty → system uses defaults → as outcomes accumulate, learning subsystem writes updated thresholds → signal detector reads from store, falls back to defaults if empty.
+
+---
+
+## 5. Authentication
 
 ```
 POST https://api.santiment.net/graphql
@@ -30,455 +84,169 @@ Headers:
   Authorization: Apikey <SANTIMENT_API_KEY>
 ```
 
-The API key is created in the Santiment personal account. It is stored in `core/config/ApiKeys.kt` as `ApiKeys.SANTIMENT_API_KEY` (see ADR-001, Section 11.3). The file is in `.gitignore`.
+Key stored in `core/config/ApiKeys.kt` (in `.gitignore`).
 
 ---
 
-## 3. GraphQL API Structure
+## 6. GraphQL API Structure
 
-### 3.1 Core Queries
+### 6.1 Core Queries
 
 | Query | Purpose |
 |-------|---------|
 | `getMetric(metric: "...")` | Main query — fetch any metric |
-| `allProjects` | List of all supported projects (slug, name, ticker) |
-| `allProjectsByFunction(function: $fn)` | Filter projects by dynamic condition |
-| `projectBySlug(slug: "...")` | Detailed information about a specific project |
-| `historicalBalance(...)` | Historical balance of a specific wallet |
-| `topHoldersPercentOfTotalSupply(...)` | Concentration among large holders |
+| `allProjects` | List all supported projects |
+| `projectBySlug(slug: "...")` | Project details |
+| `topHoldersPercentOfTotalSupply(...)` | Large holder concentration |
 
-### 3.2 Subfields for `getMetric`
+### 6.2 Subfields for `getMetric`
 
-| Subfield | Description | When to Use |
-|----------|-------------|-------------|
-| `timeseriesData` | Time series (datetime + value) | Primary — historical and current data |
-| `aggregatedTimeseriesData` | Single aggregated value for period | Quick checks, screeners |
-| `histogramData` | Distribution (e.g., by balances) | Supply distribution analysis |
-| `metadata` | Metric information (availableSlugs, intervals, etc.) | Initialization, validation |
+| Subfield | Use |
+|----------|-----|
+| `timeseriesData` | Primary — historical and current data |
+| `aggregatedTimeseriesData` | Quick checks, screeners |
+| `histogramData` | Supply distribution analysis |
+| `metadata` | Initialization, validation |
 
-### 3.3 Available Intervals
+### 6.3 Intervals
 
-| Interval | Notation | Minimum Plan |
-|----------|----------|--------------|
+| Interval | Notation | Min Plan |
+|----------|----------|----------|
 | 5 minutes | `5m` | Business Max |
 | 1 hour | `1h` | Business Max |
 | 8 hours | `8h` | Business Max |
 | 1 day | `1d` | Free |
 | 1 week | `1w` | Free |
 
-For our strategy (medium-term, checking every 4 hours), the primary intervals are: **`1h`** and **`1d`**.
+Primary intervals for our strategy: `1h` and `1d`.
 
 ---
 
-## 4. Metrics: Complete Catalog
+## 7. Metrics Catalog (43 metrics, 10 categories)
 
-### 4.1 Category: On-Chain Activity
+### 7.1 On-Chain Activity
 
-These metrics show the actual usage of the blockchain — how many addresses are active, what transaction volume passes through. Growth in activity = growth in real demand.
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `daily_active_addresses` | Unique active addresses/day | DAA↑ + price stable = bullish divergence | `1d` |
+| `transaction_volume` | Total on-chain transfer volume | Analyzed with other metrics | `1d` |
+| `velocity` | Times each token changed hands | High = speculation, Low = HODL | `1d` |
 
-#### 4.1.1 `daily_active_addresses`
-- **What:** Number of unique addresses participating in transactions per day
-- **Why:** Proxy for real demand on the network. DAA growth with stable price = bullish divergence (price will catch up). DAA decline with rising price = bearish divergence (growth is unsustainable)
-- **Interval:** `1d`
-- **Signal:**
-  - DAA rising + price stable → **accumulation, bullish**
-  - DAA falling + price rising → **speculative growth, bearish warning**
-  - DAA and price rising together → **healthy trend**
+### 7.2 Exchange Flow
 
-```graphql
-{
-  getMetric(metric: "daily_active_addresses") {
-    timeseriesData(
-      slug: "bitcoin"
-      from: "utc_now-30d"
-      to: "utc_now"
-      interval: "1d"
-    ) { datetime value }
-  }
-}
-```
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `exchange_inflow` | Tokens sent to exchanges | Spike = sell pressure (bearish) | `1h`, `1d` |
+| `exchange_outflow` | Tokens withdrawn from exchanges | Large outflow = accumulation (bullish) | `1h`, `1d` |
+| `exchange_balance` | Total balance on exchanges | Declining = long-term accumulation | `1d` |
+| `exchange_inflow_per_exchange` | Per-exchange flow breakdown | Track Bybit specifically | `1d` |
+| `exchange_outflow_per_exchange` | Per-exchange outflow | Track where accumulation happens | `1d` |
 
-#### 4.1.2 `transaction_volume`
-- **What:** Total volume of tokens moved across the network for the period
-- **Why:** Shows how much real value is transferred through the network. Large volume = high activity (can be either buy or sell pressure)
-- **Interval:** `1d`
-- **Signal:** Analyzed in conjunction with other metrics (direction of flows, NVT)
+### 7.3 Whale Activity
 
-#### 4.1.3 `velocity`
-- **What:** Average number of times each token changed hands during the period
-- **Why:** High velocity = token is frequently traded (speculation). Low = HODL sentiment
-- **Interval:** `1d`
-- **Signal:**
-  - Rising velocity + price increase → **speculative overheating**
-  - Low velocity + accumulation → **smart money accumulation**
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `whale_transaction_count` | Transactions > $100K | Combined with flow direction | `1h`, `1d` |
+| `topHoldersPercentOfTotalSupply` | Top-N holder concentration | Rising = accumulation | `1d` |
 
----
+### 7.4 Valuation
 
-### 4.2 Category: Exchange Flow
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `mvrv_usd` | Market Value / Realized Value | >3.5 overbought, <1.0 undervalued (BTC thresholds; altcoins differ) | `1d` |
+| `mvrv_usd_intraday` | MVRV with hourly updates | More responsive | `1h` |
+| `nvt_ratio` | Network Value / Transactions | High = overvalued vs usage | `1d` |
 
-The most valuable category for short-term trading. When whales send tokens to an exchange — they prepare to sell. When they withdraw — they plan to hold.
+### 7.5 Supply & Profitability
 
-#### 4.2.1 `exchange_inflow`
-- **What:** Volume of tokens sent to exchange wallets
-- **Why:** **Direct indicator of sell pressure.** Large inflow = someone is preparing a major sale
-- **Interval:** `1h` (critical), `1d` (trend)
-- **Signal:**
-  - Sharp inflow spike → **bearish, readiness to sell**
-  - Continuously rising inflow → **distribution, bearish trend**
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `percent_of_total_supply_on_exchanges` | % supply on exchanges | Declining correlates with price increases | `1d` |
+| `supply_in_profit` | % supply currently in profit | >95% euphoria, <50% capitulation | `1d` |
+| `network_realized_profit_loss` | Avg P&L of moved coins | Large loss = capitulation bottom | `1d` |
 
-```graphql
-{
-  getMetric(metric: "exchange_inflow") {
-    timeseriesData(
-      slug: "bitcoin"
-      from: "utc_now-7d"
-      to: "utc_now"
-      interval: "1h"
-    ) { datetime value }
-  }
-}
-```
+### 7.6 Token Age & Dormancy
 
-#### 4.2.2 `exchange_outflow`
-- **What:** Volume of tokens withdrawn from exchanges
-- **Why:** **Direct indicator of accumulation.** Withdrawal from exchanges = intention to hold long-term
-- **Interval:** `1h`, `1d`
-- **Signal:**
-  - Large outflow → **bullish, accumulation**
-  - Outflow exceeds inflow for extended period → **supply squeeze, strong bullish**
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `age_consumed` | Coin-days destroyed | Spikes precede major moves | `1d` |
+| `dormant_circulation_365d` | Year+ dormant coins moved | OG/institutional activity | `1d` |
+| `mean_coin_age` | Average coin age | Dropping = "hot" market | `1d` |
 
-#### 4.2.3 `exchange_balance` (= `supply_on_exchanges`)
-- **What:** Total balance of tokens on all tracked exchanges
-- **Why:** Balance trend. Declining balance = long-term accumulation
-- **Interval:** `1d`
-- **Signal:**
-  - Declining exchange balance over weeks → **strong bullish on medium-term**
-  - Rising exchange balance → **distribution, potentially bearish**
+### 7.7 Social Metrics
 
-#### 4.2.4 `exchange_inflow_per_exchange` / `exchange_outflow_per_exchange`
-- **What:** Flows broken down by specific exchanges
-- **Why:** Determine WHICH exchange is receiving/losing coins. If our trades are on Bybit — we're interested in Bybit flow
-- **Interval:** `1d`
+Santiment parses 3M+ messages/month from Telegram, Twitter, Reddit, BitcoinTalk, Discord, 4chan.
+
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `social_volume_total` | Mentions across platforms | Spike + price↑ = FOMO top | `1h`, `1d` |
+| `social_dominance_total` | Share of crypto discussion | >2x avg = heightened interest | `1d` |
+| `sentiment_volume_consumed_total` | Positive minus negative mentions | Crowd sentiment direction | `1h`, `1d` |
+| `weighted_sentiment_total` | Volume-weighted sentiment | Best sentiment metric (contrarian signals) | `1h`, `1d` |
+
+### 7.8 Development Activity
+
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `dev_activity` | Filtered GitHub events | Decline = red flag | `1d` |
+| `dev_activity_contributors_count` | Unique contributors | More reliable than commit count | `1d`, `1w` |
+
+### 7.9 Derivatives
+
+| Metric | What | Signal | Interval |
+|--------|------|--------|----------|
+| `funding_rate_busd` | Futures funding rate | Extreme positive = longs overheated | `8h` |
+| `open_interest` | Total open futures positions | OI↑ + price↑ = strong trend | `5m`, `1h` |
+
+### 7.10 Holder Distribution
+
+Key groups tracked: `holders_distribution_100_to_1000` (whales), `holders_distribution_1000_to_10000` (large whales), `holders_distribution_10000_to_100000` (mega-whales/institutions), and select retail groups.
+
+**Metric pruning rule:** If a metric category does not improve signal quality after 90 days of tracking, it should be removed to reduce API cost and noise. The signal set should not only grow.
 
 ---
 
-### 4.3 Category: Whale Activity
+## 8. Tracked Assets
 
-Whales move the market. Their behavior is a leading indicator.
+### 8.1 Tier 1 — Always Tracked (complete metrics)
 
-#### 4.3.1 `whale_transaction_count`
-- **What:** Number of transactions > $100K (or other threshold) for the period
-- **Why:** Sharp growth in whale transactions precedes large price movements
-- **Interval:** `1h`, `1d`
-- **Signal:**
-  - Whale tx spike + exchange inflow → **bearish, whale preparing to sell**
-  - Whale tx spike + exchange outflow → **bullish, whale accumulating**
-  - Whale tx spike with no clear direction → **alert, watch development**
+| Slug | Ticker | Rationale |
+|------|--------|-----------|
+| `bitcoin` | BTC | Market foundation |
+| `ethereum` | ETH | DeFi/L2 ecosystem |
 
-```graphql
-{
-  getMetric(metric: "whale_transaction_count_100k_usd_to_inf") {
-    timeseriesData(
-      slug: "bitcoin"
-      from: "utc_now-7d"
-      to: "utc_now"
-      interval: "1d"
-    ) { datetime value }
-  }
-}
-```
+### 8.2 Tier 2 — Active Tracking (primary metrics, no holder distribution)
 
-#### 4.3.2 `topHoldersPercentOfTotalSupply`
-- **What:** Percentage of total supply owned by top-N holders
-- **Why:** Rising concentration among top wallets = accumulation. Falling = distribution
-- **Interval:** `1d`
-- **Query:** Separate query, not through `getMetric`
+| Slug | Ticker |
+|------|--------|
+| `solana` | SOL |
+| `binancecoin` | BNB |
+| `ripple` | XRP |
+| `cardano` | ADA |
+| `avalanche` | AVAX |
+| `chainlink` | LINK |
 
-```graphql
-{
-  topHoldersPercentOfTotalSupply(
-    slug: "bitcoin"
-    from: "utc_now-30d"
-    to: "utc_now"
-    numberOfHolders: 10
-  ) {
-    datetime
-    inExchanges
-    outsideExchanges
-    inExchangesPercent
-    outsideExchangesPercent
-  }
-}
-```
+### 8.3 Tier 3 — Monitoring (social + price only)
+
+Dynamic list from top-20 by market cap, excluding already tracked. Updated weekly via `allProjectsByFunction`.
+
+### 8.4 Dynamic Promotion/Demotion
+
+- If `social_dominance` or `whale_transaction_count` spikes sharply for Tier 3 → auto-promote to Tier 2 for 48h.
+- Self-teaching loop can recommend demotion of consistently low-signal assets.
 
 ---
 
-### 4.4 Category: Valuation
+## 9. Polling Strategy & API Budget
 
-Metrics that help determine if an asset is overvalued or undervalued.
+### 9.1 Limits
 
-#### 4.4.1 `mvrv_usd` (MVRV Ratio)
-- **What:** Market Value / Realized Value. Compares current market capitalization with the average purchase price of all holders
-- **Why:** **Historically the best indicator of tops/bottoms.** If MVRV > 1, the average holder is in profit. The higher — the greater the temptation to lock in profits
-- **Interval:** `1d`
-- **Signal (for Bitcoin):**
-  - MVRV > 3.5 → **heavily overbought, sell zone**
-  - MVRV 2.0-3.5 → **overbought, caution**
-  - MVRV 1.0-2.0 → **neutral zone**
-  - MVRV < 1.0 → **undervalued, buy zone**
-  - MVRV < 0.7 → **deep undervaluation, strong buy signal**
+- 80,000 API calls/month ≈ 2,666/day ≈ 111/hour
+- 4,000 calls/minute (burst)
 
-**IMPORTANT:** Threshold values differ for different assets. For altcoins, thresholds are typically lower.
+### 9.2 Batching
 
-```graphql
-{
-  getMetric(metric: "mvrv_usd") {
-    timeseriesData(
-      slug: "bitcoin"
-      from: "utc_now-365d"
-      to: "utc_now"
-      interval: "1d"
-    ) { datetime value }
-  }
-}
-```
-
-#### 4.4.2 `mvrv_usd_intraday`
-- **What:** MVRV with more frequent updates than 1 day
-- **Why:** For more responsive reaction to changes
-- **Interval:** `1h`
-
-#### 4.4.3 `nvt_ratio` (NVT — Network Value to Transactions)
-- **What:** Crypto equivalent of P/E ratio. Market Cap / Transaction Volume
-- **Why:** High NVT = network is overvalued relative to its usage
-- **Interval:** `1d`
-- **Signal:**
-  - NVT rising with rising price → **speculative growth, bearish warning**
-  - NVT declining → **price growth backed by real usage**
-
----
-
-### 4.5 Category: Supply & Profitability
-
-#### 4.5.1 `percent_of_total_supply_on_exchanges`
-- **What:** Percentage of total supply located on exchanges
-- **Why:** Long-term trend. Historically, a decrease in % on exchanges correlates with price increases
-- **Interval:** `1d`
-
-#### 4.5.2 `supply_in_profit`
-- **What:** Percentage of supply that is currently in profit (last move price < current price)
-- **Why:** Extreme values signal tops/bottoms
-- **Interval:** `1d`
-- **Signal:**
-  - Supply in profit > 95% → **euphoria, sell zone**
-  - Supply in profit < 50% → **capitulation, buy zone**
-
-#### 4.5.3 `network_realized_profit_loss`
-- **What:** Average profit/loss of coins that moved on a given day (sale price vs purchase price)
-- **Why:** Shows whether participants are locking in profits or losses
-- **Interval:** `1d`
-- **Signal:**
-  - Large realized profit → **potential peak (profit-taking)**
-  - Large realized loss → **capitulation, potential bottom**
-  - Switch from loss to profit → **trend reversal**
-
----
-
-### 4.6 Category: Token Age & Dormancy
-
-These metrics show whether "old" coins are moving. When long-term holders start moving coins — it's a serious signal.
-
-#### 4.6.1 `age_consumed`
-- **What:** Quantity of "coin-days" destroyed when coins move. If a coin sat for 100 days and then moved — that's 100 coin-days consumed
-- **Why:** **One of the best predictive indicators.** Spikes often precede significant price movements
-- **Interval:** `1d`
-- **Signal:**
-  - Giant age_consumed spike → **something big is coming, large players moving old coins**
-  - Combined with exchange inflow → **bearish (old hands selling)**
-  - Combined with exchange outflow → **reorganization, neutral**
-
-```graphql
-{
-  getMetric(metric: "age_consumed") {
-    timeseriesData(
-      slug: "bitcoin"
-      from: "utc_now-30d"
-      to: "utc_now"
-      interval: "1d"
-    ) { datetime value }
-  }
-}
-```
-
-#### 4.6.2 `dormant_circulation_365d`
-- **What:** Number of unique tokens that were inactive >= 365 days but moved in this period
-- **Why:** If year-old dormant coins start moving — likely OG investors or institutions
-- **Interval:** `1d`
-- **Variants:** `dormant_circulation_90d`, `dormant_circulation_180d`, `dormant_circulation_365d`, `dormant_circulation_2y`, `dormant_circulation_5y`
-
-#### 4.6.3 `mean_coin_age` / `mean_dollar_invested_age`
-- **What:** Average age (in days) of coins/investments on the network
-- **Why:** When mean age drops — active movements occur, market is "hot". When rising — HODL phase
-- **Interval:** `1d`
-
----
-
-### 4.7 Category: Social Metrics
-
-Santiment parses **3+ million messages/month** from: Telegram, Twitter, Reddit, BitcoinTalk, Discord, 4chan.
-
-#### 4.7.1 `social_volume_total`
-- **What:** Number of documents (messages, posts, tweets) mentioning the asset
-- **Why:** Sharp social volume growth often coincides with local tops (retail FOMO)
-- **Interval:** `1h`, `1d`
-- **Signal:**
-  - Sharp social volume spike + price increase → **FOMO, potential local top**
-  - Low social volume + price increase → **quiet accumulation, bullish**
-  - Social volume spike + price decline → **panic, potential bottom**
-
-```graphql
-{
-  getMetric(metric: "social_volume_total") {
-    timeseriesData(
-      slug: "bitcoin"
-      from: "utc_now-7d"
-      to: "utc_now"
-      interval: "1h"
-    ) { datetime value }
-  }
-}
-```
-
-#### 4.7.2 `social_dominance_total`
-- **What:** Share of discussions of this asset from total crypto discussions (%)
-- **Why:** If altcoin sharply gains social dominance — signal of heightened interest
-- **Interval:** `1d`
-- **Signal:**
-  - Social dominance > 2x average → **heightened interest, possible pump**
-  - BTC social dominance rising → **risk-off, altcoins may fall**
-
-#### 4.7.3 `sentiment_volume_consumed_total`
-- **What:** Difference between positive and negative mentions
-- **Why:** Direction of crowd sentiment
-- **Interval:** `1h`, `1d`
-
-#### 4.7.4 `weighted_sentiment_total`
-- **What:** Sentiment weighted by mention volume. Accounts for both direction and quantity
-- **Why:** **Best metric for sentiment analysis.** More resilient to noise than raw sentiment
-- **Interval:** `1h`, `1d`
-- **Signal (contrarian!):**
-  - Extremely positive weighted sentiment → **contrarian bearish (market too optimistic)**
-  - Extremely negative weighted sentiment → **contrarian bullish (market too pessimistic)**
-
----
-
-### 4.8 Category: Development Activity
-
-#### 4.8.1 `dev_activity`
-- **What:** Number of GitHub events (commits, PRs, issues, comments), filtered from "noise" (bot commits, forks, etc.)
-- **Why:** Shows real development activity of the project. Decline in dev_activity is a red flag
-- **Interval:** `1d`
-- **Signal:**
-  - Stable/rising dev_activity → **fundamentally healthy project**
-  - Sharp dev_activity decline → **WARNING: team losing interest**
-  - dev_activity doesn't correlate with price, but correlates with long-term viability
-
-#### 4.8.2 `dev_activity_contributors_count`
-- **What:** Number of unique contributors for the period
-- **Why:** One developer can generate many commits. Growing number of contributors is a more reliable signal
-- **Interval:** `1d`, `1w`
-
----
-
-### 4.9 Category: Derivatives
-
-#### 4.9.1 `funding_rate_busd`
-- **What:** Funding rate of perpetual futures contracts. Positive = longs pay shorts, Negative = shorts pay longs
-- **Why:** Shows which direction the derivatives market is leaning
-- **Interval:** `8h` (standard funding cycle)
-- **Signal:**
-  - Extremely positive funding → **market overheated with longs, bearish (expect liquidation cascade)**
-  - Extremely negative funding → **market overheated with shorts, bullish (short squeeze)**
-  - Neutral → **balance**
-
-```graphql
-{
-  getMetric(metric: "funding_rate_busd") {
-    timeseriesData(
-      slug: "bitcoin"
-      from: "utc_now-7d"
-      to: "utc_now"
-      interval: "8h"
-    ) { datetime value }
-  }
-}
-```
-
-#### 4.9.2 `open_interest`
-- **What:** Total value of open futures/perpetual positions
-- **Why:** Rising OI + rising price = new money entering (strong trend). Rising OI + falling price = shorts pushing
-- **Interval:** `5m`, `1h`
-- **Signal:**
-  - OI rising + price rising → **strong bullish trend, new buyers**
-  - OI rising + price falling → **rise in short positions, bearish**
-  - OI drops sharply → **mass position closing (liquidations), volatility**
-
----
-
-### 4.10 Category: Holder Distribution
-
-#### 4.10.1 `holders_distribution_*`
-- **What:** Number of addresses in each balance group
-- **Why:** Track which investor categories are accumulating/selling
-- **Metric Variants:**
-
-| Metric | Group | Who |
-|--------|-------|-----|
-| `holders_distribution_0_to_0.001` | 0 - 0.001 BTC | Dust, bots |
-| `holders_distribution_0.001_to_0.01` | 0.001 - 0.01 BTC | Micro-investors |
-| `holders_distribution_0.01_to_0.1` | 0.01 - 0.1 BTC | Small retail |
-| `holders_distribution_0.1_to_1` | 0.1 - 1 BTC | Retail |
-| `holders_distribution_1_to_10` | 1 - 10 BTC | Large retail |
-| `holders_distribution_10_to_100` | 10 - 100 BTC | Small whales |
-| `holders_distribution_100_to_1000` | 100 - 1K BTC | Whales |
-| `holders_distribution_1000_to_10000` | 1K - 10K BTC | Large whales |
-| `holders_distribution_10000_to_100000` | 10K - 100K BTC | Mega-whales, institutions |
-
-- **Interval:** `1d`
-- **Signal:**
-  - Rise in addresses in 100-1000 BTC + retail decline → **smart money accumulation, bullish**
-  - Rise in retail (0.001-0.1) + large decline → **distribution, bearish**
-
----
-
-## 5. Polling Strategy and API Call Budget
-
-### 5.1 Business Max Limits
-
-- **80,000 API calls/month** ≈ 2,666 calls/day ≈ 111 calls/hour
-- **4,000 calls/minute** (burst)
-
-### 5.2 Polling Schedule
-
-| Category | Metrics | Assets | Polling Interval | Calls/day |
-|----------|---------|--------|------------------|-----------|
-| Exchange Flow | 3 (inflow, outflow, balance) | 10 | every 1 hour | 720 |
-| Whale Activity | 2 (whale_tx, top_holders) | 10 | every 4 hours | 120 |
-| Valuation | 3 (mvrv, mvrv_intraday, nvt) | 10 | every 4 hours | 180 |
-| Social | 4 (volume, dominance, sentiment, weighted) | 10 | every 2 hours | 480 |
-| On-Chain Activity | 3 (daa, tx_volume, velocity) | 10 | every 4 hours | 180 |
-| Supply/Profit | 3 (supply_on_exch, supply_in_profit, nrpl) | 10 | every 4 hours | 180 |
-| Token Age | 3 (age_consumed, dormant_365d, mean_age) | 10 | every 1 day | 30 |
-| Development | 2 (dev_activity, contributors) | 10 | every 1 day | 20 |
-| Derivatives | 2 (funding_rate, open_interest) | 10 | every 1 hour | 480 |
-| Distribution | 5 groups (key) | 5 | every 1 day | 25 |
-| **TOTAL** | | | | **~2,415** |
-
-**Buffer:** ~250 calls/day for ad-hoc queries, deep analysis, errors, and retries.
-
-### 5.3 Batching Strategy
-
-Santiment GraphQL allows multiple queries in a single HTTP call:
+One HTTP request counts as one API call even with multiple metrics:
 
 ```graphql
 {
@@ -492,254 +260,164 @@ Santiment GraphQL allows multiple queries in a single HTTP call:
       datetime value
     }
   }
-  socialVolume: getMetric(metric: "social_volume_total") {
-    timeseriesData(slug: "bitcoin", from: "utc_now-1d", to: "utc_now", interval: "1h") {
-      datetime value
-    }
-  }
 }
 ```
 
-**One HTTP request counts as one API call**, even if it contains multiple metrics. This is critical for conserving quota.
+### 9.3 Budget with Batching
 
-**Strategy:**
-- Group metrics of one slug in one request
-- For 10 assets × 1 hour: ~10 requests instead of 30
+| Frequency | Requests/day |
+|-----------|-------------|
+| Hourly (exchange flow + derivatives + social) | 240 |
+| Every 4h (whale + valuation + on-chain + supply) | 60 |
+| Daily (age + dev + distribution) | 15 |
+| **Total** | **~315** |
 
-### 5.4 Optimized Budget with Batching
-
-| Frequency | Requests (with batching) | Calls/day |
-|-----------|-------------------------|-----------|
-| Every hour (exchange flow + derivatives + social) | 10 slugs × 24h | 240 |
-| Every 4 hours (whale + valuation + on-chain + supply) | 10 slugs × 6 | 60 |
-| Daily (age + dev + distribution) | 10-15 requests × 1 | 15 |
-| **TOTAL with batching** | | **~315** |
-
-With batching we spend **~315 calls/day** instead of 2,415 — **88% buffer** for deep analysis, backtesting, and unexpected situations.
+**88% budget remaining** for deep analysis, backtesting, retries.
 
 ---
 
-## 6. Tracked Assets (Initial Set)
+## 10. Composite Signal Detection
 
-### 6.1 Tier 1 — Always Tracked (Complete Metrics Set)
+### 10.1 Signal Rules (6 implemented)
 
-| Slug | Ticker | Rationale |
-|------|--------|-----------|
-| `bitcoin` | BTC | Market foundation, defines trend |
-| `ethereum` | ETH | #2, DeFi/L2 ecosystem |
+**Rule 1: Whale Accumulation** → LONG
+```
+exchange_outflow > 2σ AND whale_tx > 1.5σ AND exchange_balance declining 3+ days
+Default confidence: 0.85 (all conditions) / 0.70 (partial)
+```
 
-### 6.2 Tier 2 — Active Tracking (Primary Metrics)
+**Rule 2: Distribution / Smart Money Exit** → SHORT
+```
+exchange_inflow > 2σ AND age_consumed > 3σ AND mvrv > 2.5
+Default confidence: 0.85 / 0.70
+```
 
-| Slug | Ticker | Rationale |
-|------|--------|-----------|
-| `solana` | SOL | Alt-L1 leader, high volatility |
-| `binancecoin` | BNB | Utility token of largest exchange |
-| `ripple` | XRP | Institutional interest, regulatory narrative |
-| `cardano` | ADA | Retail darling, volatile |
-| `avalanche` | AVAX | DeFi/infrastructure |
-| `chainlink` | LINK | Oracle leader, infrastructure barometer |
+**Rule 3: FOMO Top** → SHORT
+```
+social_volume > 3σ AND weighted_sentiment > 0.8 AND funding_rate > 0.05% AND mvrv > 2.0
+Default confidence: 0.70
+```
 
-### 6.3 Tier 3 — Monitoring (Social + Price Only)
+**Rule 4: Capitulation Bottom** → LONG
+```
+realized_profit_loss < -2σ AND supply_in_profit < 55% AND sentiment < -0.5 AND outflow > mean
+Default confidence: 0.70
+```
 
-- Dynamic list from **top-20 by market cap**, excluding already tracked
-- Updated weekly via `allProjectsByFunction`
+**Rule 5: Derivative Squeeze** → LONG
+```
+funding_rate < -0.03% AND open_interest rising AND exchange_balance declining
+Default confidence: 0.60
+```
 
-### 6.4 Dynamic Addition
+**Rule 6: Healthy Trend Continuation** → LONG
+```
+DAA trending up (7d MA > 30d MA) AND dev_activity stable AND 1.0 < mvrv < 2.5 AND balance declining
+Default confidence: 0.60
+```
 
-If `social_dominance` or `whale_transaction_count` for a Tier 3 coin spikes sharply — automatically promote to Tier 2 for 48 hours for detailed analysis.
+### 10.2 Self-Calibration
+
+All sigma thresholds and confidence scores above are **initial defaults**. The calibration store tracks:
+
+| Per Signal Rule | Tracked |
+|---|---|
+| Hit rate (% profitable decisions) | Rolling 90-day window |
+| Average P&L per signal | Risk-adjusted |
+| False positive rate | Signals that triggered but were wrong |
+| Regime correlation | Which market regimes each signal works best in |
+
+Calibration updates run **daily** during the learning batch. Changes bounded: max ±0.15 from default per cycle.
+
+**Fallback if calibration store unavailable:** System uses frozen defaults with no self-adjustment. If calibration remains unavailable beyond Phase 3, operate with reduced asset scope (Tier 1 only) in advisory-only mode.
 
 ---
 
-## 7. Composite Signals
+## 11. Caching Strategy
 
-Individual metrics produce noise. Strength comes from combination.
+| Data | TTL | Rationale |
+|------|-----|-----------|
+| `5m` interval | 4 min | Near real-time |
+| `1h` interval | 55 min | Updates hourly |
+| `8h` interval | 7 hours | Updates every 8h |
+| `1d` interval | 23 hours | Updates daily |
+| `1w` interval | 6 days | Updates weekly |
+| Metadata | 24 hours | Rarely changes |
+| Statistical baselines (mean, σ) | 4 hours | Recalculated from history |
 
-### 7.1 Signal: "Whale Accumulation"
-
-```
-IF  exchange_outflow > 2σ above 30d mean
-AND whale_transaction_count > 1.5σ above 30d mean
-AND exchange_balance declining for 3+ days
-THEN → BULLISH signal (confidence: high)
-```
-
-### 7.2 Signal: "Distribution / Smart Money Exit"
-
-```
-IF  exchange_inflow > 2σ above 30d mean
-AND age_consumed spike > 3σ above 90d mean
-AND mvrv_usd > 2.5
-THEN → BEARISH signal (confidence: high)
-```
-
-### 7.3 Signal: "FOMO Top"
-
-```
-IF  social_volume_total > 3σ above 30d mean
-AND weighted_sentiment_total > 0.8 (extremely positive)
-AND funding_rate > 0.05%
-AND mvrv_usd > 2.0
-THEN → BEARISH signal (confidence: medium-high)
-```
-
-### 7.4 Signal: "Capitulation Bottom"
-
-```
-IF  network_realized_profit_loss < -2σ (mass realized losses)
-AND supply_in_profit < 55%
-AND weighted_sentiment_total < -0.5 (extremely negative)
-AND exchange_outflow > mean (smart money buying the dip)
-THEN → BULLISH signal (confidence: medium-high)
-```
-
-### 7.5 Signal: "Derivative Squeeze Setup"
-
-```
-IF  funding_rate < -0.03% (shorts paying heavily)
-AND open_interest rising
-AND exchange_balance declining
-THEN → BULLISH (short squeeze incoming, confidence: medium)
-```
-
-### 7.6 Signal: "Healthy Trend Continuation"
-
-```
-IF  daily_active_addresses trending up (7d MA > 30d MA)
-AND dev_activity stable or increasing
-AND mvrv_usd between 1.0 and 2.5
-AND exchange_balance declining
-THEN → BULLISH continuation (confidence: medium)
-```
+In-memory cache with PostgreSQL persistence for cold start. `getOrStale()` method enables graceful degradation.
 
 ---
 
-## 8. Data Models (Kotlin)
+## 12. Error Handling & Resilience
 
-### 8.1 Raw Metric Data
-
-```kotlin
-@Serializable
-data class SantimentMetricData(
-    val metric: String,
-    val slug: String,
-    val interval: String,
-    val dataPoints: List<SantimentDataPoint>
-)
-
-@Serializable
-data class SantimentDataPoint(
-    val datetime: Instant,
-    val value: Double
-)
-```
-
-### 8.2 Processed Signal (internal to `santiment` module)
-
-```kotlin
-// santiment/src/.../SantimentSignal.kt — internal model
-internal data class SantimentSignal(
-    val id: String,
-    val timestamp: Instant,
-    val slug: String,
-    val signalType: SignalType,
-    val direction: SignalDirection,     // BULLISH, BEARISH, NEUTRAL
-    val confidence: Double,            // 0.0 - 1.0
-    val triggeringMetrics: List<MetricSnapshot>,
-    val description: String            // human-readable explanation
-)
-
-internal enum class SignalType {
-    WHALE_ACCUMULATION,
-    DISTRIBUTION_EXIT,
-    FOMO_TOP,
-    CAPITULATION_BOTTOM,
-    DERIVATIVE_SQUEEZE,
-    HEALTHY_TREND,
-    ANOMALY                            // unclassified anomaly
-}
-
-internal data class MetricSnapshot(
-    val metric: String,
-    val currentValue: Double,
-    val mean30d: Double,
-    val stdDev30d: Double,
-    val sigmaDeviation: Double         // how many σ from mean
-)
-```
-
-### 8.3 Mapping to MarketEvent (core interface)
-
-`SantimentCollectorImpl` converts internal `SantimentSignal` to `MarketEvent` from `core`:
-
-```kotlin
-// santiment/src/.../SantimentCollectorImpl.kt
-internal fun SantimentSignal.toMarketEvent(): MarketEvent.OnChainMetric {
-    return MarketEvent.OnChainMetric(
-        id = this.id,
-        timestamp = this.timestamp,
-        source = DataSource.SANTIMENT,
-        symbol = this.slug,
-        metricName = this.signalType.name,
-        value = this.confidence,
-        metadata = mapOf(
-            "direction" to this.direction.name,
-            "description" to this.description,
-            "triggeringMetrics" to this.triggeringMetrics.joinToString(";") { it.metric }
-        )
-    )
-}
-```
-
-**Principle:** All internal models live inside the module. Only `MarketEvent` is exposed (defined in `core`). `pipeline` and `ai-engine` work only with `MarketEvent`, unaware of `SantimentSignal`.
-
----
-
-## 9. Error Handling & Resilience
-
-### 9.1 Retry Strategy
+### 12.1 Retry Strategy
 
 | Error | Strategy |
 |-------|----------|
-| HTTP 429 (Rate Limited) | Exponential backoff: 1s, 2s, 4s, 8s, max 3 retries |
-| HTTP 5xx (Server Error) | Retry 3x with backoff, then skip and log |
-| Network Timeout (>10s) | Retry 2x, then skip |
-| GraphQL errors | Log, don't retry (usually bad query) |
+| HTTP 429 (rate limit) | Exponential backoff: 1s, 2s, 4s, max 3 retries |
+| HTTP 5xx | Retry 3x with backoff, then skip |
+| Network timeout (>10s) | Retry 2x, then skip |
+| GraphQL errors | Log, don't retry |
 | Empty data | Log warning, use last known value |
 
-### 9.2 Circuit Breaker
+### 12.2 Circuit Breaker
 
-If > 5 consecutive errors for one metric/slug — disable that poll for 30 minutes, notify in log. This prevents wasting API calls on unavailable metrics.
+Per metric/slug key. Opens after 5 consecutive failures. 30-minute cooldown. Automatic recovery.
 
-### 9.3 Graceful Degradation
+### 12.3 Graceful Degradation
 
-If Santiment API is completely unavailable:
-- Continue working with Bybit data (price/volume)
-- Use last known Santiment metric values (marked "stale")
-- Raise confidence threshold for decisions (require 0.8 instead of 0.6)
+If Santiment API completely unavailable:
+- Continue with Bybit data (price/volume)
+- Use last known metric values (marked "stale")
+- Raise confidence threshold for decisions (0.8 instead of 0.6)
 - Log degraded mode
 
 ---
 
-## 10. Caching Strategy
+## 13. Risks
 
-| Data | TTL | Rationale |
-|------|-----|-----------|
-| `1h` interval data | 55 minutes | Updates every hour |
-| `1d` interval data | 23 hours | Updates once per day |
-| Metadata (availableSlugs) | 24 hours | Rarely changes |
-| allProjects list | 7 days | New projects appear infrequently |
-| Statistical baselines (mean, σ) | 4 hours | Recalculated from historical data |
-
-Cache in memory (in-memory) + persist to PostgreSQL for cold start.
+| Risk | Impact | Mitigation |
+|------|--------|------------|
+| Santiment API outage | Medium | Circuit breaker, stale data fallback, raised thresholds |
+| Rate limit exceeded | Low | Batching keeps usage at ~315/day vs 2,666 limit |
+| Metric methodology change (vendor drift) | Medium | Monitor for unexpected value distributions; alert if metric statistics shift >3σ from historical baseline without market explanation |
+| Timestamp misalignment across categories | Medium | Each metric declares freshness/lag; composites only combine metrics with compatible decision horizons |
+| Calibration insufficient data | Medium | Frozen defaults until 50+ outcomes per signal rule |
+| Low-value metrics consume budget | Low | 90-day pruning rule; remove metrics without demonstrated predictive lift |
 
 ---
 
-## 11. Open Questions
+## 14. Implementation Status
+
+| Component | Status |
+|-----------|--------|
+| GraphQL client with retry/backoff | ✅ Implemented |
+| Query builder with batching | ✅ Implemented |
+| Circuit breaker | ✅ Implemented |
+| Metric registry (43 metrics, 8 assets) | ✅ Implemented |
+| Metric poller (3 frequencies) | ✅ Implemented |
+| In-memory cache with TTL | ✅ Implemented |
+| Statistics calculator (mean, σ, anomaly) | ✅ Implemented |
+| Composite signal detector (6 rules) | ✅ Implemented |
+| DataCollector interface impl | ✅ Implemented |
+| Koin DI module | ✅ Implemented |
+| Calibration store integration | 🔲 Planned (Phase 3) |
+| Dynamic asset promotion/demotion | 🔲 Planned |
+| Metric pruning automation | 🔲 Planned |
+
+---
+
+## 15. Open Questions
 
 | # | Question | Status |
 |---|----------|--------|
-| 1 | Do we need `mvrv_usd_z_score` separately or calculate it ourselves? | Open |
+| 1 | Calculate `mvrv_usd_z_score` ourselves or fetch separately? | Open |
 | 2 | Which altcoins to add to Tier 2 by default? | Open |
-| 3 | Threshold values σ for signals — calibrate on historical data? | Open |
+| 3 | Calibrate σ thresholds on historical data before launch? | Open — recommended |
 | 4 | Use `allProjectsByFunction` for automatic screening? | Open |
-| 5 | Include `historicalBalance` for tracking specific whale wallets? | Open |
+| 5 | Track specific whale wallets via `historicalBalance`? | Open |
+| 6 | Optimal calibration window (30d, 90d, 180d)? | Open — start with 90d |
+| 7 | Pruning threshold: what % predictive lift justifies keeping a metric? | Open |
+
+<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 -->
