@@ -34,17 +34,7 @@ internal class ExitStrategyPlanner(
             )
             logger.info { "Partial exit applied for $symbol: TP=$roundedTp (qty=$tp1Qty of $totalQty), SL=$roundedSl" }
         } catch (e: Exception) {
-            logger.error(e) { "Failed to set partial exit for $symbol, falling back to full TP/SL" }
-            try {
-                restClient.setTradingStop(
-                    symbol = symbol,
-                    takeProfit = roundedTp.toString(),
-                    stopLoss = roundedSl.toString(),
-                    slTriggerBy = "MarkPrice",
-                )
-            } catch (fallbackErr: Exception) {
-                logger.error(fallbackErr) { "Full TP/SL fallback also failed for $symbol" }
-            }
+            logger.error(e) { "Failed to set partial exit for $symbol — position has no TP/trailing, only SL from order creation" }
         }
     }
 }
