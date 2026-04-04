@@ -153,7 +153,7 @@ data class Position(
     val markPrice: Double? = null,
     val unrealizedPnl: Double? = null,
     val leverage: Double? = null,
-    val positionId: String? = null,
+    val positionId: String,
     val openedAt: Instant? = null,
 )
 

@@ -26,9 +26,7 @@ interface RiskManager {
 
     suspend fun deactivateFallback(trigger: FallbackTrigger)
 
-    suspend fun currentFallbackState(): FallbackState
-
-    suspend fun activeFallbacks(): List<FallbackTrigger>
+    suspend fun activeFallbackStates(): List<FallbackState>
 
     suspend fun isEligibleAsset(symbol: String): Boolean
 
