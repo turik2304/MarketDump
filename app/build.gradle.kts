@@ -19,6 +19,7 @@ dependencies {
     implementation(libs.kotlin.logging)
     implementation(libs.slf4j.api)
     implementation(libs.koin.core)
+    implementation(libs.ktor.client.core)
     runtimeOnly(libs.logback.classic)
 
     testImplementation(libs.junit.jupiter)

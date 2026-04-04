@@ -3,6 +3,7 @@ package com.marketdump.app
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +16,7 @@ private val logger = KotlinLogging.logger {}
 internal class PipelineCoordinator(
     private val collectors: List<DataCollector>,
     private val eventBus: EventBus,
+    private val httpClients: List<HttpClient>,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -23,6 +25,7 @@ internal class PipelineCoordinator(
     suspend fun start() {
         logger.info { "Starting pipeline with ${collectors.size} collector(s)" }
 
+        var started = 0
         for (collector in collectors) {
             val job = scope.launch {
                 collector.events().collect { event ->
@@ -33,13 +36,19 @@ internal class PipelineCoordinator(
 
             try {
                 collector.start()
+                started++
                 logger.info { "Collector ${collector.source} started" }
             } catch (e: Exception) {
                 logger.error(e) { "Failed to start collector ${collector.source}" }
             }
         }
 
-        logger.info { "Pipeline running" }
+        if (started == 0) {
+            scope.cancel()
+            error("No collectors started — aborting pipeline")
+        }
+
+        logger.info { "Pipeline running ($started/${collectors.size} collectors)" }
     }
 
     suspend fun stop() {
@@ -58,6 +67,15 @@ internal class PipelineCoordinator(
         }
 
         scope.cancel()
+
+        for (client in httpClients) {
+            try {
+                client.close()
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to close HttpClient" }
+            }
+        }
+
         logger.info { "Pipeline stopped" }
     }
 }

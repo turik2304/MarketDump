@@ -3,6 +3,7 @@ package com.marketdump.app
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
 import com.marketdump.core.config.AppConfig
+import io.ktor.client.HttpClient
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
@@ -17,6 +18,10 @@ val appModule = module {
             get<DataCollector>(named("santiment")),
             get<DataCollector>(named("bybit")),
         )
-        PipelineCoordinator(collectors, get())
+        val httpClients = listOf(
+            get<HttpClient>(),
+            get<HttpClient>(named("bybitHttp")),
+        )
+        PipelineCoordinator(collectors, get(), httpClients)
     }
 }
