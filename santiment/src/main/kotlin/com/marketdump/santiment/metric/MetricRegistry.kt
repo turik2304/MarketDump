@@ -68,6 +68,7 @@ internal object MetricRegistry {
         // Whale Activity (hourly + daily)
         add(MetricDefinition("whale_transaction_count_100k_usd_to_inf", MetricCategory.WHALE_ACTIVITY, "1h", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("whale_transaction_count_100k_usd_to_inf", MetricCategory.WHALE_ACTIVITY, "1d", PollingFrequency.FOUR_HOURLY))
+        add(MetricDefinition("topHoldersPercentOfTotalSupply", MetricCategory.WHALE_ACTIVITY, "1d", PollingFrequency.DAILY, tier2Excluded = true))
 
         // Valuation
         add(MetricDefinition("mvrv_usd", MetricCategory.VALUATION, "1d", PollingFrequency.FOUR_HOURLY))

@@ -59,9 +59,9 @@ internal class SantimentCollectorImpl(
 
     override fun events(): SharedFlow<MarketEvent> = _events.asSharedFlow()
 
-    internal suspend fun onMetricsReceived(slug: String, metrics: List<SantimentMetricData>) {
+    internal suspend fun onMetricsReceived(slug: String, metrics: List<SantimentMetricData>, isStale: Boolean = false) {
         for (metric in metrics) {
-            val event = metricToEvent(slug, metric)
+            val event = metricToEvent(slug, metric, isStale)
             if (event != null) {
                 _events.emit(event)
             }
@@ -77,11 +77,11 @@ internal class SantimentCollectorImpl(
         }
     }
 
-    private fun metricToEvent(slug: String, data: SantimentMetricData): MarketEvent? {
+    private fun metricToEvent(slug: String, data: SantimentMetricData, isStale: Boolean = false): MarketEvent? {
         val latestPoint = data.dataPoints.lastOrNull() ?: return null
-        val metricDef = MetricRegistry.metrics.find { it.name == data.metric }
+        val staleMetadata = if (isStale) mapOf("stale" to "true") else emptyMap()
 
-        return if (metricDef != null && data.metric in SOCIAL_METRICS) {
+        return if (data.metric in SOCIAL_METRICS) {
             MarketEvent.SocialMetric(
                 id = "sant_${data.metric}_${slug}_${latestPoint.datetime.toEpochMilliseconds()}",
                 timestamp = latestPoint.datetime,
@@ -99,6 +99,7 @@ internal class SantimentCollectorImpl(
                 symbol = slug,
                 metricName = data.metric,
                 value = latestPoint.value,
+                metadata = staleMetadata,
             )
         }
     }

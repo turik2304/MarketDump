@@ -24,4 +24,4 @@ internal data class MetricQuery(
     val interval: String,
 )
 
-internal fun MetricQuery.metricSlugKey(): String = "${metric}_${slug}"
+internal fun MetricQuery.metricSlugKey(): String = "${metric}_${slug}_${interval}"

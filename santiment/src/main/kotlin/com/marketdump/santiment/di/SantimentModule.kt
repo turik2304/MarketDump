@@ -51,8 +51,8 @@ val santimentModule = module {
 
     single {
         val collector = get<SantimentCollectorImpl>()
-        MetricPoller(get(), get()) { slug, metrics ->
-            collector.onMetricsReceived(slug, metrics)
+        MetricPoller(get(), get()) { slug, metrics, isStale ->
+            collector.onMetricsReceived(slug, metrics, isStale)
         }
     }
 

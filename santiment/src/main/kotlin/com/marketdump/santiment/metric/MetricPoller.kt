@@ -17,7 +17,7 @@ private val logger = KotlinLogging.logger {}
 internal class MetricPoller(
     private val client: SantimentGraphQlClient,
     private val cache: MetricCache,
-    private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>) -> Unit,
+    private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>, isStale: Boolean) -> Unit,
 ) {
     private val jobs = mutableListOf<Job>()
 
@@ -73,7 +73,7 @@ internal class MetricPoller(
                 }
 
                 if (fetchedData.isNotEmpty()) {
-                    onMetricsReceived(asset.slug, fetchedData)
+                    onMetricsReceived(asset.slug, fetchedData, false)
                 }
             } catch (e: CircuitOpenException) {
                 logger.warn { "Circuit open for ${asset.slug}, using cached data: ${e.message}" }
@@ -90,15 +90,20 @@ internal class MetricPoller(
     private suspend fun emitStaleData(slug: String, metrics: List<MetricDefinition>) {
         val staleData = mutableListOf<SantimentMetricData>()
         for (metric in metrics) {
-            val key = "${metric.name}_$slug"
+            val key = "${metric.name}_${slug}_${metric.interval}"
             val cached = cache.get(key)
             if (cached.freshness != CacheFreshness.MISSING && cached.data != null) {
-                staleData.add(cached.data)
+                staleData.add(cached.data.copy(
+                    metric = cached.data.metric,
+                    slug = cached.data.slug,
+                    interval = cached.data.interval,
+                    dataPoints = cached.data.dataPoints,
+                ))
             }
         }
         if (staleData.isNotEmpty()) {
-            logger.info { "Emitting ${staleData.size} stale metrics for $slug" }
-            onMetricsReceived(slug, staleData)
+            logger.info { "Emitting ${staleData.size} stale metrics for $slug (marked stale)" }
+            onMetricsReceived(slug, staleData, true)
         }
     }
 
