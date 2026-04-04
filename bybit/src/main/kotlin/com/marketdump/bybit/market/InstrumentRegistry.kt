@@ -6,6 +6,12 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 
 private val logger = KotlinLogging.logger {}
 
+/**
+ * Trading pair specification from Bybit's instruments-info endpoint.
+ *
+ * Used to validate and round order quantities/prices before submission.
+ * Guards against divide-by-zero: returns input unchanged if step/tick is zero.
+ */
 internal data class InstrumentSpec(
     val symbol: String,
     val baseCoin: String,
@@ -41,6 +47,12 @@ internal data class InstrumentSpec(
     }
 }
 
+/**
+ * Cache of trading pair specifications loaded from Bybit on startup.
+ *
+ * Must call [load] before use. Provides [InstrumentSpec] for order validation and rounding.
+ * Filters to "Trading" status instruments only. Refresh daily for production use.
+ */
 internal class InstrumentRegistry(private val restClient: BybitRestClient) {
 
     private val specs = mutableMapOf<String, InstrumentSpec>()

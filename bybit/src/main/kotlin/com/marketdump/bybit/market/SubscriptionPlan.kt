@@ -1,5 +1,12 @@
 package com.marketdump.bybit.market
 
+/**
+ * Defines which symbols and WebSocket topics the Bybit collector subscribes to.
+ *
+ * Primary symbols (BTC, ETH) get full coverage: klines, tickers, liquidations.
+ * Secondary symbols get tickers only.
+ * Private topics: order, execution, position, wallet.
+ */
 internal object SubscriptionPlan {
 
     val primarySymbols = listOf("BTCUSDT", "ETHUSDT")

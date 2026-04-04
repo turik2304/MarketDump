@@ -13,6 +13,19 @@ private val logger = KotlinLogging.logger {}
 private const val RECONCILE_INTERVAL_MS = 300_000L
 private const val EMERGENCY_SL_PERCENT = 0.05
 
+/**
+ * Periodic position reconciliation between local state and Bybit exchange.
+ *
+ * Runs every 5 minutes (+ once at startup) to:
+ * 1. Sync exchange positions missing from local [PrivateAccountState]
+ * 2. Remove stale local positions no longer on exchange
+ * 3. Set emergency stop-loss on any position without one (5% from entry, rounded via [InstrumentRegistry])
+ * 4. Verify SL orders exist via open-order check
+ *
+ * This is a production safety feature. For Phase 1 paper trading, the REST fallbacks
+ * in [BybitTradeExecutorImpl] handle the critical case. Consider deferring periodic
+ * reconciliation until live trading.
+ */
 internal class PositionReconciler(
     private val restClient: BybitRestClient,
     private val accountState: PrivateAccountState,

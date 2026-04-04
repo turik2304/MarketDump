@@ -5,6 +5,15 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Generates deterministic order link IDs for Bybit order tracking.
+ *
+ * Format: `md-{YYYYMMDDHH}-{symbol}-{action}-{seq}`
+ * Example: `md-2026040414-btc-open-001`
+ *
+ * Sequence resets hourly. Thread-safe via [@Synchronized].
+ * Used for: order reconciliation, debugging, and idempotency checks.
+ */
 internal object OrderLinkIdFactory {
 
     private val hourlySeq = AtomicInteger(0)

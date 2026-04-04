@@ -7,6 +7,16 @@ import com.marketdump.core.model.DataSource
 import com.marketdump.core.model.MarketEvent
 import kotlin.time.Instant
 
+/**
+ * Maps Bybit WebSocket payloads to core [MarketEvent] types.
+ *
+ * Conversions:
+ * - Ticker → [MarketEvent.PriceUpdate] + [MarketEvent.DerivativeMetric]
+ * - Kline → [MarketEvent.CandleUpdate]
+ * - Liquidation → [MarketEvent.LiquidationEvent]
+ *
+ * All Bybit string-typed numbers are parsed with zero fallback.
+ */
 internal object PublicEventMapper {
 
     fun tickerToPriceUpdate(ticker: BybitLinearTicker, ts: Long): MarketEvent.PriceUpdate =

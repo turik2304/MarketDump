@@ -2,6 +2,11 @@ package com.marketdump.bybit.client
 
 import com.marketdump.core.model.SignalDirection
 
+/**
+ * Maps between Bybit's string-based side ("Buy"/"Sell") and core's [SignalDirection].
+ *
+ * Centralizes all Bybit side string constants to avoid magic strings across the module.
+ */
 internal object BybitSide {
     const val BUY = "Buy"
     const val SELL = "Sell"

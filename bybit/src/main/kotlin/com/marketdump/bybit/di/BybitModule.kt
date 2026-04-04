@@ -20,6 +20,15 @@ import kotlinx.serialization.json.Json
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
+/**
+ * Koin dependency injection module for Bybit exchange integration.
+ *
+ * Binds:
+ * - [DataCollector] named "bybit" → [BybitCollectorImpl] (public WS market data)
+ * - [TradeExecutor] named "bybit" → [BybitTradeExecutorImpl] (REST order execution)
+ *
+ * Reads API keys from [ApiKeys] and operating mode from [AppConfig.bybitMode].
+ */
 val bybitModule = module {
 
     single(named("bybitHttp")) {

@@ -28,6 +28,20 @@ import kotlinx.serialization.json.Json
 
 private val logger = KotlinLogging.logger {}
 
+/**
+ * Market data collector for Bybit exchange. Implements [DataCollector] from core.
+ *
+ * Connects to Bybit public WebSocket for real-time price, candle, liquidation, and derivative
+ * data. Also starts private WebSocket for account state (positions, wallet, executions) and
+ * periodic position reconciliation.
+ *
+ * Emits [MarketEvent.PriceUpdate], [MarketEvent.CandleUpdate], [MarketEvent.LiquidationEvent],
+ * and [MarketEvent.DerivativeMetric] via [SharedFlow].
+ *
+ * Idempotent: calling [start] twice is a no-op.
+ *
+ * @see BybitTradeExecutorImpl for the execution counterpart
+ */
 internal class BybitCollectorImpl(
     private val wsClient: BybitWsClient,
     private val instrumentRegistry: InstrumentRegistry,

@@ -20,6 +20,21 @@ private const val PING_INTERVAL_MS = 20_000L
 private const val MAX_RECONNECT_ATTEMPTS = 100
 private const val MAX_BACKOFF_MS = 30_000L
 
+/**
+ * WebSocket connection manager for Bybit public and private streams.
+ *
+ * Public streams deliver market data (tickers, klines, liquidations) from production
+ * even in demo mode. Private streams (positions, wallet, executions, orders) use
+ * demo or production endpoints based on [BybitMode].
+ *
+ * Features:
+ * - Automatic reconnection with exponential backoff (1s→30s, max 100 attempts)
+ * - Heartbeat ping every 20 seconds
+ * - Auth verification before subscribing to private topics
+ * - Duplicate-start protection (cancels existing job before reconnecting)
+ *
+ * All received messages are forwarded to [messages] channel for processing by [BybitCollectorImpl].
+ */
 internal class BybitWsClient(
     private val httpClient: HttpClient,
     private val mode: BybitMode,

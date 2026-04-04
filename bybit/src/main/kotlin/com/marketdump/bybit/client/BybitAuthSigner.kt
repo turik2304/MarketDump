@@ -3,6 +3,14 @@ package com.marketdump.bybit.client
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
+/**
+ * HMAC-SHA256 signature generator for Bybit API authentication.
+ *
+ * REST: `timestamp + apiKey + recvWindow + payload` → HMAC-SHA256 with secretKey.
+ * WebSocket: `"GET/realtime" + expires` → HMAC-SHA256 with secretKey.
+ *
+ * Stateless utility — safe to call from any thread.
+ */
 internal object BybitAuthSigner {
 
     fun signRest(

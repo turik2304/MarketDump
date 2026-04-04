@@ -20,6 +20,18 @@ private val logger = KotlinLogging.logger {}
 private const val MAX_RETRIES = 3
 private const val RECV_WINDOW = 5000L
 
+/**
+ * HTTP client for Bybit REST API v5.
+ *
+ * Public endpoints (market data) require no authentication.
+ * Private endpoints (trading, account) use HMAC-SHA256 signing via [BybitAuthSigner].
+ *
+ * All responses are parsed and validated — [BybitApiException] is thrown on non-zero retCode.
+ * Transient failures (network, 5xx) are retried with exponential backoff (max 3 attempts).
+ * Order creation is never retried automatically to prevent duplicate orders.
+ *
+ * @param mode Controls base URL: Demo (api-demo.bybit.com) vs Production (api.bybit.com)
+ */
 internal class BybitRestClient(
     private val httpClient: HttpClient,
     private val apiKey: String,

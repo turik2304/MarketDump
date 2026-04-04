@@ -11,6 +11,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Instant
 
+/**
+ * In-memory cache of Bybit account state populated by private WebSocket events.
+ *
+ * Tracks open positions, wallet balance, and recent executions. Updated by
+ * [BybitCollectorImpl] when position/wallet/execution WS events arrive.
+ * Also updated by [PositionReconciler] during periodic REST-based sync.
+ *
+ * Thread-safe: all mutations and reads protected by [Mutex].
+ *
+ * Not the source of truth for execution decisions — [BybitTradeExecutorImpl] falls back
+ * to REST when this cache is empty (e.g., before private WS is hydrated after restart).
+ */
 internal class PrivateAccountState {
 
     private val mutex = Mutex()

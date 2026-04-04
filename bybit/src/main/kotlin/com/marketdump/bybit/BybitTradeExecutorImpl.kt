@@ -19,6 +19,21 @@ import kotlinx.serialization.json.put
 
 private val logger = KotlinLogging.logger {}
 
+/**
+ * Trade execution adapter for Bybit exchange. Implements [TradeExecutor] from core.
+ *
+ * Handles order placement (market orders with full TP+SL), position closing,
+ * and TP/SL modification via Bybit REST API v5.
+ *
+ * Key behaviors:
+ * - Enforces leverage cap from [AppConfig.maxLeverage] before every order (aborts on failure)
+ * - Validates order size/price against [InstrumentRegistry] specs
+ * - Falls back to REST for positions/balance when WS state is not yet hydrated
+ * - Generates trackable [OrderLinkIdFactory] IDs for every order
+ *
+ * Exit strategy (partial TP + trailing stop) is deferred to the strategy module (Phase 2).
+ * Current behavior: full-position TP+SL set atomically with order creation.
+ */
 internal class BybitTradeExecutorImpl(
     private val restClient: BybitRestClient,
     private val instrumentRegistry: InstrumentRegistry,
