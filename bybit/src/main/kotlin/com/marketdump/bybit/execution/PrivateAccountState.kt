@@ -103,10 +103,11 @@ internal class PrivateAccountState {
         pendingExitPlans.entries.removeIf { now - it.value.createdAt > PENDING_EXIT_EXPIRY_MS }
     }
 
-    fun getOpenPositions(): List<Position> = positions.values.toList()
+    suspend fun getOpenPositions(): List<Position> = mutex.withLock { positions.values.toList() }
 
-    fun getBalance(): PortfolioBalance = balance
+    suspend fun getBalance(): PortfolioBalance = mutex.withLock { balance }
 
-    fun findExecution(orderId: String): WsExecutionData? =
+    suspend fun findExecution(orderId: String): WsExecutionData? = mutex.withLock {
         recentExecutions.lastOrNull { it.orderId == orderId }
+    }
 }

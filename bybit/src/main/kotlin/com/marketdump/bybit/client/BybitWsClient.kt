@@ -51,7 +51,6 @@ internal class BybitWsClient(
         privateJob?.cancel()
         publicJob = null
         privateJob = null
-        messageChannel.close()
     }
 
     private suspend fun connectWithReconnect(url: String, topics: List<String>, auth: Boolean) {

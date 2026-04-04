@@ -39,6 +39,7 @@ internal class PositionReconciler(
     suspend fun reconcileOnce() {
         try {
             val exchangePositions = restClient.getPositions()
+            val exchangeOrders = try { restClient.getOpenOrders() } catch (_: Exception) { null }
             val exchangeMap = exchangePositions.list
                 .filter { (it.size.toDoubleOrNull() ?: 0.0) > 0 }
                 .associateBy { "${it.symbol}_${it.side}" }
@@ -51,8 +52,11 @@ internal class PositionReconciler(
                     accountState.syncFromExchange(bybitPos)
                 }
 
-                // Emergency SL check
-                if (bybitPos.stopLoss.isBlank() || bybitPos.stopLoss == "0") {
+                // Emergency SL check — also verify via open orders
+                val hasSlOrder = exchangeOrders?.list?.any {
+                    it.symbol == bybitPos.symbol && it.stopLoss.isNotBlank() && it.stopLoss != "0"
+                } == true
+                if ((bybitPos.stopLoss.isBlank() || bybitPos.stopLoss == "0") && !hasSlOrder) {
                     logger.error { "Position $key has no stop-loss — setting emergency SL" }
                     try {
                         val entryPrice = bybitPos.entryPrice.toDoubleOrNull() ?: continue
