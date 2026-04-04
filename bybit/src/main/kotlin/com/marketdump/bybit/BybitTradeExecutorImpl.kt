@@ -4,7 +4,6 @@ import com.marketdump.bybit.client.BybitApiException
 import com.marketdump.bybit.client.BybitRestClient
 import com.marketdump.bybit.client.BybitSide
 import com.marketdump.bybit.execution.OrderLinkIdFactory
-import com.marketdump.bybit.execution.PendingExitPlan
 import com.marketdump.bybit.execution.PrivateAccountState
 import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.core.api.TradeExecutor
@@ -148,6 +147,7 @@ internal class BybitTradeExecutorImpl(
 
         val linkId = OrderLinkIdFactory.generate(symbol, if (side == BybitSide.BUY) "open" else "short")
         val roundedSl = spec.roundPrice(stopLossPrice)
+        val roundedTp = spec.roundPrice(targetPrice)
 
         val body = buildJsonObject {
             put("category", "linear")
@@ -155,26 +155,16 @@ internal class BybitTradeExecutorImpl(
             put("side", side)
             put("orderType", "Market")
             put("qty", qty.toString())
+            put("takeProfit", roundedTp.toString())
             put("stopLoss", roundedSl.toString())
+            put("tpslMode", "Full")
             put("slTriggerBy", "MarkPrice")
             put("orderLinkId", linkId)
         }.toString()
 
         return try {
             val result = restClient.createOrder(body)
-            logger.info { "Order created: ${result.orderId} ($linkId) for $symbol $side qty=$qty" }
-
-            // Register pending exit plan — will be applied when order fills via WS
-            accountState.registerPendingExit(
-                PendingExitPlan(
-                    orderLinkId = linkId,
-                    symbol = symbol,
-                    totalQty = qty,
-                    entryPrice = entryPrice,
-                    targetPrice = targetPrice,
-                    stopLossPrice = stopLossPrice,
-                )
-            )
+            logger.info { "Order created: ${result.orderId} ($linkId) for $symbol $side qty=$qty TP=$roundedTp SL=$roundedSl" }
 
             ExecutionResult(
                 status = ExecutionStatus.ACCEPTED,

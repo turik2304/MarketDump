@@ -11,25 +11,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Instant
 
-internal data class PendingExitPlan(
-    val orderLinkId: String,
-    val symbol: String,
-    val totalQty: Double,
-    val entryPrice: Double,
-    val targetPrice: Double,
-    val stopLossPrice: Double,
-    val createdAt: Long = System.currentTimeMillis(),
-)
-
-private const val PENDING_EXIT_EXPIRY_MS = 300_000L
-
 internal class PrivateAccountState {
 
     private val mutex = Mutex()
     private val positions = mutableMapOf<String, Position>()
     private var balance: PortfolioBalance = PortfolioBalance(0.0, 0.0)
     private val recentExecutions = mutableListOf<WsExecutionData>()
-    private val pendingExitPlans = mutableMapOf<String, PendingExitPlan>()
 
     suspend fun updatePosition(data: WsPositionData) = mutex.withLock {
         val key = "${data.symbol}_${data.side}"
@@ -88,19 +75,6 @@ internal class PrivateAccountState {
 
     suspend fun removeStalePositions(exchangeKeys: Set<String>) = mutex.withLock {
         positions.keys.retainAll(exchangeKeys)
-    }
-
-    suspend fun registerPendingExit(plan: PendingExitPlan) = mutex.withLock {
-        pendingExitPlans[plan.orderLinkId] = plan
-    }
-
-    suspend fun consumePendingExit(orderLinkId: String): PendingExitPlan? = mutex.withLock {
-        pendingExitPlans.remove(orderLinkId)
-    }
-
-    suspend fun cleanupExpiredExits() = mutex.withLock {
-        val now = System.currentTimeMillis()
-        pendingExitPlans.entries.removeIf { now - it.value.createdAt > PENDING_EXIT_EXPIRY_MS }
     }
 
     suspend fun getOpenPositions(): List<Position> = mutex.withLock { positions.values.toList() }

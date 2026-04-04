@@ -26,7 +26,6 @@ internal class PositionReconciler(
             while (true) {
                 delay(RECONCILE_INTERVAL_MS)
                 reconcileOnce()
-                accountState.cleanupExpiredExits()
             }
         }
     }

@@ -4,7 +4,6 @@ import com.marketdump.bybit.BybitCollectorImpl
 import com.marketdump.bybit.BybitTradeExecutorImpl
 import com.marketdump.bybit.client.BybitRestClient
 import com.marketdump.bybit.client.BybitWsClient
-import com.marketdump.bybit.execution.ExitStrategyPlanner
 import com.marketdump.bybit.execution.PositionReconciler
 import com.marketdump.bybit.execution.PrivateAccountState
 import com.marketdump.bybit.market.InstrumentRegistry
@@ -46,11 +45,9 @@ val bybitModule = module {
 
     single { PrivateAccountState() }
 
-    single { ExitStrategyPlanner(get(), get()) }
-
     single { PositionReconciler(get(), get(), get()) }
 
-    single { BybitCollectorImpl(get(), get(), get(), get(), get()) }
+    single { BybitCollectorImpl(get(), get(), get(), get()) }
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT

@@ -8,8 +8,6 @@ import com.marketdump.bybit.client.WsTickerMessage
 import com.marketdump.bybit.client.WsPositionMessage
 import com.marketdump.bybit.client.WsWalletMessage
 import com.marketdump.bybit.client.WsExecutionMessage
-import com.marketdump.bybit.client.WsOrderMessage
-import com.marketdump.bybit.execution.ExitStrategyPlanner
 import com.marketdump.bybit.execution.PositionReconciler
 import com.marketdump.bybit.execution.PrivateAccountState
 import com.marketdump.bybit.market.InstrumentRegistry
@@ -35,7 +33,6 @@ internal class BybitCollectorImpl(
     private val instrumentRegistry: InstrumentRegistry,
     private val accountState: PrivateAccountState,
     private val reconciler: PositionReconciler,
-    private val exitPlanner: ExitStrategyPlanner,
 ) : DataCollector {
 
     override val source: DataSource = DataSource.BYBIT
@@ -45,7 +42,7 @@ internal class BybitCollectorImpl(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun start() {
-        if (scope != null) return // Idempotent
+        if (scope != null) return
 
         instrumentRegistry.load()
 
@@ -58,7 +55,7 @@ internal class BybitCollectorImpl(
         s.launch {
             for (message in wsClient.messages) {
                 try {
-                    processMessage(message, s)
+                    processMessage(message)
                 } catch (e: Exception) {
                     logger.warn { "Failed to process WS message: ${e.message}" }
                 }
@@ -79,8 +76,7 @@ internal class BybitCollectorImpl(
 
     override fun events(): SharedFlow<MarketEvent> = _events.asSharedFlow()
 
-    private suspend fun processMessage(raw: String, scope: CoroutineScope) {
-        // Parse topic from frame
+    private suspend fun processMessage(raw: String) {
         val frame = try {
             json.decodeFromString<WsFrame>(raw)
         } catch (_: Exception) {
@@ -117,30 +113,7 @@ internal class BybitCollectorImpl(
             }
             topic == "execution" -> {
                 val msg = json.decodeFromString<WsExecutionMessage>(raw)
-                msg.data.forEach { exec ->
-                    accountState.recordExecution(exec)
-                }
-            }
-            topic == "order" -> {
-                val msg = json.decodeFromString<WsOrderMessage>(raw)
-                for (order in msg.data) {
-                    // Trigger pending exit plan on full fill
-                    if (order.orderStatus == "Filled" && order.orderLinkId.isNotBlank()) {
-                        val plan = accountState.consumePendingExit(order.orderLinkId)
-                        if (plan != null) {
-                            scope.launch {
-                                exitPlanner.applyPartialExit(
-                                    plan.symbol, plan.totalQty, plan.entryPrice,
-                                    plan.targetPrice, plan.stopLossPrice,
-                                )
-                            }
-                        }
-                    }
-                    // Remove pending exit on reject/cancel
-                    if (order.orderStatus in listOf("Cancelled", "Rejected") && order.orderLinkId.isNotBlank()) {
-                        accountState.consumePendingExit(order.orderLinkId)
-                    }
-                }
+                msg.data.forEach { accountState.recordExecution(it) }
             }
         }
     }
