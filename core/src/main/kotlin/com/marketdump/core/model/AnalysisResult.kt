@@ -49,7 +49,7 @@ data class AnalysisContext(
     val relatedDecisions: List<TradingDecision> = emptyList(),
     val retrievedExperiences: List<String> = emptyList(),
     val autonomyPhase: OperatingPhase? = null,
-    val activeFallbacks: List<FallbackTrigger> = emptyList(),
+    val activeFallbacks: List<FallbackState> = emptyList(),
     val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
 )
 

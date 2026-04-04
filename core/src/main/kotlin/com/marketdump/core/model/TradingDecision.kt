@@ -137,7 +137,7 @@ data class DecisionContext(
     val openPositions: List<Position>,
     val retrievedExperiences: List<String> = emptyList(),
     val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
-    val activeFallbacks: List<FallbackTrigger> = emptyList(),
+    val activeFallbacks: List<FallbackState> = emptyList(),
     val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
 )
 
