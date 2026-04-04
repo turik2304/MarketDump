@@ -97,12 +97,19 @@ internal class BybitTradeExecutorImpl(
             return ExecutionResult(status = ExecutionStatus.REJECTED, message = errors.joinToString("; "))
         }
 
-        // Enforce leverage cap (ADR-003)
+        // Enforce leverage cap (ADR-003) — abort if it fails
         try {
             val maxLev = config.maxLeverage.toString()
             restClient.setLeverage(symbol = symbol, buyLeverage = maxLev, sellLeverage = maxLev)
+        } catch (e: com.marketdump.bybit.client.BybitApiException) {
+            // Code 110043 = "Set leverage not modified" (already at target) — safe to continue
+            if (e.code != 110043) {
+                logger.error { "Failed to enforce leverage cap for $symbol: ${e.message}" }
+                return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage cap enforcement failed: ${e.message}")
+            }
         } catch (e: Exception) {
-            logger.warn { "Failed to set leverage for $symbol: ${e.message}" }
+            logger.error { "Failed to enforce leverage cap for $symbol: ${e.message}" }
+            return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage cap enforcement failed: ${e.message}")
         }
 
         val linkId = OrderLinkIdFactory.generate(symbol, if (side == BybitSide.BUY) "open" else "short")

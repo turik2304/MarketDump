@@ -100,12 +100,18 @@ internal class BybitRestClient(
         takeProfit: String? = null,
         stopLoss: String? = null,
         trailingStop: String? = null,
+        tpslMode: String? = null,
+        tpSize: String? = null,
+        slSize: String? = null,
         slTriggerBy: String = "MarkPrice",
     ): String {
         val fields = mutableListOf("\"category\":\"$category\"", "\"symbol\":\"$symbol\"", "\"slTriggerBy\":\"$slTriggerBy\"")
         if (takeProfit != null) fields.add("\"takeProfit\":\"$takeProfit\"")
         if (stopLoss != null) fields.add("\"stopLoss\":\"$stopLoss\"")
         if (trailingStop != null) fields.add("\"trailingStop\":\"$trailingStop\"")
+        if (tpslMode != null) fields.add("\"tpslMode\":\"$tpslMode\"")
+        if (tpSize != null) fields.add("\"tpSize\":\"$tpSize\"")
+        if (slSize != null) fields.add("\"slSize\":\"$slSize\"")
         return privatePost("/v5/position/trading-stop", "{${fields.joinToString(",")}}")
     }
 

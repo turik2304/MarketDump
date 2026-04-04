@@ -19,21 +19,32 @@ internal class ExitStrategyPlanner(
     ) {
         val spec = instrumentRegistry.get(symbol) ?: return
         val tp1Qty = spec.roundQty(totalQty * 0.5)
-        val remainingQty = spec.roundQty(totalQty - tp1Qty)
         val roundedTp = spec.roundPrice(targetPrice)
         val roundedSl = spec.roundPrice(stopLossPrice)
 
         try {
-            // Set partial TP on 50% of position + SL on full position
+            // Set partial TP on 50% of position via tpslMode=Partial
             restClient.setTradingStop(
                 symbol = symbol,
                 takeProfit = roundedTp.toString(),
                 stopLoss = roundedSl.toString(),
+                tpslMode = "Partial",
+                tpSize = tp1Qty.toString(),
                 slTriggerBy = "MarkPrice",
             )
-            logger.info { "Partial exit applied for $symbol: TP=$roundedTp (50% = $tp1Qty), SL=$roundedSl, remaining=$remainingQty" }
+            logger.info { "Partial exit applied for $symbol: TP=$roundedTp (qty=$tp1Qty of $totalQty), SL=$roundedSl" }
         } catch (e: Exception) {
-            logger.error(e) { "Failed to set partial exit for $symbol" }
+            logger.error(e) { "Failed to set partial exit for $symbol, falling back to full TP/SL" }
+            try {
+                restClient.setTradingStop(
+                    symbol = symbol,
+                    takeProfit = roundedTp.toString(),
+                    stopLoss = roundedSl.toString(),
+                    slTriggerBy = "MarkPrice",
+                )
+            } catch (fallbackErr: Exception) {
+                logger.error(fallbackErr) { "Full TP/SL fallback also failed for $symbol" }
+            }
         }
     }
 }
