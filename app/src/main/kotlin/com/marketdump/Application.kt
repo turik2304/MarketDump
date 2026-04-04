@@ -5,6 +5,7 @@ import com.marketdump.app.appModule
 import com.marketdump.bybit.di.bybitModule
 import com.marketdump.santiment.di.santimentModule
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlin.system.exitProcess
 import kotlinx.coroutines.runBlocking
 import org.koin.core.context.startKoin
 
@@ -32,7 +33,7 @@ fun main() = runBlocking {
         logger.error(e) { "Pipeline startup failed" }
         coordinator.stop()
         app.close()
-        return@runBlocking
+        exitProcess(1)
     }
 
     logger.info { "MarketDump running — press Ctrl+C to stop" }
