@@ -12,6 +12,13 @@ internal data class BybitResponse<T>(
 )
 
 @Serializable
+internal data class BybitAckResponse(
+    val retCode: Int,
+    val retMsg: String,
+    val time: Long = 0,
+)
+
+@Serializable
 internal data class BybitKlineResult(
     val symbol: String,
     val category: String,

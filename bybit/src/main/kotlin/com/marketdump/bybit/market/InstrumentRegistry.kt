@@ -17,16 +17,26 @@ internal data class InstrumentSpec(
     val minLeverage: Double,
     val maxLeverage: Double,
 ) {
-    fun roundQty(qty: Double): Double =
-        (qty / qtyStep).toLong() * qtyStep
+    fun roundQty(qty: Double): Double {
+        if (qtyStep <= 0.0) return qty
+        return (qty / qtyStep).toLong() * qtyStep
+    }
 
-    fun roundPrice(price: Double): Double =
-        (price / tickSize).toLong() * tickSize
+    fun roundPrice(price: Double): Double {
+        if (tickSize <= 0.0) return price
+        return (price / tickSize).toLong() * tickSize
+    }
 
-    fun validateOrder(qty: Double, price: Double?): List<String> {
+    fun validateOrder(qty: Double, price: Double? = null): List<String> {
         val errors = mutableListOf<String>()
         if (qty < minOrderQty) errors += "qty $qty < min $minOrderQty"
         if (qty > maxOrderQty) errors += "qty $qty > max $maxOrderQty"
+        if (price != null && tickSize > 0.0) {
+            val rounded = roundPrice(price)
+            if (kotlin.math.abs(price - rounded) > tickSize * 0.01) {
+                errors += "price $price not aligned to tickSize $tickSize"
+            }
+        }
         return errors
     }
 }
@@ -65,6 +75,8 @@ internal class InstrumentRegistry(private val restClient: BybitRestClient) {
         maxLeverage = leverageFilter.maxLeverage.toDoubleOrDefault(100.0),
     )
 
-    private fun String.toDoubleOrDefault(default: Double): Double =
-        toDoubleOrNull() ?: default
+    private fun String.toDoubleOrDefault(default: Double): Double {
+        val parsed = toDoubleOrNull() ?: return default
+        return if (parsed == 0.0 && default != 0.0) default else parsed
+    }
 }

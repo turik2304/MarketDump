@@ -13,6 +13,8 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private val logger = KotlinLogging.logger {}
 private const val MAX_RETRIES = 3
@@ -67,14 +69,23 @@ internal class BybitRestClient(
         return response.result
     }
 
-    suspend fun cancelOrder(category: String, symbol: String, orderId: String): String {
-        val requestBody = """{"category":"$category","symbol":"$symbol","orderId":"$orderId"}"""
-        return privatePost("/v5/order/cancel", requestBody)
+    suspend fun cancelOrder(category: String, symbol: String, orderId: String) {
+        val requestBody = buildJsonObject {
+            put("category", category)
+            put("symbol", symbol)
+            put("orderId", orderId)
+        }.toString()
+        val body = privatePost("/v5/order/cancel", requestBody)
+        checkAckResponse(body)
     }
 
-    suspend fun cancelAllOrders(category: String, symbol: String): String {
-        val requestBody = """{"category":"$category","symbol":"$symbol"}"""
-        return privatePost("/v5/order/cancel-all", requestBody)
+    suspend fun cancelAllOrders(category: String, symbol: String) {
+        val requestBody = buildJsonObject {
+            put("category", category)
+            put("symbol", symbol)
+        }.toString()
+        val body = privatePost("/v5/order/cancel-all", requestBody)
+        checkAckResponse(body)
     }
 
     suspend fun getPositions(category: String = "linear", symbol: String? = null): BybitPositionResult {
@@ -89,9 +100,15 @@ internal class BybitRestClient(
         return response.result
     }
 
-    suspend fun setLeverage(category: String = "linear", symbol: String, buyLeverage: String, sellLeverage: String): String {
-        val requestBody = """{"category":"$category","symbol":"$symbol","buyLeverage":"$buyLeverage","sellLeverage":"$sellLeverage"}"""
-        return privatePost("/v5/position/set-leverage", requestBody)
+    suspend fun setLeverage(category: String = "linear", symbol: String, buyLeverage: String, sellLeverage: String) {
+        val requestBody = buildJsonObject {
+            put("category", category)
+            put("symbol", symbol)
+            put("buyLeverage", buyLeverage)
+            put("sellLeverage", sellLeverage)
+        }.toString()
+        val body = privatePost("/v5/position/set-leverage", requestBody)
+        checkAckResponse(body)
     }
 
     suspend fun setTradingStop(
@@ -104,15 +121,20 @@ internal class BybitRestClient(
         tpSize: String? = null,
         slSize: String? = null,
         slTriggerBy: String = "MarkPrice",
-    ): String {
-        val fields = mutableListOf("\"category\":\"$category\"", "\"symbol\":\"$symbol\"", "\"slTriggerBy\":\"$slTriggerBy\"")
-        if (takeProfit != null) fields.add("\"takeProfit\":\"$takeProfit\"")
-        if (stopLoss != null) fields.add("\"stopLoss\":\"$stopLoss\"")
-        if (trailingStop != null) fields.add("\"trailingStop\":\"$trailingStop\"")
-        if (tpslMode != null) fields.add("\"tpslMode\":\"$tpslMode\"")
-        if (tpSize != null) fields.add("\"tpSize\":\"$tpSize\"")
-        if (slSize != null) fields.add("\"slSize\":\"$slSize\"")
-        return privatePost("/v5/position/trading-stop", "{${fields.joinToString(",")}}")
+    ) {
+        val requestBody = buildJsonObject {
+            put("category", category)
+            put("symbol", symbol)
+            put("slTriggerBy", slTriggerBy)
+            if (takeProfit != null) put("takeProfit", takeProfit)
+            if (stopLoss != null) put("stopLoss", stopLoss)
+            if (trailingStop != null) put("trailingStop", trailingStop)
+            if (tpslMode != null) put("tpslMode", tpslMode)
+            if (tpSize != null) put("tpSize", tpSize)
+            if (slSize != null) put("slSize", slSize)
+        }.toString()
+        val body = privatePost("/v5/position/trading-stop", requestBody)
+        checkAckResponse(body)
     }
 
     suspend fun getWalletBalance(accountType: String = "UNIFIED"): BybitWalletResult {
@@ -190,6 +212,13 @@ internal class BybitRestClient(
     private fun checkResponse(response: BybitResponse<*>) {
         if (response.retCode != 0) {
             throw BybitApiException(response.retCode, response.retMsg)
+        }
+    }
+
+    private fun checkAckResponse(body: String) {
+        val ack = json.decodeFromString<BybitAckResponse>(body)
+        if (ack.retCode != 0) {
+            throw BybitApiException(ack.retCode, ack.retMsg)
         }
     }
 }

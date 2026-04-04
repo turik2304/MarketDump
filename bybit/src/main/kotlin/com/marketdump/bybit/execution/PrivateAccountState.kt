@@ -1,21 +1,37 @@
 package com.marketdump.bybit.execution
 
+import com.marketdump.bybit.client.BybitPositionItem
+import com.marketdump.bybit.client.BybitSide
 import com.marketdump.bybit.client.WsExecutionData
-import com.marketdump.bybit.client.WsOrderData
 import com.marketdump.bybit.client.WsPositionData
 import com.marketdump.bybit.client.WsWalletData
 import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
-import com.marketdump.core.model.SignalDirection
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.time.Instant
+
+internal data class PendingExitPlan(
+    val orderLinkId: String,
+    val symbol: String,
+    val totalQty: Double,
+    val entryPrice: Double,
+    val targetPrice: Double,
+    val stopLossPrice: Double,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
+private const val PENDING_EXIT_EXPIRY_MS = 300_000L
 
 internal class PrivateAccountState {
 
+    private val mutex = Mutex()
     private val positions = mutableMapOf<String, Position>()
     private var balance: PortfolioBalance = PortfolioBalance(0.0, 0.0)
     private val recentExecutions = mutableListOf<WsExecutionData>()
+    private val pendingExitPlans = mutableMapOf<String, PendingExitPlan>()
 
-    fun updatePosition(data: WsPositionData) {
+    suspend fun updatePosition(data: WsPositionData) = mutex.withLock {
         val key = "${data.symbol}_${data.side}"
         val size = data.size.toDoubleOrNull() ?: 0.0
         if (size == 0.0) {
@@ -23,7 +39,7 @@ internal class PrivateAccountState {
         } else {
             positions[key] = Position(
                 symbol = data.symbol,
-                side = com.marketdump.bybit.client.BybitSide.toDirection(data.side),
+                side = BybitSide.toDirection(data.side),
                 size = size,
                 entryPrice = data.entryPrice.toDoubleOrNull() ?: 0.0,
                 markPrice = data.markPrice.toDoubleOrNull(),
@@ -35,7 +51,7 @@ internal class PrivateAccountState {
         }
     }
 
-    fun updateWallet(data: WsWalletData) {
+    suspend fun updateWallet(data: WsWalletData) = mutex.withLock {
         balance = PortfolioBalance(
             totalEquityUsd = data.totalEquity.toDoubleOrNull() ?: 0.0,
             availableBalanceUsd = data.totalAvailableBalance.toDoubleOrNull() ?: 0.0,
@@ -43,29 +59,22 @@ internal class PrivateAccountState {
         )
     }
 
-    fun recordExecution(data: WsExecutionData) {
+    suspend fun recordExecution(data: WsExecutionData) = mutex.withLock {
         recentExecutions.add(data)
         if (recentExecutions.size > 100) {
             recentExecutions.removeAt(0)
         }
     }
 
-    fun getOpenPositions(): List<Position> = positions.values.toList()
-
-    fun getBalance(): PortfolioBalance = balance
-
-    fun findExecution(orderId: String): WsExecutionData? =
-        recentExecutions.lastOrNull { it.orderId == orderId }
-
-    fun syncFromExchange(bybitPos: com.marketdump.bybit.client.BybitPositionItem) {
+    suspend fun syncFromExchange(bybitPos: BybitPositionItem) = mutex.withLock {
         val key = "${bybitPos.symbol}_${bybitPos.side}"
-        val size = bybitPos.size.toDoubleOrNull() ?: return
+        val size = bybitPos.size.toDoubleOrNull() ?: return@withLock
         if (size == 0.0) {
             positions.remove(key)
         } else {
             positions[key] = Position(
                 symbol = bybitPos.symbol,
-                side = com.marketdump.bybit.client.BybitSide.toDirection(bybitPos.side),
+                side = BybitSide.toDirection(bybitPos.side),
                 size = size,
                 entryPrice = bybitPos.entryPrice.toDoubleOrNull() ?: 0.0,
                 markPrice = bybitPos.markPrice.toDoubleOrNull(),
@@ -77,8 +86,27 @@ internal class PrivateAccountState {
         }
     }
 
-    fun hasStopLoss(symbol: String): Boolean {
-        // Check via position state — relies on WS updates carrying SL info
-        return true // Placeholder: reconciler verifies via REST
+    suspend fun removeStalePositions(exchangeKeys: Set<String>) = mutex.withLock {
+        positions.keys.retainAll(exchangeKeys)
     }
+
+    suspend fun registerPendingExit(plan: PendingExitPlan) = mutex.withLock {
+        pendingExitPlans[plan.orderLinkId] = plan
+    }
+
+    suspend fun consumePendingExit(orderLinkId: String): PendingExitPlan? = mutex.withLock {
+        pendingExitPlans.remove(orderLinkId)
+    }
+
+    suspend fun cleanupExpiredExits() = mutex.withLock {
+        val now = System.currentTimeMillis()
+        pendingExitPlans.entries.removeIf { now - it.value.createdAt > PENDING_EXIT_EXPIRY_MS }
+    }
+
+    fun getOpenPositions(): List<Position> = positions.values.toList()
+
+    fun getBalance(): PortfolioBalance = balance
+
+    fun findExecution(orderId: String): WsExecutionData? =
+        recentExecutions.lastOrNull { it.orderId == orderId }
 }

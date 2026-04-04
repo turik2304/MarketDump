@@ -13,7 +13,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 import kotlin.math.min
 
 private val logger = KotlinLogging.logger {}
@@ -27,26 +26,21 @@ internal class BybitWsClient(
     private val apiKey: String,
     private val secretKey: String,
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
-    private val messageChannel = Channel<String>(Channel.BUFFERED)
+    private val messageChannel = Channel<String>(capacity = 1024)
     private var publicJob: Job? = null
     private var privateJob: Job? = null
-    private val publicTopics = mutableListOf<String>()
-    private val privateTopics = mutableListOf<String>()
 
     val messages: Channel<String> get() = messageChannel
 
     fun startPublic(scope: CoroutineScope, topics: List<String>) {
-        publicTopics.clear()
-        publicTopics.addAll(topics)
+        publicJob?.cancel()
         publicJob = scope.launch {
             connectWithReconnect(BybitEndpoints.wsPublicLinear(), topics, auth = false)
         }
     }
 
     fun startPrivate(scope: CoroutineScope, topics: List<String> = listOf("order", "execution", "position", "wallet")) {
-        privateTopics.clear()
-        privateTopics.addAll(topics)
+        privateJob?.cancel()
         privateJob = scope.launch {
             connectWithReconnect(BybitEndpoints.wsPrivate(mode), topics, auth = true)
         }
@@ -57,25 +51,37 @@ internal class BybitWsClient(
         privateJob?.cancel()
         publicJob = null
         privateJob = null
+        messageChannel.close()
     }
 
     private suspend fun connectWithReconnect(url: String, topics: List<String>, auth: Boolean) {
-        var attempt = 0
-        while (attempt < MAX_RECONNECT_ATTEMPTS) {
+        var consecutiveFailures = 0
+        while (consecutiveFailures < MAX_RECONNECT_ATTEMPTS) {
             try {
-                attempt++
-                logger.info { "Connecting to $url (attempt $attempt)" }
+                consecutiveFailures++
+                logger.info { "Connecting to $url (attempt $consecutiveFailures)" }
                 httpClient.webSocket(url) {
-                    attempt = 0
-
                     if (auth) {
                         val expires = System.currentTimeMillis() + 1000
-                        val signature = BybitAuthSigner.signWs(apiKey, secretKey, expires)
+                        val signature = BybitAuthSigner.signWs(secretKey, expires)
                         send("""{"op":"auth","args":["$apiKey",$expires,"$signature"]}""")
+
+                        // Wait for auth response
+                        val authFrame = incoming.receive()
+                        if (authFrame is Frame.Text) {
+                            val authText = authFrame.readText()
+                            if (authText.contains("\"success\":false")) {
+                                logger.error { "WebSocket auth failed: $authText" }
+                                return@webSocket
+                            }
+                        }
                     }
 
                     val subscribeMsg = """{"op":"subscribe","args":[${topics.joinToString(",") { "\"$it\"" }}]}"""
                     send(subscribeMsg)
+
+                    // Reset failure count only after successful connection + auth + subscribe
+                    consecutiveFailures = 0
 
                     val pingJob = launch {
                         while (isActive) {
@@ -93,7 +99,7 @@ internal class BybitWsClient(
                         for (frame in incoming) {
                             if (frame is Frame.Text) {
                                 val text = frame.readText()
-                                if (!text.contains("\"pong\"") && !text.contains("\"op\":\"subscribe\"")) {
+                                if (!text.contains("\"op\":\"pong\"") && !text.contains("\"op\":\"subscribe\"")) {
                                     messageChannel.send(text)
                                 }
                             }
@@ -103,7 +109,7 @@ internal class BybitWsClient(
                     }
                 }
             } catch (e: Exception) {
-                val backoff = min((1L shl (attempt - 1)) * 1000, MAX_BACKOFF_MS)
+                val backoff = min((1L shl (consecutiveFailures - 1)) * 1000, MAX_BACKOFF_MS)
                 logger.warn { "WebSocket disconnected from $url, reconnecting in ${backoff}ms: ${e.message}" }
                 delay(backoff)
             }

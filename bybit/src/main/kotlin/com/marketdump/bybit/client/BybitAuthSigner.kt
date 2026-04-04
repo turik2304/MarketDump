@@ -16,7 +16,7 @@ internal object BybitAuthSigner {
         return hmacSha256(message, secretKey)
     }
 
-    fun signWs(apiKey: String, secretKey: String, expires: Long): String {
+    fun signWs(secretKey: String, expires: Long): String {
         val message = "GET/realtime$expires"
         return hmacSha256(message, secretKey)
     }

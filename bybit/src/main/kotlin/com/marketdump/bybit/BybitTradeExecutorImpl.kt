@@ -1,9 +1,10 @@
 package com.marketdump.bybit
 
+import com.marketdump.bybit.client.BybitApiException
 import com.marketdump.bybit.client.BybitRestClient
 import com.marketdump.bybit.client.BybitSide
-import com.marketdump.bybit.execution.ExitStrategyPlanner
 import com.marketdump.bybit.execution.OrderLinkIdFactory
+import com.marketdump.bybit.execution.PendingExitPlan
 import com.marketdump.bybit.execution.PrivateAccountState
 import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.core.api.TradeExecutor
@@ -23,7 +24,6 @@ internal class BybitTradeExecutorImpl(
     private val restClient: BybitRestClient,
     private val instrumentRegistry: InstrumentRegistry,
     private val accountState: PrivateAccountState,
-    private val exitPlanner: ExitStrategyPlanner,
     private val config: AppConfig = AppConfig.DEFAULT,
 ) : TradeExecutor {
 
@@ -42,6 +42,7 @@ internal class BybitTradeExecutorImpl(
     }
 
     override suspend fun closePosition(positionId: String, reason: String): ExecutionResult {
+        logger.info { "Closing position $positionId: $reason" }
         val parts = positionId.split("_")
         if (parts.size < 2) return ExecutionResult(status = ExecutionStatus.FAILED, message = "Invalid positionId: $positionId")
         val symbol = parts[0]
@@ -71,9 +72,44 @@ internal class BybitTradeExecutorImpl(
         }
     }
 
-    override suspend fun getOpenPositions(): List<Position> = accountState.getOpenPositions()
+    override suspend fun getOpenPositions(): List<Position> {
+        val local = accountState.getOpenPositions()
+        if (local.isNotEmpty()) return local
+        // REST fallback if WS state not yet hydrated
+        return try {
+            val exchange = restClient.getPositions()
+            exchange.list
+                .filter { (it.size.toDoubleOrNull() ?: 0.0) > 0 }
+                .map { pos ->
+                    accountState.syncFromExchange(pos)
+                    accountState.getOpenPositions().find { it.positionId == "${pos.symbol}_${pos.side}" }
+                }
+                .filterNotNull()
+        } catch (e: Exception) {
+            logger.warn { "REST fallback for positions failed: ${e.message}" }
+            emptyList()
+        }
+    }
 
-    override suspend fun getBalance(): PortfolioBalance = accountState.getBalance()
+    override suspend fun getBalance(): PortfolioBalance {
+        val local = accountState.getBalance()
+        if (local.totalEquityUsd > 0) return local
+        // REST fallback
+        return try {
+            val wallet = restClient.getWalletBalance()
+            val account = wallet.list.firstOrNull()
+            if (account != null) {
+                PortfolioBalance(
+                    totalEquityUsd = account.totalEquity.toDoubleOrNull() ?: 0.0,
+                    availableBalanceUsd = account.totalAvailableBalance.toDoubleOrNull() ?: 0.0,
+                    unrealizedPnlUsd = account.totalPerpUPL.toDoubleOrNull() ?: 0.0,
+                )
+            } else local
+        } catch (e: Exception) {
+            logger.warn { "REST fallback for balance failed: ${e.message}" }
+            local
+        }
+    }
 
     private suspend fun executeOpen(
         symbol: String,
@@ -88,8 +124,9 @@ internal class BybitTradeExecutorImpl(
             message = "No instrument spec for $symbol"
         )
 
-        val balance = accountState.getBalance()
+        val balance = getBalance()
         val positionValue = balance.totalEquityUsd * (positionSizePercent / 100.0)
+        if (entryPrice <= 0) return ExecutionResult(status = ExecutionStatus.REJECTED, message = "Invalid entry price")
         val qty = spec.roundQty(positionValue / entryPrice)
 
         val errors = spec.validateOrder(qty, entryPrice)
@@ -97,24 +134,20 @@ internal class BybitTradeExecutorImpl(
             return ExecutionResult(status = ExecutionStatus.REJECTED, message = errors.joinToString("; "))
         }
 
-        // Enforce leverage cap (ADR-003) — abort if it fails
+        // Enforce leverage cap — abort on failure
         try {
             val maxLev = config.maxLeverage.toString()
             restClient.setLeverage(symbol = symbol, buyLeverage = maxLev, sellLeverage = maxLev)
-        } catch (e: com.marketdump.bybit.client.BybitApiException) {
-            // Code 110043 = "Set leverage not modified" (already at target) — safe to continue
-            if (e.code != 110043) {
-                logger.error { "Failed to enforce leverage cap for $symbol: ${e.message}" }
-                return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage cap enforcement failed: ${e.message}")
+        } catch (e: BybitApiException) {
+            if (e.code != 110043) { // 110043 = already at target leverage
+                return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage enforcement failed: ${e.message}")
             }
         } catch (e: Exception) {
-            logger.error { "Failed to enforce leverage cap for $symbol: ${e.message}" }
-            return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage cap enforcement failed: ${e.message}")
+            return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage enforcement failed: ${e.message}")
         }
 
         val linkId = OrderLinkIdFactory.generate(symbol, if (side == BybitSide.BUY) "open" else "short")
         val roundedSl = spec.roundPrice(stopLossPrice)
-        val roundedTp = spec.roundPrice(targetPrice)
 
         val body = buildJsonObject {
             put("category", "linear")
@@ -131,8 +164,17 @@ internal class BybitTradeExecutorImpl(
             val result = restClient.createOrder(body)
             logger.info { "Order created: ${result.orderId} ($linkId) for $symbol $side qty=$qty" }
 
-            // Apply partial exit strategy after order fills
-            exitPlanner.applyPartialExit(symbol, qty, entryPrice, targetPrice, stopLossPrice)
+            // Register pending exit plan — will be applied when order fills via WS
+            accountState.registerPendingExit(
+                PendingExitPlan(
+                    orderLinkId = linkId,
+                    symbol = symbol,
+                    totalQty = qty,
+                    entryPrice = entryPrice,
+                    targetPrice = targetPrice,
+                    stopLossPrice = stopLossPrice,
+                )
+            )
 
             ExecutionResult(
                 status = ExecutionStatus.ACCEPTED,
@@ -146,8 +188,26 @@ internal class BybitTradeExecutorImpl(
     }
 
     private suspend fun executeClose(positionId: String, symbol: String, closeSide: String): ExecutionResult {
-        val position = accountState.getOpenPositions().find { it.positionId == positionId }
-            ?: return ExecutionResult(status = ExecutionStatus.FAILED, message = "Position $positionId not found")
+        var position = accountState.getOpenPositions().find { it.positionId == positionId }
+
+        // REST fallback if position not in local state
+        if (position == null) {
+            logger.warn { "Position $positionId not in local state, checking exchange" }
+            try {
+                val exchange = restClient.getPositions(symbol = symbol)
+                val bybitPos = exchange.list.find { "${it.symbol}_${it.side}" == positionId }
+                if (bybitPos != null) {
+                    accountState.syncFromExchange(bybitPos)
+                    position = accountState.getOpenPositions().find { it.positionId == positionId }
+                }
+            } catch (e: Exception) {
+                logger.error { "REST fallback for close failed: ${e.message}" }
+            }
+        }
+
+        if (position == null) {
+            return ExecutionResult(status = ExecutionStatus.FAILED, message = "Position $positionId not found on exchange")
+        }
 
         val linkId = OrderLinkIdFactory.generate(symbol, "close")
 
@@ -163,7 +223,7 @@ internal class BybitTradeExecutorImpl(
 
         return try {
             val result = restClient.createOrder(body)
-            logger.info { "Close order created: ${result.orderId} ($linkId) for $symbol" }
+            logger.info { "Close order: ${result.orderId} ($linkId) for $symbol" }
             ExecutionResult(status = ExecutionStatus.ACCEPTED, orderId = result.orderId, message = linkId)
         } catch (e: Exception) {
             logger.error(e) { "Failed to close position $positionId" }

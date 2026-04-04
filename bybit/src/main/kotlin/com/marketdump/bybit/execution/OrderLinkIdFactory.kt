@@ -11,6 +11,7 @@ internal object OrderLinkIdFactory {
     private var currentHourKey = ""
     private val formatter = DateTimeFormatter.ofPattern("yyyyMMddHH")
 
+    @Synchronized
     fun generate(symbol: String, action: String): String {
         val now = ZonedDateTime.now(ZoneOffset.UTC)
         val hourKey = now.format(formatter)
@@ -21,7 +22,7 @@ internal object OrderLinkIdFactory {
         }
 
         val seq = hourlySeq.incrementAndGet()
-        val normalizedSymbol = symbol.lowercase().replace("usdt", "")
+        val normalizedSymbol = symbol.removeSuffix("USDT").lowercase()
         return "md-$hourKey-$normalizedSymbol-$action-${"%03d".format(seq)}"
     }
 }

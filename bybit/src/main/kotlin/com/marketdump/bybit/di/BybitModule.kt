@@ -48,13 +48,13 @@ val bybitModule = module {
 
     single { ExitStrategyPlanner(get(), get()) }
 
-    single { PositionReconciler(get(), get()) }
+    single { PositionReconciler(get(), get(), get()) }
 
-    single { BybitCollectorImpl(get(), get(), get(), get()) }
+    single { BybitCollectorImpl(get(), get(), get(), get(), get()) }
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        BybitTradeExecutorImpl(get(), get(), get(), get(), config)
+        BybitTradeExecutorImpl(get(), get(), get(), config)
     }
 
     single<DataCollector>(named("bybit")) { get<BybitCollectorImpl>() }

@@ -9,8 +9,6 @@ internal object SubscriptionPlan {
 
     fun publicTopics(): List<String> = buildList {
         for (symbol in primarySymbols) {
-            add("orderbook.50.$symbol")
-            add("publicTrade.$symbol")
             add("kline.60.$symbol")
             add("kline.240.$symbol")
             add("tickers.$symbol")
