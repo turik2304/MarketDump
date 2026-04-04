@@ -1,0 +1,95 @@
+package com.marketdump.santiment.metric
+
+import com.marketdump.santiment.client.MetricQuery
+import com.marketdump.santiment.client.SantimentGraphQlClient
+import com.marketdump.santiment.client.SantimentMetricData
+import com.marketdump.santiment.client.CircuitOpenException
+import com.marketdump.santiment.client.metricSlugKey
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val logger = KotlinLogging.logger {}
+
+internal class MetricPoller(
+    private val client: SantimentGraphQlClient,
+    private val cache: MetricCache,
+    private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>) -> Unit,
+) {
+    private val jobs = mutableListOf<Job>()
+
+    fun start(scope: CoroutineScope) {
+        PollingFrequency.entries.forEach { freq ->
+            val job = scope.launch {
+                logger.info { "Starting poller for frequency: $freq" }
+                pollLoop(freq)
+            }
+            jobs.add(job)
+        }
+    }
+
+    fun stop() {
+        jobs.forEach { it.cancel() }
+        jobs.clear()
+    }
+
+    private suspend fun pollLoop(frequency: PollingFrequency) {
+        // Initial fetch immediately
+        pollOnce(frequency)
+
+        while (true) {
+            delay(frequency.intervalMs)
+            pollOnce(frequency)
+        }
+    }
+
+    private suspend fun pollOnce(frequency: PollingFrequency) {
+        val metrics = MetricRegistry.metricsByFrequency(frequency)
+
+        for (asset in MetricRegistry.assets) {
+            val assetMetrics = metrics.filter { !(it.tier2Excluded && asset.tier == AssetTier.TIER_2) }
+            if (assetMetrics.isEmpty()) continue
+
+            try {
+                val queries = assetMetrics.map { metric ->
+                    MetricQuery(
+                        metric = metric.name,
+                        slug = asset.slug,
+                        from = fromForInterval(metric.interval),
+                        to = "utc_now",
+                        interval = metric.interval,
+                    )
+                }
+
+                val results = client.fetchMetricsBatch(queries)
+
+                val fetchedData = mutableListOf<SantimentMetricData>()
+                for ((key, data) in results) {
+                    cache.put(key, data, data.interval)
+                    fetchedData.add(data)
+                }
+
+                if (fetchedData.isNotEmpty()) {
+                    onMetricsReceived(asset.slug, fetchedData)
+                }
+            } catch (e: CircuitOpenException) {
+                logger.warn { "Circuit open for ${asset.slug}, skipping: ${e.message}" }
+            } catch (e: Exception) {
+                logger.error(e) { "Failed to poll metrics for ${asset.slug} at frequency $frequency" }
+            }
+        }
+
+        cache.evictExpired()
+    }
+
+    private fun fromForInterval(interval: String): String = when (interval) {
+        "5m" -> "utc_now-1d"
+        "1h" -> "utc_now-7d"
+        "8h" -> "utc_now-7d"
+        "1d" -> "utc_now-30d"
+        "1w" -> "utc_now-90d"
+        else -> "utc_now-7d"
+    }
+}

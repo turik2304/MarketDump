@@ -1,0 +1,126 @@
+package com.marketdump.santiment.client
+
+import io.github.oshai.kotlinlogging.KotlinLogging
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.time.Instant
+
+private val logger = KotlinLogging.logger {}
+private const val SANTIMENT_URL = "https://api.santiment.net/graphql"
+private const val MAX_RETRIES = 3
+
+internal class SantimentGraphQlClient(
+    private val httpClient: HttpClient,
+    private val circuitBreaker: CircuitBreaker,
+    private val apiKey: String,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun query(graphql: String): JsonElement {
+        var lastException: Exception? = null
+        for (attempt in 1..MAX_RETRIES) {
+            try {
+                val response = httpClient.post(SANTIMENT_URL) {
+                    contentType(ContentType.Application.Json)
+                    header("Authorization", "Apikey $apiKey")
+                    setBody("""{"query": ${json.encodeToString(kotlinx.serialization.json.JsonPrimitive.serializer(), kotlinx.serialization.json.JsonPrimitive(graphql))}}""")
+                }
+                val body = response.bodyAsText()
+                val parsed = json.parseToJsonElement(body)
+
+                val errors = parsed.jsonObject["errors"]
+                if (errors != null) {
+                    throw SantimentGraphQlException(errors.toString())
+                }
+
+                return parsed.jsonObject["data"] ?: throw SantimentApiException("No 'data' field in response")
+            } catch (e: SantimentGraphQlException) {
+                logger.warn { "Santiment GraphQL error (no retry): ${e.message}" }
+                throw e
+            } catch (e: Exception) {
+                lastException = e
+                if (attempt < MAX_RETRIES) {
+                    val backoffMs = (1L shl (attempt - 1)) * 1000
+                    logger.warn { "Santiment request failed (attempt $attempt/$MAX_RETRIES), retrying in ${backoffMs}ms: ${e.message}" }
+                    delay(backoffMs)
+                }
+            }
+        }
+        throw lastException ?: SantimentApiException("Exhausted retries")
+    }
+
+    suspend fun fetchMetric(metricQuery: MetricQuery): SantimentMetricData {
+        val key = metricQuery.metricSlugKey()
+        return circuitBreaker.execute(key) {
+            val graphql = SantimentQueryBuilder.buildSingleQuery(metricQuery)
+            val data = query(graphql)
+            parseMetricResponse(data.jsonObject["getMetric"]!!.jsonObject, metricQuery)
+        }
+    }
+
+    suspend fun fetchMetricsBatch(queries: List<MetricQuery>): Map<String, SantimentMetricData> {
+        if (queries.isEmpty()) return emptyMap()
+
+        val graphql = SantimentQueryBuilder.buildBatchQuery(queries)
+        val data = query(graphql)
+        val result = mutableMapOf<String, SantimentMetricData>()
+
+        queries.forEachIndexed { index, q ->
+            val alias = "${q.metric}_${q.slug}_$index"
+                .replace('.', '_')
+                .replace('-', '_')
+                .replace(' ', '_')
+                .let { if (it.first().isDigit()) "m_$it" else it }
+            val metricData = data.jsonObject[alias]
+            if (metricData != null) {
+                try {
+                    result[q.metricSlugKey()] = parseMetricResponse(metricData.jsonObject, q)
+                } catch (e: Exception) {
+                    logger.warn { "Failed to parse metric ${q.metric} for ${q.slug}: ${e.message}" }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun parseMetricResponse(metricObj: JsonObject, query: MetricQuery): SantimentMetricData {
+        val timeseries = metricObj["timeseriesData"]?.jsonArray ?: return SantimentMetricData(
+            metric = query.metric,
+            slug = query.slug,
+            interval = query.interval,
+            dataPoints = emptyList(),
+        )
+
+        val points = timeseries.map { point ->
+            val obj = point.jsonObject
+            SantimentDataPoint(
+                datetime = Instant.parse(obj["datetime"]!!.jsonPrimitive.content),
+                value = obj["value"]!!.jsonPrimitive.double,
+            )
+        }
+
+        return SantimentMetricData(
+            metric = query.metric,
+            slug = query.slug,
+            interval = query.interval,
+            dataPoints = points,
+        )
+    }
+}
+
+internal class SantimentGraphQlException(message: String) : RuntimeException(message)
+internal class SantimentApiException(message: String) : RuntimeException(message)
