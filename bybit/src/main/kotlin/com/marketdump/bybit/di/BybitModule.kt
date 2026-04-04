@@ -60,7 +60,7 @@ val bybitModule = module {
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        BybitTradeExecutorImpl(get(), get(), get(), config)
+        BybitTradeExecutorImpl(get(), get(), config)
     }
 
     single<DataCollector>(named("bybit")) { get<BybitCollectorImpl>() }

@@ -4,7 +4,6 @@ import com.marketdump.bybit.client.BybitApiException
 import com.marketdump.bybit.client.BybitRestClient
 import com.marketdump.bybit.client.BybitSide
 import com.marketdump.bybit.execution.OrderLinkIdFactory
-import com.marketdump.bybit.execution.PrivateAccountState
 import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
@@ -28,7 +27,7 @@ private val logger = KotlinLogging.logger {}
  * Key behaviors:
  * - Enforces leverage cap from [AppConfig.maxLeverage] before every order (aborts on failure)
  * - Validates order size/price against [InstrumentRegistry] specs
- * - Falls back to REST for positions/balance when WS state is not yet hydrated
+ * - Uses REST as source of truth for positions and balance (no WS state dependency)
  * - Generates trackable [OrderLinkIdFactory] IDs for every order
  *
  * Exit strategy (partial TP + trailing stop) is deferred to the strategy module (Phase 2).
@@ -37,7 +36,6 @@ private val logger = KotlinLogging.logger {}
 internal class BybitTradeExecutorImpl(
     private val restClient: BybitRestClient,
     private val instrumentRegistry: InstrumentRegistry,
-    private val accountState: PrivateAccountState,
     private val config: AppConfig = AppConfig.DEFAULT,
 ) : TradeExecutor {
 
@@ -87,28 +85,29 @@ internal class BybitTradeExecutorImpl(
     }
 
     override suspend fun getOpenPositions(): List<Position> {
-        val local = accountState.getOpenPositions()
-        if (local.isNotEmpty()) return local
-        // REST fallback if WS state not yet hydrated
         return try {
             val exchange = restClient.getPositions()
             exchange.list
                 .filter { (it.size.toDoubleOrNull() ?: 0.0) > 0 }
                 .map { pos ->
-                    accountState.syncFromExchange(pos)
-                    accountState.getOpenPositions().find { it.positionId == "${pos.symbol}_${pos.side}" }
+                    Position(
+                        symbol = pos.symbol,
+                        side = BybitSide.toDirection(pos.side),
+                        size = pos.size.toDoubleOrNull() ?: 0.0,
+                        entryPrice = pos.entryPrice.toDoubleOrNull() ?: 0.0,
+                        markPrice = pos.markPrice.toDoubleOrNull(),
+                        unrealizedPnl = pos.unrealisedPnl.toDoubleOrNull(),
+                        leverage = pos.leverage.toDoubleOrNull(),
+                        positionId = "${pos.symbol}_${pos.side}",
+                    )
                 }
-                .filterNotNull()
         } catch (e: Exception) {
-            logger.warn { "REST fallback for positions failed: ${e.message}" }
+            logger.warn { "Failed to fetch positions via REST: ${e.message}" }
             emptyList()
         }
     }
 
     override suspend fun getBalance(): PortfolioBalance {
-        val local = accountState.getBalance()
-        if (local.totalEquityUsd > 0) return local
-        // REST fallback
         return try {
             val wallet = restClient.getWalletBalance()
             val account = wallet.list.firstOrNull()
@@ -118,10 +117,10 @@ internal class BybitTradeExecutorImpl(
                     availableBalanceUsd = account.totalAvailableBalance.toDoubleOrNull() ?: 0.0,
                     unrealizedPnlUsd = account.totalPerpUPL.toDoubleOrNull() ?: 0.0,
                 )
-            } else local
+            } else PortfolioBalance(0.0, 0.0)
         } catch (e: Exception) {
-            logger.warn { "REST fallback for balance failed: ${e.message}" }
-            local
+            logger.warn { "Failed to fetch balance via REST: ${e.message}" }
+            PortfolioBalance(0.0, 0.0)
         }
     }
 
@@ -139,7 +138,7 @@ internal class BybitTradeExecutorImpl(
         )
 
         val balance = getBalance()
-        val positionValue = balance.totalEquityUsd * (positionSizePercent / 100.0)
+        val positionValue = balance.availableBalanceUsd * (positionSizePercent / 100.0)
         if (entryPrice <= 0) return ExecutionResult(status = ExecutionStatus.REJECTED, message = "Invalid entry price")
         val qty = spec.roundQty(positionValue / entryPrice)
 
@@ -193,26 +192,20 @@ internal class BybitTradeExecutorImpl(
     }
 
     private suspend fun executeClose(positionId: String, symbol: String, closeSide: String): ExecutionResult {
-        var position = accountState.getOpenPositions().find { it.positionId == positionId }
-
-        // REST fallback if position not in local state
-        if (position == null) {
-            logger.warn { "Position $positionId not in local state, checking exchange" }
-            try {
-                val exchange = restClient.getPositions(symbol = symbol)
-                val bybitPos = exchange.list.find { "${it.symbol}_${it.side}" == positionId }
-                if (bybitPos != null) {
-                    accountState.syncFromExchange(bybitPos)
-                    position = accountState.getOpenPositions().find { it.positionId == positionId }
-                }
-            } catch (e: Exception) {
-                logger.error { "REST fallback for close failed: ${e.message}" }
-            }
+        // Always use REST to find position size (source of truth)
+        val position = try {
+            val exchange = restClient.getPositions(symbol = symbol)
+            exchange.list.find { "${it.symbol}_${it.side}" == positionId }
+        } catch (e: Exception) {
+            logger.error { "Failed to fetch position for close: ${e.message}" }
+            null
         }
 
-        if (position == null) {
+        if (position == null || (position.size.toDoubleOrNull() ?: 0.0) <= 0) {
             return ExecutionResult(status = ExecutionStatus.FAILED, message = "Position $positionId not found on exchange")
         }
+
+        val positionSize = position.size
 
         val linkId = OrderLinkIdFactory.generate(symbol, "close")
 
@@ -221,7 +214,7 @@ internal class BybitTradeExecutorImpl(
             put("symbol", symbol)
             put("side", closeSide)
             put("orderType", "Market")
-            put("qty", position.size.toString())
+            put("qty", positionSize)
             put("reduceOnly", true)
             put("orderLinkId", linkId)
         }.toString()
