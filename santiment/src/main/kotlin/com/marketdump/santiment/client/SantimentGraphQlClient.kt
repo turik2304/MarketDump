@@ -95,7 +95,7 @@ internal class SantimentGraphQlClient(
         }
         val result = mutableMapOf<String, SantimentMetricData>()
 
-        queries.forEachIndexed { index, q ->
+        activeQueries.forEachIndexed { index, q ->
             val alias = "${q.metric}_${q.slug}_$index"
                 .replace('.', '_')
                 .replace('-', '_')

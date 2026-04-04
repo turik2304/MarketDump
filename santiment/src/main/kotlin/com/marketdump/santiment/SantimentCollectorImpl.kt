@@ -81,7 +81,7 @@ internal class SantimentCollectorImpl(
         val latestPoint = data.dataPoints.lastOrNull() ?: return null
         val staleMetadata = if (isStale) mapOf("stale" to "true") else emptyMap()
 
-        return if (data.metric in SOCIAL_METRICS) {
+        return if (data.metric in SOCIAL_METRICS && !isStale) {
             MarketEvent.SocialMetric(
                 id = "sant_${data.metric}_${slug}_${latestPoint.datetime.toEpochMilliseconds()}",
                 timestamp = latestPoint.datetime,
