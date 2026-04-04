@@ -2,6 +2,7 @@ package com.marketdump.santiment.di
 
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.SignalCalibrationRepository
+import com.marketdump.core.config.ApiKeys
 import com.marketdump.core.config.AppConfig
 import com.marketdump.santiment.SantimentCollectorImpl
 import com.marketdump.santiment.client.CircuitBreaker
@@ -31,8 +32,7 @@ val santimentModule = module {
     single { CircuitBreaker() }
 
     single {
-        val apiKey: String = getProperty("SANTIMENT_API_KEY", "")
-        SantimentGraphQlClient(get(), get(), apiKey)
+        SantimentGraphQlClient(get(), get(), ApiKeys.SANTIMENT_API_KEY)
     }
 
     single { MetricCache() }
