@@ -35,6 +35,7 @@ internal data class MetricDefinition(
     val isSocial: Boolean = false,
     val isTailRisk: Boolean = false,
     val tier2Excluded: Boolean = false,
+    val isCustomQuery: Boolean = false,
 )
 
 internal object MetricRegistry {
@@ -68,8 +69,7 @@ internal object MetricRegistry {
         // Whale Activity (hourly + daily)
         add(MetricDefinition("whale_transaction_count_100k_usd_to_inf", MetricCategory.WHALE_ACTIVITY, "1h", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("whale_transaction_count_100k_usd_to_inf", MetricCategory.WHALE_ACTIVITY, "1d", PollingFrequency.FOUR_HOURLY))
-        // topHoldersPercentOfTotalSupply uses a separate query (not getMetric), handled by custom fetch path
-        // Not included in standard batch polling — requires dedicated implementation
+        add(MetricDefinition("topHoldersPercentOfTotalSupply", MetricCategory.WHALE_ACTIVITY, "1d", PollingFrequency.DAILY, isCustomQuery = true))
 
         // Valuation
         add(MetricDefinition("mvrv_usd", MetricCategory.VALUATION, "1d", PollingFrequency.FOUR_HOURLY))

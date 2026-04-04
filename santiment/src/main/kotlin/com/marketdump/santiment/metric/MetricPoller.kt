@@ -54,22 +54,46 @@ internal class MetricPoller(
             if (assetMetrics.isEmpty()) continue
 
             try {
-                val queries = assetMetrics.map { metric ->
-                    MetricQuery(
-                        metric = metric.name,
-                        slug = asset.slug,
-                        from = fromForInterval(metric.interval),
-                        to = "utc_now",
-                        interval = metric.interval,
-                    )
-                }
-
-                val results = client.fetchMetricsBatch(queries)
+                val standardMetrics = assetMetrics.filter { !it.isCustomQuery }
+                val customMetrics = assetMetrics.filter { it.isCustomQuery }
 
                 val fetchedData = mutableListOf<SantimentMetricData>()
-                for ((key, data) in results) {
-                    cache.put(key, data, data.interval)
-                    fetchedData.add(data)
+
+                // Standard batch fetch via getMetric
+                if (standardMetrics.isNotEmpty()) {
+                    val queries = standardMetrics.map { metric ->
+                        MetricQuery(
+                            metric = metric.name,
+                            slug = asset.slug,
+                            from = fromForInterval(metric.interval),
+                            to = "utc_now",
+                            interval = metric.interval,
+                        )
+                    }
+                    val results = client.fetchMetricsBatch(queries)
+                    for ((key, data) in results) {
+                        cache.put(key, data, data.interval)
+                        fetchedData.add(data)
+                    }
+                }
+
+                // Custom queries (e.g., topHoldersPercentOfTotalSupply)
+                for (metric in customMetrics) {
+                    try {
+                        val data = when (metric.name) {
+                            "topHoldersPercentOfTotalSupply" -> client.fetchTopHolders(
+                                slug = asset.slug,
+                                from = fromForInterval(metric.interval),
+                                to = "utc_now",
+                            )
+                            else -> continue
+                        }
+                        val key = "${data.metric}_${data.slug}_${data.interval}"
+                        cache.put(key, data, data.interval)
+                        fetchedData.add(data)
+                    } catch (e: Exception) {
+                        logger.warn { "Custom query failed for ${metric.name}/${asset.slug}: ${e.message}" }
+                    }
                 }
 
                 if (fetchedData.isNotEmpty()) {

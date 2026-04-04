@@ -113,6 +113,40 @@ internal class SantimentGraphQlClient(
         return result
     }
 
+    suspend fun fetchTopHolders(slug: String, from: String, to: String, numberOfHolders: Int = 10): SantimentMetricData {
+        val key = "topHoldersPercentOfTotalSupply_${slug}_1d"
+        return circuitBreaker.execute(key) {
+            val graphql = """
+                {
+                  topHoldersPercentOfTotalSupply(
+                    slug: "$slug"
+                    from: "$from"
+                    to: "$to"
+                    numberOfHolders: $numberOfHolders
+                  ) {
+                    datetime
+                    outsideExchangesPercent
+                  }
+                }
+            """.trimIndent()
+            val data = query(graphql)
+            val holders = data.jsonObject["topHoldersPercentOfTotalSupply"]?.jsonArray
+            val points = holders?.map { point ->
+                val obj = point.jsonObject
+                SantimentDataPoint(
+                    datetime = Instant.parse(obj["datetime"]!!.jsonPrimitive.content),
+                    value = obj["outsideExchangesPercent"]!!.jsonPrimitive.double,
+                )
+            } ?: emptyList()
+            SantimentMetricData(
+                metric = "topHoldersPercentOfTotalSupply",
+                slug = slug,
+                interval = "1d",
+                dataPoints = points,
+            )
+        }
+    }
+
     private fun parseMetricResponse(metricObj: JsonObject, query: MetricQuery): SantimentMetricData {
         val timeseries = metricObj["timeseriesData"]?.jsonArray ?: return SantimentMetricData(
             metric = query.metric,
