@@ -75,8 +75,11 @@ internal class SantimentGraphQlClient(
     suspend fun fetchMetricsBatch(queries: List<MetricQuery>): Map<String, SantimentMetricData> {
         if (queries.isEmpty()) return emptyMap()
 
-        val graphql = SantimentQueryBuilder.buildBatchQuery(queries)
-        val data = query(graphql)
+        val batchKey = queries.first().slug
+        val data = circuitBreaker.execute(batchKey) {
+            val graphql = SantimentQueryBuilder.buildBatchQuery(queries)
+            query(graphql)
+        }
         val result = mutableMapOf<String, SantimentMetricData>()
 
         queries.forEachIndexed { index, q ->

@@ -46,17 +46,20 @@ val santimentModule = module {
     }
 
     single {
+        SantimentCollectorImpl(signalDetector = get())
+    }
+
+    single {
         val collector = get<SantimentCollectorImpl>()
         MetricPoller(get(), get()) { slug, metrics ->
             collector.onMetricsReceived(slug, metrics)
         }
     }
 
-    single {
-        SantimentCollectorImpl(get(), get())
-    }
-
     single<DataCollector>(named("santiment")) {
-        get<SantimentCollectorImpl>()
+        val collector = get<SantimentCollectorImpl>()
+        val poller = get<MetricPoller>()
+        collector.attachPoller(poller)
+        collector
     }
 }

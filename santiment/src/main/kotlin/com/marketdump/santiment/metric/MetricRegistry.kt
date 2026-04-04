@@ -56,14 +56,17 @@ internal object MetricRegistry {
         add(MetricDefinition("transaction_volume", MetricCategory.ON_CHAIN_ACTIVITY, "1d", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("velocity", MetricCategory.ON_CHAIN_ACTIVITY, "1d", PollingFrequency.FOUR_HOURLY))
 
-        // Exchange Flow (hourly)
+        // Exchange Flow (hourly + daily)
         add(MetricDefinition("exchange_inflow", MetricCategory.EXCHANGE_FLOW, "1h", PollingFrequency.HOURLY))
+        add(MetricDefinition("exchange_inflow", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("exchange_outflow", MetricCategory.EXCHANGE_FLOW, "1h", PollingFrequency.HOURLY))
+        add(MetricDefinition("exchange_outflow", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("exchange_balance", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("exchange_inflow_per_exchange", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.DAILY))
         add(MetricDefinition("exchange_outflow_per_exchange", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.DAILY))
 
-        // Whale Activity
+        // Whale Activity (hourly + daily)
+        add(MetricDefinition("whale_transaction_count_100k_usd_to_inf", MetricCategory.WHALE_ACTIVITY, "1h", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("whale_transaction_count_100k_usd_to_inf", MetricCategory.WHALE_ACTIVITY, "1d", PollingFrequency.FOUR_HOURLY))
 
         // Valuation
@@ -81,18 +84,23 @@ internal object MetricRegistry {
         add(MetricDefinition("dormant_circulation_365d", MetricCategory.TOKEN_AGE, "1d", PollingFrequency.DAILY, isTailRisk = true))
         add(MetricDefinition("mean_coin_age", MetricCategory.TOKEN_AGE, "1d", PollingFrequency.DAILY))
 
-        // Social
+        // Social (hourly + daily)
         add(MetricDefinition("social_volume_total", MetricCategory.SOCIAL, "1h", PollingFrequency.HOURLY, isSocial = true))
+        add(MetricDefinition("social_volume_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
         add(MetricDefinition("social_dominance_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
         add(MetricDefinition("sentiment_volume_consumed_total", MetricCategory.SOCIAL, "1h", PollingFrequency.HOURLY, isSocial = true))
+        add(MetricDefinition("sentiment_volume_consumed_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
         add(MetricDefinition("weighted_sentiment_total", MetricCategory.SOCIAL, "1h", PollingFrequency.HOURLY, isSocial = true))
+        add(MetricDefinition("weighted_sentiment_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
 
-        // Development (daily)
+        // Development (daily + weekly)
         add(MetricDefinition("dev_activity", MetricCategory.DEVELOPMENT, "1d", PollingFrequency.DAILY))
         add(MetricDefinition("dev_activity_contributors_count", MetricCategory.DEVELOPMENT, "1d", PollingFrequency.DAILY))
+        add(MetricDefinition("dev_activity_contributors_count", MetricCategory.DEVELOPMENT, "1w", PollingFrequency.DAILY))
 
-        // Derivatives
+        // Derivatives (multiple intervals)
         add(MetricDefinition("funding_rate_busd", MetricCategory.DERIVATIVES, "8h", PollingFrequency.HOURLY))
+        add(MetricDefinition("open_interest", MetricCategory.DERIVATIVES, "5m", PollingFrequency.HOURLY))
         add(MetricDefinition("open_interest", MetricCategory.DERIVATIVES, "1h", PollingFrequency.HOURLY))
 
         // Holder Distribution (daily, Tier 1 only)

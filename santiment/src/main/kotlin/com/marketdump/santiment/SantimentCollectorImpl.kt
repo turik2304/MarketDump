@@ -29,7 +29,6 @@ private val SOCIAL_METRICS = setOf(
 )
 
 internal class SantimentCollectorImpl(
-    private val poller: MetricPoller,
     private val signalDetector: CompositeSignalDetector,
 ) : DataCollector {
 
@@ -37,16 +36,22 @@ internal class SantimentCollectorImpl(
 
     private val _events = MutableSharedFlow<MarketEvent>(extraBufferCapacity = 256)
     private var scope: CoroutineScope? = null
+    private var poller: MetricPoller? = null
+
+    fun attachPoller(metricPoller: MetricPoller) {
+        poller = metricPoller
+    }
 
     override suspend fun start() {
+        val p = checkNotNull(poller) { "MetricPoller not attached. Call attachPoller() before start()." }
         signalDetector.loadCalibration()
         scope = CoroutineScope(SupervisorJob())
-        poller.start(scope!!)
+        p.start(scope!!)
         logger.info { "Santiment collector started" }
     }
 
     override suspend fun stop() {
-        poller.stop()
+        poller?.stop()
         scope?.cancel()
         scope = null
         logger.info { "Santiment collector stopped" }

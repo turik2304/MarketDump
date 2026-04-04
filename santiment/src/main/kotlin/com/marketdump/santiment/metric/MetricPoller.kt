@@ -3,6 +3,7 @@ package com.marketdump.santiment.metric
 import com.marketdump.santiment.client.MetricQuery
 import com.marketdump.santiment.client.SantimentGraphQlClient
 import com.marketdump.santiment.client.SantimentMetricData
+import com.marketdump.santiment.client.metricSlugKey
 import com.marketdump.santiment.client.CircuitOpenException
 import com.marketdump.santiment.client.metricSlugKey
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -75,13 +76,30 @@ internal class MetricPoller(
                     onMetricsReceived(asset.slug, fetchedData)
                 }
             } catch (e: CircuitOpenException) {
-                logger.warn { "Circuit open for ${asset.slug}, skipping: ${e.message}" }
+                logger.warn { "Circuit open for ${asset.slug}, using cached data: ${e.message}" }
+                emitStaleData(asset.slug, assetMetrics)
             } catch (e: Exception) {
-                logger.error(e) { "Failed to poll metrics for ${asset.slug} at frequency $frequency" }
+                logger.error(e) { "Failed to poll metrics for ${asset.slug} at frequency $frequency, falling back to cache" }
+                emitStaleData(asset.slug, assetMetrics)
             }
         }
 
         cache.evictExpired()
+    }
+
+    private suspend fun emitStaleData(slug: String, metrics: List<MetricDefinition>) {
+        val staleData = mutableListOf<SantimentMetricData>()
+        for (metric in metrics) {
+            val key = "${metric.name}_$slug"
+            val cached = cache.get(key)
+            if (cached.freshness != CacheFreshness.MISSING && cached.data != null) {
+                staleData.add(cached.data)
+            }
+        }
+        if (staleData.isNotEmpty()) {
+            logger.info { "Emitting ${staleData.size} stale metrics for $slug" }
+            onMetricsReceived(slug, staleData)
+        }
     }
 
     private fun fromForInterval(interval: String): String = when (interval) {
