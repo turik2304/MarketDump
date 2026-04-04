@@ -23,7 +23,7 @@ internal class PrivateAccountState {
         } else {
             positions[key] = Position(
                 symbol = data.symbol,
-                side = if (data.side == "Buy") SignalDirection.LONG else SignalDirection.SHORT,
+                side = com.marketdump.bybit.client.BybitSide.toDirection(data.side),
                 size = size,
                 entryPrice = data.entryPrice.toDoubleOrNull() ?: 0.0,
                 markPrice = data.markPrice.toDoubleOrNull(),
@@ -56,6 +56,26 @@ internal class PrivateAccountState {
 
     fun findExecution(orderId: String): WsExecutionData? =
         recentExecutions.lastOrNull { it.orderId == orderId }
+
+    fun syncFromExchange(bybitPos: com.marketdump.bybit.client.BybitPositionItem) {
+        val key = "${bybitPos.symbol}_${bybitPos.side}"
+        val size = bybitPos.size.toDoubleOrNull() ?: return
+        if (size == 0.0) {
+            positions.remove(key)
+        } else {
+            positions[key] = Position(
+                symbol = bybitPos.symbol,
+                side = com.marketdump.bybit.client.BybitSide.toDirection(bybitPos.side),
+                size = size,
+                entryPrice = bybitPos.entryPrice.toDoubleOrNull() ?: 0.0,
+                markPrice = bybitPos.markPrice.toDoubleOrNull(),
+                unrealizedPnl = bybitPos.unrealisedPnl.toDoubleOrNull(),
+                leverage = bybitPos.leverage.toDoubleOrNull(),
+                positionId = key,
+                openedAt = bybitPos.createdTime.toLongOrNull()?.let { Instant.fromEpochMilliseconds(it) },
+            )
+        }
+    }
 
     fun hasStopLoss(symbol: String): Boolean {
         // Check via position state — relies on WS updates carrying SL info

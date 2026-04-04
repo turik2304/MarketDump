@@ -48,13 +48,14 @@ internal class PositionReconciler(
                 val wsPos = wsPositions.find { it.positionId == key }
                 if (wsPos == null) {
                     logger.warn { "Position $key exists on exchange but not in WS state — syncing" }
+                    accountState.syncFromExchange(bybitPos)
                 }
 
                 if (bybitPos.stopLoss.isBlank() || bybitPos.stopLoss == "0") {
                     logger.error { "Position $key has no stop-loss — setting emergency SL" }
                     try {
                         val entryPrice = bybitPos.entryPrice.toDoubleOrNull() ?: continue
-                        val emergencySl = if (bybitPos.side == "Buy") entryPrice * 0.95 else entryPrice * 1.05
+                        val emergencySl = if (com.marketdump.bybit.client.BybitSide.isLong(bybitPos.side)) entryPrice * 0.95 else entryPrice * 1.05
                         restClient.setTradingStop(
                             symbol = bybitPos.symbol,
                             stopLoss = emergencySl.toString(),

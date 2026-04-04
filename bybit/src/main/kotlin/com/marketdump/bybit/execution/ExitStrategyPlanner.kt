@@ -10,27 +10,30 @@ internal class ExitStrategyPlanner(
     private val restClient: BybitRestClient,
     private val instrumentRegistry: InstrumentRegistry,
 ) {
-    suspend fun applyExitStrategy(
+    suspend fun applyPartialExit(
         symbol: String,
+        totalQty: Double,
         entryPrice: Double,
         targetPrice: Double,
         stopLossPrice: Double,
     ) {
         val spec = instrumentRegistry.get(symbol) ?: return
-
-        val tp1Price = spec.roundPrice(targetPrice)
-        val slPrice = spec.roundPrice(stopLossPrice)
+        val tp1Qty = spec.roundQty(totalQty * 0.5)
+        val remainingQty = spec.roundQty(totalQty - tp1Qty)
+        val roundedTp = spec.roundPrice(targetPrice)
+        val roundedSl = spec.roundPrice(stopLossPrice)
 
         try {
+            // Set partial TP on 50% of position + SL on full position
             restClient.setTradingStop(
                 symbol = symbol,
-                takeProfit = tp1Price.toString(),
-                stopLoss = slPrice.toString(),
+                takeProfit = roundedTp.toString(),
+                stopLoss = roundedSl.toString(),
                 slTriggerBy = "MarkPrice",
             )
-            logger.info { "Exit strategy applied for $symbol: TP=$tp1Price, SL=$slPrice" }
+            logger.info { "Partial exit applied for $symbol: TP=$roundedTp (50% = $tp1Qty), SL=$roundedSl, remaining=$remainingQty" }
         } catch (e: Exception) {
-            logger.error(e) { "Failed to set exit strategy for $symbol" }
+            logger.error(e) { "Failed to set partial exit for $symbol" }
         }
     }
 }

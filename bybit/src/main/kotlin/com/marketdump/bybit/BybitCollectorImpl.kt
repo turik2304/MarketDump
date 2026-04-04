@@ -4,6 +4,12 @@ import com.marketdump.bybit.client.BybitWsClient
 import com.marketdump.bybit.client.WsKlineMessage
 import com.marketdump.bybit.client.WsLiquidationMessage
 import com.marketdump.bybit.client.WsTickerMessage
+import com.marketdump.bybit.client.WsPositionMessage
+import com.marketdump.bybit.client.WsWalletMessage
+import com.marketdump.bybit.client.WsExecutionMessage
+import com.marketdump.bybit.execution.PositionReconciler
+import com.marketdump.bybit.execution.PrivateAccountState
+import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.bybit.market.PublicEventMapper
 import com.marketdump.bybit.market.SubscriptionPlan
 import com.marketdump.core.api.DataCollector
@@ -23,6 +29,9 @@ private val logger = KotlinLogging.logger {}
 
 internal class BybitCollectorImpl(
     private val wsClient: BybitWsClient,
+    private val instrumentRegistry: InstrumentRegistry,
+    private val accountState: PrivateAccountState,
+    private val reconciler: PositionReconciler,
 ) : DataCollector {
 
     override val source: DataSource = DataSource.BYBIT
@@ -32,10 +41,13 @@ internal class BybitCollectorImpl(
     private val json = Json { ignoreUnknownKeys = true }
 
     override suspend fun start() {
+        instrumentRegistry.load()
+
         scope = CoroutineScope(SupervisorJob())
         val s = scope!!
 
         wsClient.startPublic(s, SubscriptionPlan.publicTopics())
+        wsClient.startPrivate(s, SubscriptionPlan.privateTopics)
 
         s.launch {
             for (message in wsClient.messages) {
@@ -47,10 +59,13 @@ internal class BybitCollectorImpl(
             }
         }
 
-        logger.info { "Bybit collector started" }
+        reconciler.start(s)
+
+        logger.info { "Bybit collector started (instruments: ${instrumentRegistry.get("BTCUSDT") != null})" }
     }
 
     override suspend fun stop() {
+        reconciler.stop()
         wsClient.stop()
         scope?.cancel()
         scope = null
@@ -60,26 +75,39 @@ internal class BybitCollectorImpl(
     override fun events(): SharedFlow<MarketEvent> = _events.asSharedFlow()
 
     private suspend fun processMessage(raw: String) {
-        val topic = extractTopic(raw) ?: return
+        val topic = extractTopic(raw)
 
         when {
-            topic.startsWith("tickers.") -> {
+            topic != null && topic.startsWith("tickers.") -> {
                 val msg = json.decodeFromString<WsTickerMessage>(raw)
                 _events.emit(PublicEventMapper.tickerToPriceUpdate(msg.data, msg.ts))
                 if (msg.data.fundingRate.isNotBlank()) {
                     _events.emit(PublicEventMapper.tickerToDerivativeMetric(msg.data, msg.ts))
                 }
             }
-            topic.startsWith("kline.") -> {
+            topic != null && topic.startsWith("kline.") -> {
                 val msg = json.decodeFromString<WsKlineMessage>(raw)
                 for (kline in msg.data) {
                     val symbol = topic.substringAfterLast(".")
                     _events.emit(PublicEventMapper.klineToCandleUpdate(kline, symbol, msg.ts))
                 }
             }
-            topic.startsWith("liquidation.") -> {
+            topic != null && topic.startsWith("liquidation.") -> {
                 val msg = json.decodeFromString<WsLiquidationMessage>(raw)
                 _events.emit(PublicEventMapper.liquidationToEvent(msg.data, msg.ts))
+            }
+            // Private streams → update account state
+            raw.contains("\"topic\":\"position\"") -> {
+                val msg = json.decodeFromString<WsPositionMessage>(raw)
+                msg.data.forEach { accountState.updatePosition(it) }
+            }
+            raw.contains("\"topic\":\"wallet\"") -> {
+                val msg = json.decodeFromString<WsWalletMessage>(raw)
+                msg.data.forEach { accountState.updateWallet(it) }
+            }
+            raw.contains("\"topic\":\"execution\"") -> {
+                val msg = json.decodeFromString<WsExecutionMessage>(raw)
+                msg.data.forEach { accountState.recordExecution(it) }
             }
         }
     }

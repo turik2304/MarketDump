@@ -50,7 +50,7 @@ val bybitModule = module {
 
     single { PositionReconciler(get(), get()) }
 
-    single { BybitCollectorImpl(get()) }
+    single { BybitCollectorImpl(get(), get(), get(), get()) }
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT

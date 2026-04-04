@@ -1,6 +1,7 @@
 package com.marketdump.bybit
 
 import com.marketdump.bybit.client.BybitRestClient
+import com.marketdump.bybit.client.BybitSide
 import com.marketdump.bybit.execution.ExitStrategyPlanner
 import com.marketdump.bybit.execution.OrderLinkIdFactory
 import com.marketdump.bybit.execution.PrivateAccountState
@@ -30,10 +31,10 @@ internal class BybitTradeExecutorImpl(
         val startMs = System.currentTimeMillis()
 
         return when (decision) {
-            is TradingDecision.OpenLong -> executeOpen(decision.symbol, "Buy", decision.entryPrice, decision.stopLossPrice, decision.targetPrice, decision.positionSizePercent)
-            is TradingDecision.OpenShort -> executeOpen(decision.symbol, "Sell", decision.entryPrice, decision.stopLossPrice, decision.targetPrice, decision.positionSizePercent)
-            is TradingDecision.CloseLong -> executeClose(decision.positionId, decision.symbol, "Sell")
-            is TradingDecision.CloseShort -> executeClose(decision.positionId, decision.symbol, "Buy")
+            is TradingDecision.OpenLong -> executeOpen(decision.symbol, BybitSide.BUY, decision.entryPrice, decision.stopLossPrice, decision.targetPrice, decision.positionSizePercent)
+            is TradingDecision.OpenShort -> executeOpen(decision.symbol, BybitSide.SELL, decision.entryPrice, decision.stopLossPrice, decision.targetPrice, decision.positionSizePercent)
+            is TradingDecision.CloseLong -> executeClose(decision.positionId, decision.symbol, BybitSide.SELL)
+            is TradingDecision.CloseShort -> executeClose(decision.positionId, decision.symbol, BybitSide.BUY)
             is TradingDecision.Hold -> ExecutionResult(status = ExecutionStatus.REJECTED, message = "Hold decisions are not executable")
         }.let { result ->
             result.copy(latencyMs = System.currentTimeMillis() - startMs)
@@ -44,7 +45,7 @@ internal class BybitTradeExecutorImpl(
         val parts = positionId.split("_")
         if (parts.size < 2) return ExecutionResult(status = ExecutionStatus.FAILED, message = "Invalid positionId: $positionId")
         val symbol = parts[0]
-        val closeSide = if (parts[1] == "Buy") "Sell" else "Buy"
+        val closeSide = BybitSide.opposite(parts[1])
         return executeClose(positionId, symbol, closeSide)
     }
 
@@ -96,7 +97,15 @@ internal class BybitTradeExecutorImpl(
             return ExecutionResult(status = ExecutionStatus.REJECTED, message = errors.joinToString("; "))
         }
 
-        val linkId = OrderLinkIdFactory.generate(symbol, if (side == "Buy") "open" else "short")
+        // Enforce leverage cap (ADR-003)
+        try {
+            val maxLev = config.maxLeverage.toString()
+            restClient.setLeverage(symbol = symbol, buyLeverage = maxLev, sellLeverage = maxLev)
+        } catch (e: Exception) {
+            logger.warn { "Failed to set leverage for $symbol: ${e.message}" }
+        }
+
+        val linkId = OrderLinkIdFactory.generate(symbol, if (side == BybitSide.BUY) "open" else "short")
         val roundedSl = spec.roundPrice(stopLossPrice)
         val roundedTp = spec.roundPrice(targetPrice)
 
@@ -107,8 +116,6 @@ internal class BybitTradeExecutorImpl(
             put("orderType", "Market")
             put("qty", qty.toString())
             put("stopLoss", roundedSl.toString())
-            put("takeProfit", roundedTp.toString())
-            put("tpslMode", "Full")
             put("slTriggerBy", "MarkPrice")
             put("orderLinkId", linkId)
         }.toString()
@@ -116,6 +123,9 @@ internal class BybitTradeExecutorImpl(
         return try {
             val result = restClient.createOrder(body)
             logger.info { "Order created: ${result.orderId} ($linkId) for $symbol $side qty=$qty" }
+
+            // Apply partial exit strategy after order fills
+            exitPlanner.applyPartialExit(symbol, qty, entryPrice, targetPrice, stopLossPrice)
 
             ExecutionResult(
                 status = ExecutionStatus.ACCEPTED,
