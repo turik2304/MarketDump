@@ -16,4 +16,5 @@ rootProject.name = "MarketDump"
 
 include(":core")
 include(":santiment")
+include(":bybit")
 include(":app")

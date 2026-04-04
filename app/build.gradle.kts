@@ -15,6 +15,7 @@ application {
 dependencies {
     implementation(project(":core"))
     implementation(project(":santiment"))
+    implementation(project(":bybit"))
     implementation(libs.kotlin.logging)
     implementation(libs.slf4j.api)
     implementation(libs.koin.core)
