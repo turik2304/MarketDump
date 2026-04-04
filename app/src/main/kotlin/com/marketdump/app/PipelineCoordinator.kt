@@ -48,6 +48,10 @@ internal class PipelineCoordinator(
             error("No collectors started — aborting pipeline")
         }
 
+        if (started < collectors.size) {
+            logger.warn { "DEGRADED MODE: $started/${collectors.size} collectors started — some data sources unavailable" }
+        }
+
         logger.info { "Pipeline running ($started/${collectors.size} collectors)" }
     }
 

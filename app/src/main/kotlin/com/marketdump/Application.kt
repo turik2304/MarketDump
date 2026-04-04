@@ -18,7 +18,6 @@ fun main() = runBlocking {
     }
 
     val coordinator = app.koin.get<PipelineCoordinator>()
-    coordinator.start()
 
     Runtime.getRuntime().addShutdownHook(Thread {
         logger.info { "Shutdown signal received" }
@@ -26,6 +25,15 @@ fun main() = runBlocking {
         app.close()
         logger.info { "MarketDump stopped" }
     })
+
+    try {
+        coordinator.start()
+    } catch (e: Exception) {
+        logger.error(e) { "Pipeline startup failed" }
+        coordinator.stop()
+        app.close()
+        return@runBlocking
+    }
 
     logger.info { "MarketDump running — press Ctrl+C to stop" }
 
