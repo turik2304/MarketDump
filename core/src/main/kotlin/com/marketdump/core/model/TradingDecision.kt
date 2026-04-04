@@ -74,6 +74,7 @@ sealed interface TradingDecision {
         override val tradingMode: TradingMode = TradingMode.PAPER,
         val exitPrice: Double,
         val originalDecisionId: String,
+        val positionId: String? = null,
     ) : TradingDecision
 
     @Serializable
@@ -89,6 +90,7 @@ sealed interface TradingDecision {
         override val tradingMode: TradingMode = TradingMode.PAPER,
         val exitPrice: Double,
         val originalDecisionId: String,
+        val positionId: String? = null,
     ) : TradingDecision
 
     @Serializable

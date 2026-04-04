@@ -1,6 +1,7 @@
 package com.marketdump.core.api
 
 import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.FallbackMode
 import com.marketdump.core.model.FallbackState
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.PortfolioBalance
@@ -22,11 +23,9 @@ interface RiskManager {
 
     suspend fun isTradingAllowed(symbol: String): Boolean
 
-    suspend fun haltTrading(trigger: FallbackTrigger, durationMs: Long? = null)
+    suspend fun activateFallback(mode: FallbackMode, trigger: FallbackTrigger, durationMs: Long? = null)
 
-    suspend fun resumeTrading()
-
-    suspend fun isHalted(): Boolean
+    suspend fun deactivateFallback(mode: FallbackMode)
 
     suspend fun currentFallbackState(): FallbackState
 
