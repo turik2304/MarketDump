@@ -445,8 +445,8 @@ Not tied to any vendor. Can use OpenAI, Google, local models, or Cohere. Start w
 | # | Module | Exports | Status |
 |---|--------|---------|--------|
 | 1 | `core` | All interfaces, models, config | ✅ Implemented |
-| 2 | `santiment` | `DataCollector` (via Koin) | ✅ Implemented (~95%) |
-| 3 | `bybit` | `DataCollector` + `TradeExecutor` | 🔲 Planned |
+| 2 | `santiment` | `DataCollector` (via Koin) | ✅ Implemented |
+| 3 | `bybit` | `DataCollector` + `TradeExecutor` | ✅ Implemented |
 | 4 | `telegram` | `DataCollector` | 🔲 Planned |
 | 5 | `ai-openai` | `AiAnalysisProvider` + `EmbeddingProvider` | 🔲 Planned |
 | 6 | `ai-claude` | `AiAnalysisProvider` | 🔲 Planned |
@@ -454,8 +454,8 @@ Not tied to any vendor. Can use OpenAI, Google, local models, or Cohere. Start w
 | 8 | `ai-engine` | Analysis orchestration | 🔲 Planned |
 | 9 | `storage` | Repository implementations | 🔲 Planned |
 | 10 | `strategy` | `DecisionEngine`, `RiskManager` | 🔲 Planned |
-| 11 | `pipeline` | `EventBus`, orchestration | 🔲 Planned |
-| 12 | `app` | `main()` — assembles everything | ⚠️ Stub only |
+| 11 | `pipeline` | `EventBus`, orchestration | ✅ Implemented (collapsed into `app` for MVP) |
+| 12 | `app` | `main()` — assembles everything | ✅ Implemented |
 
 ### 13.3 Dependency Graph
 
@@ -518,10 +518,12 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | Gradle multi-module, core models, interfaces | ✅ Done |
 | Santiment data collector (GraphQL, 43 metrics, 6 signal rules) | ✅ Done |
 | Santiment caching, circuit breaker, batching | ✅ Done |
-| Bybit data collector (WebSocket + REST) | 🔲 Next |
+| Bybit data collector (WebSocket + REST) | ✅ Done |
+| Bybit trade executor (REST, market orders with TP+SL) | ✅ Done |
+| App wiring (Koin bootstrap, EventBus, PipelineCoordinator) | ✅ Done |
 | Storage layer (Exposed tables, event persistence) | 🔲 Next |
 
-**Milestone:** System collects data from Santiment + Bybit and persists events.
+**Milestone:** System collects data from Santiment + Bybit, distributes via EventBus. Storage pending.
 
 ### Phase 2: AI + Decision Engine
 
@@ -530,7 +532,7 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | AI providers (OpenAI, Claude, Gemini) | 🔲 Planned |
 | AI orchestration + consensus | 🔲 Planned |
 | Decision engine + risk manager | 🔲 Planned |
-| Paper trading execution | 🔲 Planned |
+| Paper trading execution | ✅ Done (BybitTradeExecutorImpl, demo mode) |
 | Telegram collector | 🔲 Planned |
 
 **Milestone:** System makes paper trading decisions with full risk management.

@@ -263,16 +263,22 @@ Cancel individual or all orders. `cancel-all` is the emergency stop.
 | Urgent signal | Market | — |
 | Large order | Limit | PostOnly |
 
-### 11.2 Exit (Multi-level)
+### 11.2 Exit Strategy
+
+**Phase 1 (current):** Market entry with `tpslMode: "Full"` — single TP + SL on entire position, set atomically with order creation. Bybit module is a pure execution adapter.
+
+**Phase 2 (strategy module):** Multi-level exit managed by a `PositionManager` in the `strategy` module:
 
 ```
 Position opened at 100%:
-  ├── 50% → TP1 (2-3% profit)
-  │     └── After fill: set trailing stop on remaining 50%
-  └── 50% → Trailing Stop (trail = 1.5× ATR)
+  ├── 50% → TP1 (R:R ratio relative to SL distance)
+  │     └── After fill: PositionManager calls setTradingStop() on remainder
+  └── 50% → Trailing Stop (1.5× ATR, adapts to volatility)
 ```
 
-Via `tpslMode: "Partial"` and `tpSize`/`slSize`.
+The `PositionManager` stores an exit plan per position, watches fill events on the EventBus, and amends TP/SL/trailing via `setTradingStop()` with `tpslMode: "Partial"`, `tpSize`, and `trailingStop` parameters (already supported by `BybitRestClient`).
+
+Exit values are determined by three layers: AI models suggest direction/timing, `RiskManager` constrains SL (1% portfolio risk) and sizing (5% cap), and strategy rules compute specific exit levels (R:R ratio for TP, ATR for trailing). Self-teaching (ADR-001 §11) calibrates these parameters from `DecisionOutcome` data over time.
 
 ### 11.3 Stop-Loss Policy
 
@@ -411,7 +417,22 @@ These feed into the self-teaching loop (ADR-001 §11) to improve execution strat
 
 | Component | Status |
 |-----------|--------|
-| All components | 🔲 Planned (next after Santiment) |
+| `build.gradle.kts` | ✅ Implemented |
+| `BybitAuthSigner` | ✅ Implemented |
+| `BybitEndpoints` | ✅ Implemented |
+| `BybitRestClient` | ✅ Implemented |
+| `BybitWsClient` | ✅ Implemented |
+| `BybitResponses` | ✅ Implemented |
+| `InstrumentRegistry` | ✅ Implemented |
+| `PublicEventMapper` | ✅ Implemented |
+| `SubscriptionPlan` | ✅ Implemented |
+| `OrderLinkIdFactory` | ✅ Implemented |
+| `PrivateAccountState` | ✅ Implemented |
+| `PositionReconciler` | ✅ Implemented |
+| `BybitCollectorImpl` | ✅ Implemented |
+| `BybitTradeExecutorImpl` (REST-only, full TP+SL) | ✅ Implemented |
+| `BybitModule` (Koin DI) | ✅ Implemented |
+| Multi-level exit (`PositionManager`) | 🔲 Phase 2 (strategy module) |
 
 ---
 

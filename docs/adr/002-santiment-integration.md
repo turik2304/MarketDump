@@ -5,7 +5,7 @@ authors: Artur Sibagatullin
 deciders: Artur Sibagatullin
 ---
 
-# ADR-002: Santiment GraphQL Integration — Greenfield Implementation with Self-Calibrating Signal Detection
+# ADR-002: Santiment GraphQL Integration — Self-Calibrating Signal Detection (41 Metrics)
 
 **Parent ADR:** [ADR-001: System Architecture](001-system-architecture.md)
 
@@ -307,8 +307,18 @@ Per metric/slug. 5 failures → open 30 minutes → auto-recover.
 
 | Component | Status |
 |-----------|--------|
-| All components | 🔲 Greenfield — to be implemented |
-| `build.gradle.kts` | ✅ Exists (dependency skeleton) |
+| `build.gradle.kts` | ✅ Implemented |
+| `SantimentGraphQlClient` | ✅ Implemented |
+| `SantimentQueryBuilder` | ✅ Implemented |
+| `SantimentResponses` | ✅ Implemented |
+| `CircuitBreaker` | ✅ Implemented |
+| `MetricRegistry` (41 metrics, 8 assets, 3 frequencies) | ✅ Implemented |
+| `MetricPoller` | ✅ Implemented |
+| `MetricCache` | ✅ Implemented |
+| `StatisticsCalculator` | ✅ Implemented |
+| `CompositeSignalDetector` (6 rules + calibration) | ✅ Implemented |
+| `SantimentCollectorImpl` | ✅ Implemented |
+| `SantimentModule` (Koin DI) | ✅ Implemented |
 
 ---
 
