@@ -15,4 +15,5 @@ dependencyResolutionManagement {
 rootProject.name = "MarketDump"
 
 include(":core")
+include(":santiment")
 include(":app")

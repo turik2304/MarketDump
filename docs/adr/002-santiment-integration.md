@@ -1,17 +1,19 @@
 ---
 status: draft
-date: 2026-03-27
+date: 2026-04-04
 authors: Artur Sibagatullin
 deciders: Artur Sibagatullin
 ---
 
-# ADR-002: Santiment GraphQL Integration for On-Chain, Social, and Development Analytics
+# ADR-002: Santiment GraphQL Integration — Greenfield Implementation with Self-Calibrating Signal Detection
 
 **Parent ADR:** [ADR-001: System Architecture](001-system-architecture.md)
 
 ## 1. Context
 
-Santiment is the primary source of on-chain, social, and development data for MarketDump. We use **Business Max ($399/mo)** for real-time access without delays. This ADR describes: which metrics we fetch, polling strategy, composite signal detection, and how signals feed into the self-teaching loop.
+Santiment is the primary source of on-chain, social, and development data for MarketDump. We use **Business Max ($399/mo)** for real-time access. This is a greenfield implementation — the previous code was deleted to rebuild from scratch against the updated core module (ADR-001).
+
+The module implements `DataCollector` from core, fetches 43 metrics via GraphQL batching, detects composite signals, and feeds calibration data to the self-teaching loop via `SignalCalibrationRepository`.
 
 **References:**
 - API: `https://api.santiment.net/graphql`
@@ -19,59 +21,58 @@ Santiment is the primary source of on-chain, social, and development data for Ma
 - Docs: https://academy.santiment.net/sanapi
 - Metrics: https://academy.santiment.net/metrics
 
-**Cost of inaction:** Without on-chain data, the system relies solely on price action — the same information available to every retail trader. On-chain metrics (whale movements, exchange flows, MVRV) provide alpha that price charts alone cannot.
+**Cost of inaction:** Without on-chain data, the system relies solely on price action — no differentiation from retail traders. On-chain metrics are leading indicators that price charts miss.
 
-**Success metric:** Santiment-derived composite signals must improve decision quality vs a price/volume-only baseline. If a metric category does not demonstrably improve outcomes after 90 days, it should be pruned to reduce cost and noise.
+**Cost of premature dependence:** Paying $399/mo and adding governance complexity before proving incremental edge. Paper trading addresses this — if Santiment doesn't improve Sharpe ratio by >0.2 vs price/volume baseline after 90 days, downgrade to Tier 1 only or cancel.
+
+**Signal criticality:** Santiment signals are **advisory/weighting** for the decision engine, not a hard gate. The system can trade without Santiment data (with raised confidence thresholds per `AppConfig.degradedModeMinConfidence`).
 
 ---
 
 ## 2. Decision Drivers
 
-1. **Real-time data access** — 30-day lag on cheaper plans is unusable for automated trading.
-2. **API budget efficiency** — 80K calls/month must cover 10 assets × 43 metrics × multiple frequencies.
-3. **Signal quality over quantity** — Individual metrics produce noise; composite signals are more reliable.
-4. **Calibratable confidence** — Thresholds must be adjustable based on empirical accuracy, not hardcoded.
-5. **Graceful degradation** — System must continue with stale data if API unavailable.
-6. **Dynamic asset tracking** — Asset list should support promotion/demotion based on market activity.
-7. **Temporal alignment** — Each metric category must declare freshness, lag, and valid decision horizon to prevent misleading composites.
+1. **Real-time data access** — 30-day lag on cheaper plans is unusable. Business Max required.
+2. **API budget efficiency** — 80K calls/month. Batching target: ~315/day. Budget alert at 70% monthly usage. No dynamic promotion beyond 12 assets.
+3. **Signal quality over quantity** — Composite signals over individual metric noise.
+4. **Self-calibrating confidence** — Thresholds from `SignalCalibrationRepository`, bounded ±0.15/cycle. Frozen-policy below 50 outcomes.
+5. **Core interface compliance** — Implement `DataCollector`, emit `MarketEvent`, use core enums.
+6. **Graceful degradation** — Explicit behaviors for total outage, partial failure, staleness, and coverage loss.
+7. **Dynamic asset tracking** — Tier promotion/demotion with budget ceiling (max 12 tracked assets).
+8. **Temporal alignment** — Per-category freshness/lag. Max staleness = 2x normal polling interval.
+9. **Module-level retention** — Santiment must improve Sharpe >0.2 vs baseline after 90 days or downgrade/cancel.
 
 ---
 
 ## 3. Options Considered
 
 ### Option A: Raw Metric Forwarding
+Fetch metrics, forward as `MarketEvent.OnChainMetric`. No signal logic — let AI interpret.
 
-Fetch metrics, forward raw values to AI engine. No signal detection in the module.
-
-### Option B: Composite Signals with Static Thresholds (original implementation)
-
-Rule-based detection with hardcoded sigma thresholds and confidence scores.
+### Option B: Composite Signals with Hardcoded Thresholds
+Rule-based detection with fixed sigma thresholds. Simple but doesn't learn.
 
 ### Option C: Composite Signals with Self-Calibrating Thresholds
-
-Same rules, but thresholds loaded from a calibration store updated by the self-teaching loop.
+Same rules, thresholds from `SignalCalibrationRepository`. Learning loop updates calibration. Frozen-policy mode for cold start.
 
 ### Comparison
 
-| Driver | A: Raw Forwarding | B: Static Thresholds | C: Self-Calibrating |
+| Driver | A: Raw | B: Hardcoded | C: Self-Calibrating |
 |---|---|---|---|
-| Real-time access | Same | Same | Same |
-| API efficiency | Same batching | Same batching | Same batching |
-| Signal quality | LLM-dependent, inconsistent | Good but static | Adapts to changing conditions |
-| Calibratable confidence | N/A | Hardcoded weights | Weights evolve from outcomes |
-| Graceful degradation | Same | Same | Same + falls back to defaults |
-| Dynamic assets | Same | Hardcoded list | Adjusts based on signal quality |
-| Temporal alignment | N/A | Not enforced | Can enforce per-category |
+| Signal quality | LLM-dependent, inconsistent | Good but static, may drift | Adapts to market conditions |
+| Self-calibrating | No | No | Yes — bounded, governed |
+| Core compliance | Partial (no calibration) | Partial | Full |
+| Governance burden | Lowest | Low | Medium — calibration monitoring |
+| Fallback simplicity | Simplest — just stop | Simple — stop signals | Medium — defaults fallback |
+| Cost control | Same | Same | Same budget, more governance |
+| Time to first results | Fastest | Fast | Same — defaults used initially |
 
 ---
 
 ## 4. Decision
 
-**Option C: Composite Signal Detection with Self-Calibrating Thresholds.**
+**Option C: Self-Calibrating Composite Signal Detection.**
 
-Current 6-rule composite signal detection with a calibration layer. Thresholds and confidence weights loaded from calibration store, updated by the self-teaching loop (ADR-001 §11). Current hardcoded values become defaults for cold start.
-
-**Migration path:** Defaults → calibration store starts empty → system uses defaults → as outcomes accumulate, learning subsystem writes updated thresholds → signal detector reads from store, falls back to defaults if empty.
+Staged rollout: start with frozen defaults (identical to Option B behavior). Calibration activates only after 50+ outcomes accumulate. This gives Option B's simplicity during paper trading while building toward Option C's adaptability.
 
 ---
 
@@ -88,182 +89,105 @@ Key stored in `core/config/ApiKeys.kt` (in `.gitignore`).
 
 ---
 
-## 6. GraphQL API Structure
+## 6. Module Structure (Greenfield)
 
-### 6.1 Core Queries
+```
+santiment/src/main/kotlin/com/marketdump/santiment/
+├── SantimentCollectorImpl.kt          — implements DataCollector
+├── client/
+│   ├── SantimentGraphQlClient.kt      — HTTP client, retry, backoff
+│   ├── SantimentQueryBuilder.kt       — GraphQL batching
+│   ├── SantimentResponses.kt          — Response DTOs
+│   └── CircuitBreaker.kt             — Per-key, 5 failures → 30min cooldown
+├── metric/
+│   ├── MetricRegistry.kt             — 43 metrics, 8 assets, 3 frequencies
+│   ├── MetricPoller.kt               — Coroutine scheduler per frequency tier
+│   ├── MetricCache.kt                — In-memory TTL cache
+│   └── StatisticsCalculator.kt       — Rolling mean, σ, anomaly detection
+├── signal/
+│   ├── SantimentSignal.kt            — Internal signal models
+│   └── CompositeSignalDetector.kt    — 6 rules + calibration store
+└── di/
+    └── SantimentModule.kt            — Koin bindings
+```
 
-| Query | Purpose |
-|-------|---------|
-| `getMetric(metric: "...")` | Main query — fetch any metric |
-| `allProjects` | List all supported projects |
-| `projectBySlug(slug: "...")` | Project details |
-| `topHoldersPercentOfTotalSupply(...)` | Large holder concentration |
+### Core Integration Points
 
-### 6.2 Subfields for `getMetric`
+| Core Type | Usage |
+|---|---|
+| `DataCollector` | `SantimentCollectorImpl` implements this |
+| `MarketEvent.OnChainMetric` | Emitted for raw metric data |
+| `MarketEvent.SocialMetric` | Emitted for social metrics |
+| `SignalCalibrationRepository` | Read thresholds on startup, write calibration updates |
+| `SignalCalibrationEntry` | Per-rule calibration state |
+| `FallbackTrigger.DATA_SOURCE_UNAVAILABLE` | Activated on API failure via `RiskManager` |
+| `MarketRegime` | Regime tag on signals for regime-aware calibration |
+| `TradingSignal.signalType` | Rule ID string (e.g., "WHALE_ACCUMULATION") |
 
-| Subfield | Use |
-|----------|-----|
-| `timeseriesData` | Primary — historical and current data |
-| `aggregatedTimeseriesData` | Quick checks, screeners |
-| `histogramData` | Supply distribution analysis |
-| `metadata` | Initialization, validation |
+### Signal Traceability
 
-### 6.3 Intervals
-
-| Interval | Notation | Min Plan |
-|----------|----------|----------|
-| 5 minutes | `5m` | Business Max |
-| 1 hour | `1h` | Business Max |
-| 8 hours | `8h` | Business Max |
-| 1 day | `1d` | Free |
-| 1 week | `1w` | Free |
-
-Primary intervals for our strategy: `1h` and `1d`.
+Each emitted composite signal carries: rule ID, calibration version (base + adjusted confidence at emission time), triggering metric snapshots with timestamps. This enables post-hoc analysis of how much Santiment influenced each decision.
 
 ---
 
 ## 7. Metrics Catalog (43 metrics, 10 categories)
 
-### 7.1 On-Chain Activity
+### 7.1 On-Chain Activity (interval: `1d`)
+`daily_active_addresses`, `transaction_volume`, `velocity`
 
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `daily_active_addresses` | Unique active addresses/day | DAA↑ + price stable = bullish divergence | `1d` |
-| `transaction_volume` | Total on-chain transfer volume | Analyzed with other metrics | `1d` |
-| `velocity` | Times each token changed hands | High = speculation, Low = HODL | `1d` |
+### 7.2 Exchange Flow (interval: `1h`, `1d`)
+`exchange_inflow`, `exchange_outflow`, `exchange_balance`, `exchange_inflow_per_exchange`, `exchange_outflow_per_exchange`
 
-### 7.2 Exchange Flow
+### 7.3 Whale Activity (interval: `1h`, `1d`)
+`whale_transaction_count`, `topHoldersPercentOfTotalSupply`
 
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `exchange_inflow` | Tokens sent to exchanges | Spike = sell pressure (bearish) | `1h`, `1d` |
-| `exchange_outflow` | Tokens withdrawn from exchanges | Large outflow = accumulation (bullish) | `1h`, `1d` |
-| `exchange_balance` | Total balance on exchanges | Declining = long-term accumulation | `1d` |
-| `exchange_inflow_per_exchange` | Per-exchange flow breakdown | Track Bybit specifically | `1d` |
-| `exchange_outflow_per_exchange` | Per-exchange outflow | Track where accumulation happens | `1d` |
+### 7.4 Valuation (interval: `1d`, `1h`)
+`mvrv_usd`, `mvrv_usd_intraday`, `nvt_ratio`
 
-### 7.3 Whale Activity
+### 7.5 Supply & Profitability (interval: `1d`)
+`percent_of_total_supply_on_exchanges`, `supply_in_profit`, `network_realized_profit_loss`
 
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `whale_transaction_count` | Transactions > $100K | Combined with flow direction | `1h`, `1d` |
-| `topHoldersPercentOfTotalSupply` | Top-N holder concentration | Rising = accumulation | `1d` |
+### 7.6 Token Age & Dormancy (interval: `1d`)
+`age_consumed`, `dormant_circulation_365d`, `mean_coin_age`
 
-### 7.4 Valuation
+### 7.7 Social (interval: `1h`, `1d`)
+`social_volume_total`, `social_dominance_total`, `sentiment_volume_consumed_total`, `weighted_sentiment_total`
 
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `mvrv_usd` | Market Value / Realized Value | >3.5 overbought, <1.0 undervalued (BTC thresholds; altcoins differ) | `1d` |
-| `mvrv_usd_intraday` | MVRV with hourly updates | More responsive | `1h` |
-| `nvt_ratio` | Network Value / Transactions | High = overvalued vs usage | `1d` |
+### 7.8 Development (interval: `1d`, `1w`)
+`dev_activity`, `dev_activity_contributors_count`
 
-### 7.5 Supply & Profitability
+### 7.9 Derivatives (interval: `8h`, `5m`/`1h`)
+`funding_rate_busd`, `open_interest`
 
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `percent_of_total_supply_on_exchanges` | % supply on exchanges | Declining correlates with price increases | `1d` |
-| `supply_in_profit` | % supply currently in profit | >95% euphoria, <50% capitulation | `1d` |
-| `network_realized_profit_loss` | Avg P&L of moved coins | Large loss = capitulation bottom | `1d` |
+### 7.10 Holder Distribution (interval: `1d`)
+Key groups: `100_to_1000`, `1000_to_10000`, `10000_to_100000`, and select retail groups.
 
-### 7.6 Token Age & Dormancy
+### Metric Pruning
 
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `age_consumed` | Coin-days destroyed | Spikes precede major moves | `1d` |
-| `dormant_circulation_365d` | Year+ dormant coins moved | OG/institutional activity | `1d` |
-| `mean_coin_age` | Average coin age | Dropping = "hot" market | `1d` |
-
-### 7.7 Social Metrics
-
-Santiment parses 3M+ messages/month from Telegram, Twitter, Reddit, BitcoinTalk, Discord, 4chan.
-
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `social_volume_total` | Mentions across platforms | Spike + price↑ = FOMO top | `1h`, `1d` |
-| `social_dominance_total` | Share of crypto discussion | >2x avg = heightened interest | `1d` |
-| `sentiment_volume_consumed_total` | Positive minus negative mentions | Crowd sentiment direction | `1h`, `1d` |
-| `weighted_sentiment_total` | Volume-weighted sentiment | Best sentiment metric (contrarian signals) | `1h`, `1d` |
-
-### 7.8 Development Activity
-
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `dev_activity` | Filtered GitHub events | Decline = red flag | `1d` |
-| `dev_activity_contributors_count` | Unique contributors | More reliable than commit count | `1d`, `1w` |
-
-### 7.9 Derivatives
-
-| Metric | What | Signal | Interval |
-|--------|------|--------|----------|
-| `funding_rate_busd` | Futures funding rate | Extreme positive = longs overheated | `8h` |
-| `open_interest` | Total open futures positions | OI↑ + price↑ = strong trend | `5m`, `1h` |
-
-### 7.10 Holder Distribution
-
-Key groups tracked: `holders_distribution_100_to_1000` (whales), `holders_distribution_1000_to_10000` (large whales), `holders_distribution_10000_to_100000` (mega-whales/institutions), and select retail groups.
-
-**Metric pruning rule:** If a metric category does not improve signal quality after 90 days of tracking, it should be removed to reduce API cost and noise. The signal set should not only grow.
+- **Standard metrics:** If a category doesn't improve signal quality after 90 days of tracking, remove it.
+- **Tail-risk metrics** (age_consumed, dormant_circulation, network_realized_profit_loss): Exempt from 90-day pruning — reviewed annually. These fire rarely but are high-value during market dislocations.
 
 ---
 
 ## 8. Tracked Assets
 
-### 8.1 Tier 1 — Always Tracked (complete metrics)
-
-| Slug | Ticker | Rationale |
-|------|--------|-----------|
-| `bitcoin` | BTC | Market foundation |
-| `ethereum` | ETH | DeFi/L2 ecosystem |
-
-### 8.2 Tier 2 — Active Tracking (primary metrics, no holder distribution)
-
+### Tier 1 — Complete metrics
 | Slug | Ticker |
 |------|--------|
-| `solana` | SOL |
-| `binancecoin` | BNB |
-| `ripple` | XRP |
-| `cardano` | ADA |
-| `avalanche` | AVAX |
-| `chainlink` | LINK |
+| `bitcoin` | BTC |
+| `ethereum` | ETH |
 
-### 8.3 Tier 3 — Monitoring (social + price only)
+### Tier 2 — Primary metrics (no holder distribution)
+`solana`, `binancecoin`, `ripple`, `cardano`, `avalanche`, `chainlink`
 
-Dynamic list from top-20 by market cap, excluding already tracked. Updated weekly via `allProjectsByFunction`.
-
-### 8.4 Dynamic Promotion/Demotion
-
-- If `social_dominance` or `whale_transaction_count` spikes sharply for Tier 3 → auto-promote to Tier 2 for 48h.
-- Self-teaching loop can recommend demotion of consistently low-signal assets.
+### Dynamic Promotion
+Social dominance or whale_tx spike → auto-promote for 48h. Max 12 tracked assets total (budget ceiling). Self-teaching can recommend demotion.
 
 ---
 
-## 9. Polling Strategy & API Budget
+## 9. Polling & API Budget
 
-### 9.1 Limits
-
-- 80,000 API calls/month ≈ 2,666/day ≈ 111/hour
-- 4,000 calls/minute (burst)
-
-### 9.2 Batching
-
-One HTTP request counts as one API call even with multiple metrics:
-
-```graphql
-{
-  mvrv: getMetric(metric: "mvrv_usd") {
-    timeseriesData(slug: "bitcoin", from: "utc_now-1d", to: "utc_now", interval: "1h") {
-      datetime value
-    }
-  }
-  exchangeInflow: getMetric(metric: "exchange_inflow") {
-    timeseriesData(slug: "bitcoin", from: "utc_now-1d", to: "utc_now", interval: "1h") {
-      datetime value
-    }
-  }
-}
-```
-
-### 9.3 Budget with Batching
+**Limits:** 80K calls/month ≈ 2,666/day. 4K calls/min burst.
 
 | Frequency | Requests/day |
 |-----------|-------------|
@@ -272,119 +196,110 @@ One HTTP request counts as one API call even with multiple metrics:
 | Daily (age + dev + distribution) | 15 |
 | **Total** | **~315** |
 
-**88% budget remaining** for deep analysis, backtesting, retries.
+88% buffer. Alert at 70% monthly usage (56K calls).
 
 ---
 
 ## 10. Composite Signal Detection
 
-### 10.1 Signal Rules (6 implemented)
+### 10.1 Rules (6)
 
-**Rule 1: Whale Accumulation** → LONG
-```
-exchange_outflow > 2σ AND whale_tx > 1.5σ AND exchange_balance declining 3+ days
-Default confidence: 0.85 (all conditions) / 0.70 (partial)
-```
+| # | Name | Direction | Key Conditions | Default Confidence |
+|---|------|-----------|---------------|-------------------|
+| 1 | Whale Accumulation | LONG | outflow>2σ + whale_tx>1.5σ + balance↓ 3d | 0.85/0.70 |
+| 2 | Distribution Exit | SHORT | inflow>2σ + age_consumed>3σ + MVRV>2.5 | 0.85/0.70 |
+| 3 | FOMO Top | SHORT | social>3σ + sentiment>0.8 + funding>0.05% + MVRV>2.0 | 0.70 |
+| 4 | Capitulation Bottom | LONG | losses<-2σ + profit<55% + sentiment<-0.5 + outflow>mean | 0.70 |
+| 5 | Derivative Squeeze | LONG | funding<-0.03% + OI↑ + balance↓ | 0.60 |
+| 6 | Healthy Trend | LONG | DAA↑ + dev stable + 1.0<MVRV<2.5 + balance↓ | 0.60 |
 
-**Rule 2: Distribution / Smart Money Exit** → SHORT
-```
-exchange_inflow > 2σ AND age_consumed > 3σ AND mvrv > 2.5
-Default confidence: 0.85 / 0.70
-```
+**Cross-asset note:** MVRV thresholds differ by asset. BTC >3.5 is overbought; altcoin thresholds are typically lower. Calibration per-asset addresses this.
 
-**Rule 3: FOMO Top** → SHORT
-```
-social_volume > 3σ AND weighted_sentiment > 0.8 AND funding_rate > 0.05% AND mvrv > 2.0
-Default confidence: 0.70
-```
+**Rule overlap:** Deduplication window (1h) prevents counting overlapping signals (e.g., Whale Accumulation + Healthy Trend on same conditions) as independent evidence.
 
-**Rule 4: Capitulation Bottom** → LONG
-```
-realized_profit_loss < -2σ AND supply_in_profit < 55% AND sentiment < -0.5 AND outflow > mean
-Default confidence: 0.70
-```
+### 10.2 Calibration
 
-**Rule 5: Derivative Squeeze** → LONG
-```
-funding_rate < -0.03% AND open_interest rising AND exchange_balance declining
-Default confidence: 0.60
-```
+Thresholds loaded from `SignalCalibrationRepository` on startup. Defaults for cold start:
 
-**Rule 6: Healthy Trend Continuation** → LONG
-```
-DAA trending up (7d MA > 30d MA) AND dev_activity stable AND 1.0 < mvrv < 2.5 AND balance declining
-Default confidence: 0.60
+```kotlin
+val calibration = calibrationRepo.findBySignalType("WHALE_ACCUMULATION")
+    ?: SignalCalibrationEntry(
+        signalType = "WHALE_ACCUMULATION",
+        baseConfidence = 0.85,
+        adjustedConfidence = 0.85,
+        hitRate = 0.0,
+        sampleCount = 0,
+        lastUpdatedAt = Clock.System.now()
+    )
 ```
 
-### 10.2 Self-Calibration
+- Updates: daily batch, bounded ±0.15/cycle, rolling 90-day window
+- Frozen-policy: if `sampleCount < 50`, use `baseConfidence` only
+- Regime-aware: if regime-specific samples < 20, fall back to global (regime-agnostic) calibration
+- Rule changes require ADR amendment
 
-All sigma thresholds and confidence scores above are **initial defaults**. The calibration store tracks:
+### 10.3 Rule Governance
 
-| Per Signal Rule | Tracked |
-|---|---|
-| Hit rate (% profitable decisions) | Rolling 90-day window |
-| Average P&L per signal | Risk-adjusted |
-| False positive rate | Signals that triggered but were wrong |
-| Regime correlation | Which market regimes each signal works best in |
-
-Calibration updates run **daily** during the learning batch. Changes bounded: max ±0.15 from default per cycle.
-
-**Fallback if calibration store unavailable:** System uses frozen defaults with no self-adjustment. If calibration remains unavailable beyond Phase 3, operate with reduced asset scope (Tier 1 only) in advisory-only mode.
+Rules are versioned. Changes to rule definitions (adding/removing/modifying rules) require an ADR amendment. Threshold calibration is automatic and bounded; rule logic changes are manual and reviewed.
 
 ---
 
-## 11. Caching Strategy
+## 11. Caching
 
-| Data | TTL | Rationale |
-|------|-----|-----------|
-| `5m` interval | 4 min | Near real-time |
-| `1h` interval | 55 min | Updates hourly |
-| `8h` interval | 7 hours | Updates every 8h |
-| `1d` interval | 23 hours | Updates daily |
-| `1w` interval | 6 days | Updates weekly |
-| Metadata | 24 hours | Rarely changes |
-| Statistical baselines (mean, σ) | 4 hours | Recalculated from history |
+| Data | TTL |
+|------|-----|
+| `5m` interval | 4 min |
+| `1h` interval | 55 min |
+| `8h` interval | 7 hours |
+| `1d` interval | 23 hours |
+| `1w` interval | 6 days |
+| Metadata | 24 hours |
+| Statistical baselines | 4 hours |
 
-In-memory cache with PostgreSQL persistence for cold start. `getOrStale()` method enables graceful degradation.
+In-memory + PostgreSQL persistence for cold start.
 
 ---
 
-## 12. Error Handling & Resilience
+## 12. Error Handling & Degradation
 
-### 12.1 Retry Strategy
-
+### 12.1 Retry
 | Error | Strategy |
 |-------|----------|
-| HTTP 429 (rate limit) | Exponential backoff: 1s, 2s, 4s, max 3 retries |
-| HTTP 5xx | Retry 3x with backoff, then skip |
-| Network timeout (>10s) | Retry 2x, then skip |
+| HTTP 429 | Backoff: 1s, 2s, 4s, max 3 retries |
+| HTTP 5xx | 3x backoff, then skip |
+| Timeout (>10s) | 2x retry |
 | GraphQL errors | Log, don't retry |
-| Empty data | Log warning, use last known value |
+| Empty data | Use last known value |
 
 ### 12.2 Circuit Breaker
+Per metric/slug. 5 failures → open 30 minutes → auto-recover.
 
-Per metric/slug key. Opens after 5 consecutive failures. 30-minute cooldown. Automatic recovery.
+### 12.3 Degradation Behaviors
 
-### 12.3 Graceful Degradation
-
-If Santiment API completely unavailable:
-- Continue with Bybit data (price/volume)
-- Use last known metric values (marked "stale")
-- Raise confidence threshold for decisions (0.8 instead of 0.6)
-- Log degraded mode
+| Condition | Behavior |
+|-----------|----------|
+| **Total outage** (3+ consecutive failed poll cycles) | Stop emitting signals. Activate `FallbackTrigger.DATA_SOURCE_UNAVAILABLE` via `RiskManager`. |
+| **Partial outage** (some metric categories fail) | Disable affected composite rules. Remaining rules operate normally. |
+| **Staleness** (data older than 2x normal interval) | Mark stale. Raise confidence threshold to `AppConfig.degradedModeMinConfidence` (0.8). |
+| **Coverage loss** (asset loses required metrics) | Auto-demote asset. Disable Santiment-dependent trades for that asset. |
+| **Calibration unavailable** | Use frozen defaults for all assets. Signal generation continues. |
+| **Budget pressure** (projected >70% monthly usage) | Reduce polling frequency. Alert operator. |
 
 ---
 
 ## 13. Risks
 
-| Risk | Impact | Mitigation |
-|------|--------|------------|
-| Santiment API outage | Medium | Circuit breaker, stale data fallback, raised thresholds |
-| Rate limit exceeded | Low | Batching keeps usage at ~315/day vs 2,666 limit |
-| Metric methodology change (vendor drift) | Medium | Monitor for unexpected value distributions; alert if metric statistics shift >3σ from historical baseline without market explanation |
-| Timestamp misalignment across categories | Medium | Each metric declares freshness/lag; composites only combine metrics with compatible decision horizons |
-| Calibration insufficient data | Medium | Frozen defaults until 50+ outcomes per signal rule |
-| Low-value metrics consume budget | Low | 90-day pruning rule; remove metrics without demonstrated predictive lift |
+| Risk | Mitigation |
+|------|------------|
+| Santiment API outage | Circuit breaker, stale fallback, `FallbackTrigger` |
+| Vendor methodology drift | Monitor metric statistics for >3σ unexplained shift. Alert operator for review. |
+| Historical restatement | Calibration uses rolling window — old restated data ages out |
+| Calibration insufficient data | Frozen defaults until 50+ outcomes |
+| Regime sample sparsity | Fall back to global defaults when regime-specific < 20 |
+| Cross-asset threshold leakage | Per-asset calibration. BTC thresholds ≠ altcoin thresholds |
+| Composite rule overlap | 1h deduplication window |
+| Metric pruning kills rare-event protection | Tail-risk metrics exempt, reviewed annually |
+| Promotion churn | Max 12 assets ceiling, 48h promotion window |
 
 ---
 
@@ -392,19 +307,8 @@ If Santiment API completely unavailable:
 
 | Component | Status |
 |-----------|--------|
-| GraphQL client with retry/backoff | ✅ Implemented |
-| Query builder with batching | ✅ Implemented |
-| Circuit breaker | ✅ Implemented |
-| Metric registry (43 metrics, 8 assets) | ✅ Implemented |
-| Metric poller (3 frequencies) | ✅ Implemented |
-| In-memory cache with TTL | ✅ Implemented |
-| Statistics calculator (mean, σ, anomaly) | ✅ Implemented |
-| Composite signal detector (6 rules) | ✅ Implemented |
-| DataCollector interface impl | ✅ Implemented |
-| Koin DI module | ✅ Implemented |
-| Calibration store integration | 🔲 Planned (Phase 3) |
-| Dynamic asset promotion/demotion | 🔲 Planned |
-| Metric pruning automation | 🔲 Planned |
+| All components | 🔲 Greenfield — to be implemented |
+| `build.gradle.kts` | ✅ Exists (dependency skeleton) |
 
 ---
 
@@ -412,12 +316,12 @@ If Santiment API completely unavailable:
 
 | # | Question | Status |
 |---|----------|--------|
-| 1 | Calculate `mvrv_usd_z_score` ourselves or fetch separately? | Open |
-| 2 | Which altcoins to add to Tier 2 by default? | Open |
-| 3 | Calibrate σ thresholds on historical data before launch? | Open — recommended |
-| 4 | Use `allProjectsByFunction` for automatic screening? | Open |
-| 5 | Track specific whale wallets via `historicalBalance`? | Open |
-| 6 | Optimal calibration window (30d, 90d, 180d)? | Open — start with 90d |
-| 7 | Pruning threshold: what % predictive lift justifies keeping a metric? | Open |
+| 1 | Calculate `mvrv_usd_z_score` ourselves or fetch? | Open |
+| 2 | Calibrate σ thresholds on historical data before launch? | Recommended |
+| 3 | Use `allProjectsByFunction` for screening? | Open |
+| 4 | Track specific whale wallets via `historicalBalance`? | Open |
+| 5 | Optimal calibration window (30d, 90d, 180d)? | Start 90d |
+| 6 | Pruning lift threshold: what % justifies keeping a metric? | Open |
+| 7 | Data licensing: confirm Santiment terms allow caching/persistence | Open |
 
-<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 -->
+<!-- nudev: v1.0.22 | skill: adr | model: claude-opus-4-6 -->
