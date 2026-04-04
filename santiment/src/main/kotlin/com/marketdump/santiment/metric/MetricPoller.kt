@@ -92,7 +92,12 @@ internal class MetricPoller(
                         cache.put(key, data, data.interval)
                         fetchedData.add(data)
                     } catch (e: Exception) {
-                        logger.warn { "Custom query failed for ${metric.name}/${asset.slug}: ${e.message}" }
+                        logger.warn { "Custom query failed for ${metric.name}/${asset.slug}, using cache: ${e.message}" }
+                        val cacheKey = "${metric.name}_${asset.slug}_${metric.interval}"
+                        val cached = cache.get(cacheKey)
+                        if (cached.freshness != CacheFreshness.MISSING && cached.data != null) {
+                            fetchedData.add(cached.data)
+                        }
                     }
                 }
 

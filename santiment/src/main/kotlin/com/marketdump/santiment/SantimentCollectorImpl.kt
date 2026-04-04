@@ -79,7 +79,20 @@ internal class SantimentCollectorImpl(
 
     private fun metricToEvent(slug: String, data: SantimentMetricData, isStale: Boolean = false): MarketEvent? {
         val latestPoint = data.dataPoints.lastOrNull() ?: return null
-        val staleMetadata = if (isStale) mapOf("stale" to "true") else emptyMap()
+
+        // Stale data always emits as OnChainMetric with stale marker
+        // (SocialMetric has no metadata field for staleness)
+        if (isStale) {
+            return MarketEvent.OnChainMetric(
+                id = "sant_${data.metric}_${slug}_${latestPoint.datetime.toEpochMilliseconds()}",
+                timestamp = latestPoint.datetime,
+                source = DataSource.SANTIMENT,
+                symbol = slug,
+                metricName = data.metric,
+                value = latestPoint.value,
+                metadata = mapOf("stale" to "true"),
+            )
+        }
 
         return if (data.metric in SOCIAL_METRICS) {
             MarketEvent.SocialMetric(
@@ -99,7 +112,6 @@ internal class SantimentCollectorImpl(
                 symbol = slug,
                 metricName = data.metric,
                 value = latestPoint.value,
-                metadata = staleMetadata,
             )
         }
     }
