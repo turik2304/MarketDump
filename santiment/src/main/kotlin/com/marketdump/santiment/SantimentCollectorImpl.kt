@@ -3,12 +3,8 @@ package com.marketdump.santiment
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.model.DataSource
 import com.marketdump.core.model.MarketEvent
-import com.marketdump.core.model.Sentiment
-import com.marketdump.core.model.SignalDirection
 import com.marketdump.santiment.client.SantimentMetricData
-import com.marketdump.santiment.metric.MetricCategory
 import com.marketdump.santiment.metric.MetricPoller
-import com.marketdump.santiment.metric.MetricRegistry
 import com.marketdump.santiment.signal.CompositeSignalDetector
 import com.marketdump.santiment.signal.SantimentSignal
 import com.marketdump.santiment.signal.SignalMetadataKeys
@@ -19,14 +15,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlin.time.Clock
 
 private val logger = KotlinLogging.logger {}
 
-private val SOCIAL_METRICS = setOf(
-    "social_volume_total",
-    "social_dominance_total",
-)
+// All Santiment metrics emitted as OnChainMetric (consistent type, supports metadata for staleness)
 
 internal class SantimentCollectorImpl(
     private val signalDetector: CompositeSignalDetector,
@@ -79,41 +71,17 @@ internal class SantimentCollectorImpl(
 
     private fun metricToEvent(slug: String, data: SantimentMetricData, isStale: Boolean = false): MarketEvent? {
         val latestPoint = data.dataPoints.lastOrNull() ?: return null
+        val metadata = if (isStale) mapOf("stale" to "true") else emptyMap()
 
-        // Stale data always emits as OnChainMetric with stale marker
-        // (SocialMetric has no metadata field for staleness)
-        if (isStale) {
-            return MarketEvent.OnChainMetric(
-                id = "sant_${data.metric}_${slug}_${latestPoint.datetime.toEpochMilliseconds()}",
-                timestamp = latestPoint.datetime,
-                source = DataSource.SANTIMENT,
-                symbol = slug,
-                metricName = data.metric,
-                value = latestPoint.value,
-                metadata = mapOf("stale" to "true"),
-            )
-        }
-
-        return if (data.metric in SOCIAL_METRICS) {
-            MarketEvent.SocialMetric(
-                id = "sant_${data.metric}_${slug}_${latestPoint.datetime.toEpochMilliseconds()}",
-                timestamp = latestPoint.datetime,
-                source = DataSource.SANTIMENT,
-                symbol = slug,
-                platform = "santiment_aggregate",
-                volume = latestPoint.value.toLong(),
-                sentiment = null,
-            )
-        } else {
-            MarketEvent.OnChainMetric(
-                id = "sant_${data.metric}_${slug}_${latestPoint.datetime.toEpochMilliseconds()}",
-                timestamp = latestPoint.datetime,
-                source = DataSource.SANTIMENT,
-                symbol = slug,
-                metricName = data.metric,
-                value = latestPoint.value,
-            )
-        }
+        return MarketEvent.OnChainMetric(
+            id = "sant_${data.metric}_${slug}_${latestPoint.datetime.toEpochMilliseconds()}",
+            timestamp = latestPoint.datetime,
+            source = DataSource.SANTIMENT,
+            symbol = slug,
+            metricName = data.metric,
+            value = latestPoint.value,
+            metadata = metadata,
+        )
     }
 
     private fun signalToEvent(signal: SantimentSignal): MarketEvent.OnChainMetric =

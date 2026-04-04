@@ -78,6 +78,7 @@ internal class MetricPoller(
                 }
 
                 // Custom queries (e.g., topHoldersPercentOfTotalSupply)
+                val staleCustomData = mutableListOf<SantimentMetricData>()
                 for (metric in customMetrics) {
                     try {
                         val data = when (metric.name) {
@@ -96,13 +97,16 @@ internal class MetricPoller(
                         val cacheKey = "${metric.name}_${asset.slug}_${metric.interval}"
                         val cached = cache.get(cacheKey)
                         if (cached.freshness != CacheFreshness.MISSING && cached.data != null) {
-                            fetchedData.add(cached.data)
+                            staleCustomData.add(cached.data)
                         }
                     }
                 }
 
                 if (fetchedData.isNotEmpty()) {
                     onMetricsReceived(asset.slug, fetchedData, false)
+                }
+                if (staleCustomData.isNotEmpty()) {
+                    onMetricsReceived(asset.slug, staleCustomData, true)
                 }
             } catch (e: CircuitOpenException) {
                 logger.warn { "Circuit open for ${asset.slug}, using cached data: ${e.message}" }
