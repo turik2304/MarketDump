@@ -1,13 +1,15 @@
 package com.marketdump.core.api
 
 import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.FallbackState
+import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
 import com.marketdump.core.model.ProposedDecision
 import com.marketdump.core.model.RiskAssessment
 
 /**
- * Applies hard risk rules before and after trade execution.
+ * Applies hard risk rules, manages fallback state, and gates trade execution (ADR-001 §9, §10.2).
  */
 interface RiskManager {
     suspend fun assess(
@@ -19,4 +21,20 @@ interface RiskManager {
     suspend fun recordOutcome(outcome: DecisionOutcome)
 
     suspend fun isTradingAllowed(symbol: String): Boolean
+
+    suspend fun haltTrading(trigger: FallbackTrigger, durationMs: Long? = null)
+
+    suspend fun resumeTrading()
+
+    suspend fun isHalted(): Boolean
+
+    suspend fun currentFallbackState(): FallbackState
+
+    suspend fun activeFallbacks(): List<FallbackTrigger>
+
+    suspend fun isEligibleAsset(symbol: String): Boolean
+
+    suspend fun correlatedExposure(symbol: String, openPositions: List<Position>): Double
+
+    suspend fun isInCooldown(symbol: String): Boolean
 }

@@ -62,6 +62,7 @@ sealed interface MarketEvent {
         val sentiment: Sentiment? = null,
         val relevanceScore: Double? = null,
         val tags: List<String> = emptyList(),
+        val symbols: List<String> = emptyList(),
     ) : MarketEvent
 
     /**

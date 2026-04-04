@@ -1,17 +1,45 @@
 package com.marketdump.core.config
 
 import com.marketdump.core.model.BybitMode
+import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
 
 private const val DEFAULT_PORTFOLIO_INITIAL_USD = 10_000.0
 
 /**
- * Application-level configuration values shared across modules.
+ * Application-level configuration shared across modules.
+ *
+ * Covers trading mode, operating model (ADR-001 §10), fallback thresholds (§10.2),
+ * self-teaching bounds (§11.5), and asset universe defaults (§9.5).
  */
-object AppConfig {
-    val tradingMode: TradingMode = TradingMode.PAPER
+data class AppConfig(
+    // --- Core ---
+    val tradingMode: TradingMode = TradingMode.PAPER,
+    val portfolioInitialUsd: Double = DEFAULT_PORTFOLIO_INITIAL_USD,
+    val bybitMode: BybitMode = BybitMode.DEMO,
 
-    const val portfolioInitialUsd: Double = DEFAULT_PORTFOLIO_INITIAL_USD
+    // --- Operating model (ADR-001 §10.1) ---
+    val operatingPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
+    val manualApprovalThresholdPercent: Double = 2.0,
 
-    val bybitMode: BybitMode = BybitMode.DEMO
+    // --- Risk / fallback thresholds (ADR-001 §9, §10.2) ---
+    val maxDailyLossPercent: Double = 3.0,
+    val maxWeeklyLossPercent: Double = 7.0,
+    val maxLeverage: Double = 3.0,
+    val degradedModeMinConfidence: Double = 0.8,
+
+    // --- Self-teaching bounds (ADR-001 §11.5) ---
+    val minOutcomesForSelfTeaching: Int = 50,
+    val maxCalibrationDriftPercent: Double = 30.0,
+    val maxCalibrationAdjustmentPerCycle: Double = 0.15,
+    val calibrationWindowDays: Int = 90,
+
+    // --- Asset universe defaults (ADR-001 §9.5) ---
+    val maxRankByMarketCap: Int = 30,
+    val minListingAgeDays: Int = 90,
+    val minVenueDepthUsd: Double = 500_000.0,
+) {
+    companion object {
+        val DEFAULT = AppConfig()
+    }
 }

@@ -21,10 +21,10 @@ sealed interface TradingDecision {
     val rationale: String
     val consensusScore: Double
     val riskScore: Double
+    val triggeringSignalIds: List<String>
+    val autonomyPhase: OperatingPhase
+    val tradingMode: TradingMode
 
-    /**
-     * Open a long position for the symbol.
-     */
     @Serializable
     data class OpenLong(
         override val id: String,
@@ -33,6 +33,9 @@ sealed interface TradingDecision {
         override val rationale: String,
         override val consensusScore: Double,
         override val riskScore: Double,
+        override val triggeringSignalIds: List<String> = emptyList(),
+        override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
+        override val tradingMode: TradingMode = TradingMode.PAPER,
         val entryPrice: Double,
         val targetPrice: Double,
         val stopLossPrice: Double,
@@ -40,9 +43,6 @@ sealed interface TradingDecision {
         val timeHorizon: TimeHorizon,
     ) : TradingDecision
 
-    /**
-     * Open a short position for the symbol.
-     */
     @Serializable
     data class OpenShort(
         override val id: String,
@@ -51,6 +51,9 @@ sealed interface TradingDecision {
         override val rationale: String,
         override val consensusScore: Double,
         override val riskScore: Double,
+        override val triggeringSignalIds: List<String> = emptyList(),
+        override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
+        override val tradingMode: TradingMode = TradingMode.PAPER,
         val entryPrice: Double,
         val targetPrice: Double,
         val stopLossPrice: Double,
@@ -58,9 +61,6 @@ sealed interface TradingDecision {
         val timeHorizon: TimeHorizon,
     ) : TradingDecision
 
-    /**
-     * Close a previously opened long position.
-     */
     @Serializable
     data class CloseLong(
         override val id: String,
@@ -69,13 +69,13 @@ sealed interface TradingDecision {
         override val rationale: String,
         override val consensusScore: Double,
         override val riskScore: Double,
+        override val triggeringSignalIds: List<String> = emptyList(),
+        override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
+        override val tradingMode: TradingMode = TradingMode.PAPER,
         val exitPrice: Double,
         val originalDecisionId: String,
     ) : TradingDecision
 
-    /**
-     * Close a previously opened short position.
-     */
     @Serializable
     data class CloseShort(
         override val id: String,
@@ -84,13 +84,13 @@ sealed interface TradingDecision {
         override val rationale: String,
         override val consensusScore: Double,
         override val riskScore: Double,
+        override val triggeringSignalIds: List<String> = emptyList(),
+        override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
+        override val tradingMode: TradingMode = TradingMode.PAPER,
         val exitPrice: Double,
         val originalDecisionId: String,
     ) : TradingDecision
 
-    /**
-     * Explicitly hold and revisit the symbol later.
-     */
     @Serializable
     data class Hold(
         override val id: String,
@@ -99,6 +99,9 @@ sealed interface TradingDecision {
         override val rationale: String,
         override val consensusScore: Double,
         override val riskScore: Double,
+        override val triggeringSignalIds: List<String> = emptyList(),
+        override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
+        override val tradingMode: TradingMode = TradingMode.PAPER,
         val reviewAt: Instant,
     ) : TradingDecision
 }
@@ -116,6 +119,8 @@ data class ProposedDecision(
     val targetPrice: Double? = null,
     val requestedPositionSizePercent: Double,
     val timeHorizon: TimeHorizon,
+    val triggeredRules: List<String> = emptyList(),
+    val confidenceBasis: Map<String, Double> = emptyMap(),
 )
 
 /**
@@ -128,6 +133,10 @@ data class DecisionContext(
     val latestEvents: List<MarketEvent>,
     val portfolioBalance: PortfolioBalance,
     val openPositions: List<Position>,
+    val retrievedExperiences: List<String> = emptyList(),
+    val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
+    val activeFallbacks: List<FallbackTrigger> = emptyList(),
+    val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
 )
 
 /**
@@ -142,6 +151,8 @@ data class Position(
     val markPrice: Double? = null,
     val unrealizedPnl: Double? = null,
     val leverage: Double? = null,
+    val positionId: String? = null,
+    val openedAt: Instant? = null,
 )
 
 /**
@@ -165,4 +176,8 @@ data class ExecutionResult(
     val message: String? = null,
     val executedPrice: Double? = null,
     val executedQuantity: Double? = null,
+    val slippageBps: Double? = null,
+    val latencyMs: Long? = null,
+    val isMaker: Boolean? = null,
+    val feesUsd: Double? = null,
 )

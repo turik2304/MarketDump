@@ -11,7 +11,7 @@ import com.marketdump.core.model.TradingDecision
 interface TradeExecutor {
     suspend fun openPosition(decision: TradingDecision): ExecutionResult
 
-    suspend fun closePosition(symbol: String, reason: String): ExecutionResult
+    suspend fun closePosition(positionId: String, reason: String): ExecutionResult
 
     suspend fun setStopLoss(symbol: String, price: Double): ExecutionResult
 

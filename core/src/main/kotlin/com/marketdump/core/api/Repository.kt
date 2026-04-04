@@ -3,7 +3,9 @@ package com.marketdump.core.api
 import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.TradingDecision
+import kotlin.time.Duration
 import kotlin.time.Instant
 
 /**
@@ -11,9 +13,7 @@ import kotlin.time.Instant
  */
 interface MarketEventRepository {
     suspend fun save(event: MarketEvent)
-
     suspend fun saveAll(events: List<MarketEvent>)
-
     suspend fun findRecent(symbol: String? = null, limit: Int = 100): List<MarketEvent>
 }
 
@@ -22,7 +22,6 @@ interface MarketEventRepository {
  */
 interface AnalysisResultRepository {
     suspend fun save(result: AnalysisResult)
-
     suspend fun findRecent(symbol: String? = null, limit: Int = 50): List<AnalysisResult>
 }
 
@@ -31,9 +30,7 @@ interface AnalysisResultRepository {
  */
 interface DecisionRepository {
     suspend fun save(decision: TradingDecision)
-
     suspend fun findById(id: String): TradingDecision?
-
     suspend fun findOpen(limit: Int = 100): List<TradingDecision>
 }
 
@@ -42,36 +39,59 @@ interface DecisionRepository {
  */
 interface DecisionOutcomeRepository {
     suspend fun save(outcome: DecisionOutcome)
-
     suspend fun findByDecisionId(decisionId: String): DecisionOutcome?
 }
 
 /**
- * Persistence boundary for vector embeddings.
+ * Persistence boundary for vector embeddings with lifecycle support (ADR-001 §11.5).
  */
 interface EmbeddingRepository {
     suspend fun upsert(record: EmbeddingRecord)
-
     suspend fun findSimilar(vector: FloatArray, limit: Int = 5): List<EmbeddingRecord>
+    suspend fun findSimilarWeighted(vector: FloatArray, limit: Int = 5): List<EmbeddingRecord> =
+        findSimilar(vector, limit)
+    suspend fun prune(minQualityScore: Double, maxAge: Duration): Int = 0
 }
 
 /**
- * Persistence boundary for per-model performance tracking.
+ * Persistence boundary for per-model performance tracking (ADR-001 §11.5).
  */
 interface ModelPerformanceRepository {
     suspend fun save(snapshot: ModelPerformanceSnapshot)
-
     suspend fun findRecent(modelId: String, since: Instant): List<ModelPerformanceSnapshot>
 }
 
 /**
- * Stored embedding and its original text payload.
+ * Persistence boundary for signal calibration data (ADR-001 §11.5, ADR-002 §10.2).
+ */
+interface SignalCalibrationRepository {
+    suspend fun save(entry: SignalCalibrationEntry)
+    suspend fun findBySignalType(signalType: String): SignalCalibrationEntry?
+    suspend fun findAll(): List<SignalCalibrationEntry>
+}
+
+/**
+ * Persistence boundary for non-action records (ADR-001 §8.3).
+ */
+interface NonActionRepository {
+    suspend fun save(record: NonActionRecord)
+    suspend fun findRecent(limit: Int = 50): List<NonActionRecord>
+    suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double)
+}
+
+// --- Data records ---
+
+/**
+ * Stored embedding with lifecycle metadata.
  */
 data class EmbeddingRecord(
     val key: String,
     val text: String,
     val vector: FloatArray,
     val createdAt: Instant,
+    val qualityScore: Double = 0.0,
+    val decayFactor: Double = 1.0,
+    val lastAccessedAt: Instant? = null,
 )
 
 /**
@@ -85,4 +105,18 @@ data class ModelPerformanceSnapshot(
     val sharpeRatio: Double? = null,
     val maxDrawdownPercent: Double? = null,
     val measuredAt: Instant,
+    val trustWeight: Double = 1.0,
+    val sampleCount: Int = 0,
+)
+
+/**
+ * Per-rule calibration state (ADR-001 §11.5, ADR-002 §10.2).
+ */
+data class SignalCalibrationEntry(
+    val signalType: String,
+    val baseConfidence: Double,
+    val adjustedConfidence: Double,
+    val hitRate: Double,
+    val sampleCount: Int,
+    val lastUpdatedAt: Instant,
 )

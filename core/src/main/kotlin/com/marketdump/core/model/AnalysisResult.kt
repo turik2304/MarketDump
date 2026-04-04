@@ -8,6 +8,7 @@ import kotlin.time.Instant
  */
 @Serializable
 data class AnalysisResult(
+    val analysisId: String,
     val provider: String,
     val modelId: String,
     val timestamp: Instant,
@@ -18,6 +19,8 @@ data class AnalysisResult(
     val reasoning: String,
     val riskFactors: List<String>,
     val timeHorizon: TimeHorizon,
+    val retrievedContextRefs: List<String> = emptyList(),
+    val modelWeight: Double = 1.0,
 )
 
 /**
@@ -30,6 +33,7 @@ data class TradingSignal(
     val confidence: Double,
     val rationale: String,
     val timeHorizon: TimeHorizon,
+    val signalType: String? = null,
 )
 
 /**
@@ -43,6 +47,10 @@ data class AnalysisContext(
     val openPositions: List<Position> = emptyList(),
     val portfolioBalance: PortfolioBalance? = null,
     val relatedDecisions: List<TradingDecision> = emptyList(),
+    val retrievedExperiences: List<String> = emptyList(),
+    val autonomyPhase: OperatingPhase? = null,
+    val activeFallbacks: List<FallbackTrigger> = emptyList(),
+    val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
 )
 
 /**
@@ -55,4 +63,7 @@ data class RiskAssessment(
     val level: RiskLevel,
     val reasons: List<String> = emptyList(),
     val recommendedPositionSizePercent: Double? = null,
+    val blockingRules: List<String> = emptyList(),
+    val requiresManualApproval: Boolean = false,
+    val fallbackAction: FallbackTrigger? = null,
 )

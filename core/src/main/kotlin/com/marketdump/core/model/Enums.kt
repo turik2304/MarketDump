@@ -97,3 +97,71 @@ enum class BybitMode {
     DEMO,
     PRODUCTION,
 }
+
+/**
+ * System autonomy phase defining human oversight level (ADR-001 §10.1).
+ */
+enum class OperatingPhase {
+    PAPER_SUPPORT,
+    SUPERVISED_LIVE,
+    FULL_AUTO,
+}
+
+/**
+ * Condition that triggered a fallback action (ADR-001 §10.2).
+ */
+enum class FallbackTrigger {
+    DAILY_LOSS_EXCEEDED,
+    WEEKLY_LOSS_EXCEEDED,
+    INSUFFICIENT_OUTCOMES,
+    CALIBRATION_DRIFT,
+    AI_PROVIDERS_UNAVAILABLE,
+    DATA_SOURCE_UNAVAILABLE,
+    EXCHANGE_INCIDENT,
+    LIVE_UNDERPERFORMS_PAPER,
+}
+
+/**
+ * Resulting operating constraint after a fallback trigger fires (ADR-001 §10.2).
+ */
+enum class FallbackMode {
+    NORMAL,
+    TRADING_HALTED,
+    FROZEN_POLICY,
+    RISK_ONLY,
+    ALERT_ONLY,
+    DEGRADED_DATA,
+}
+
+/**
+ * Outcome status of a decision evaluation (ADR-001 §8.3).
+ */
+enum class DecisionStatus {
+    TRADE,
+    NO_TRADE,
+    REQUIRES_APPROVAL,
+    BLOCKED_BY_FALLBACK,
+}
+
+/**
+ * Asset eligibility classification (ADR-001 §9.5).
+ */
+enum class AssetCategory {
+    ELIGIBLE,
+    EXCLUDED_MEMECOIN,
+    EXCLUDED_LEVERAGED,
+    EXCLUDED_LOW_LIQUIDITY,
+    EXCLUDED_NEW_LISTING,
+}
+
+/**
+ * Broad market regime for regime-aware retrieval and calibration (ADR-001 §11).
+ */
+enum class MarketRegime {
+    TRENDING_UP,
+    TRENDING_DOWN,
+    RANGING,
+    HIGH_VOLATILITY,
+    LOW_VOLATILITY,
+    UNKNOWN,
+}
