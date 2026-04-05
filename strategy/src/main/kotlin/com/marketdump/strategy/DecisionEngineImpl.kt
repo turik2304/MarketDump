@@ -53,10 +53,23 @@ internal class DecisionEngineImpl(
             )
         }
 
-        // Consensus check: count directional agreement across providers
-        val longVotes = symbolSignals.count { it.direction == SignalDirection.LONG }
-        val shortVotes = symbolSignals.count { it.direction == SignalDirection.SHORT }
-        val totalVotes = symbolSignals.size
+        // Consensus check: count agreement per PROVIDER, not per signal (ADR-001 §8.2)
+        // Each provider gets one vote — determined by the dominant direction in its signals for this symbol
+        val providerVotes = context.analysisResults.mapNotNull { result ->
+            val providerSignals = result.signals.filter { it.symbol == symbol }
+            if (providerSignals.isEmpty()) return@mapNotNull null
+            val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
+            val shortCount = providerSignals.count { it.direction == SignalDirection.SHORT }
+            when {
+                longCount > shortCount -> SignalDirection.LONG
+                shortCount > longCount -> SignalDirection.SHORT
+                else -> SignalDirection.NEUTRAL
+            }
+        }
+
+        val totalProviders = providerVotes.size
+        val longVotes = providerVotes.count { it == SignalDirection.LONG }
+        val shortVotes = providerVotes.count { it == SignalDirection.SHORT }
         val consensusDirection: SignalDirection
         val consensusCount: Int
 
@@ -69,13 +82,13 @@ internal class DecisionEngineImpl(
         } else {
             return DecisionEngineResult.NoAction(
                 symbol = symbol,
-                reason = "No directional consensus (tied votes: $longVotes long, $shortVotes short)",
+                reason = "No directional consensus (tied: $longVotes long, $shortVotes short from $totalProviders providers)",
                 signalConfidence = symbolSignals.map { it.confidence }.average(),
                 consideredDirection = SignalDirection.NEUTRAL,
             )
         }
 
-        val consensusRatio = consensusCount.toDouble() / totalVotes
+        val consensusRatio = consensusCount.toDouble() / totalProviders
         if (consensusRatio < config.minConsensusRatio) {
             return DecisionEngineResult.NoAction(
                 symbol = symbol,
@@ -105,15 +118,26 @@ internal class DecisionEngineImpl(
             .filter { it.direction == consensusDirection }
             .maxByOrNull { it.confidence }!!
 
+        val entryPrice = context.latestEvents
+            .filterIsInstance<com.marketdump.core.model.MarketEvent.PriceUpdate>()
+            .filter { it.symbol == symbol }
+            .maxByOrNull { it.timestamp }?.price ?: 0.0
+
+        // Calculate SL from max risk per trade (ADR-001 §9.1)
+        // SL distance = entry * maxRiskPerTrade% / positionSize%
+        val slPercent = config.maxRiskPerTradePercent / config.maxPositionSizePercent
+        val stopLossPrice = when (consensusDirection) {
+            SignalDirection.LONG -> entryPrice * (1.0 - slPercent)
+            SignalDirection.SHORT -> entryPrice * (1.0 + slPercent)
+            SignalDirection.NEUTRAL -> entryPrice
+        }
+
         val proposed = ProposedDecision(
             symbol = symbol,
             direction = consensusDirection,
             rationale = buildRationale(symbolSignals, consensusDirection),
-            entryPrice = context.latestEvents
-                .filterIsInstance<com.marketdump.core.model.MarketEvent.PriceUpdate>()
-                .filter { it.symbol == symbol }
-                .maxByOrNull { it.timestamp }?.price ?: 0.0,
-            stopLossPrice = 0.0, // Set by position sizer / risk manager
+            entryPrice = entryPrice,
+            stopLossPrice = stopLossPrice,
             targetPrice = null,
             requestedPositionSizePercent = config.maxPositionSizePercent,
             timeHorizon = bestSignal.timeHorizon,

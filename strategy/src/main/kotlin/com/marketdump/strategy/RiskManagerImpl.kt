@@ -132,8 +132,14 @@ internal class RiskManagerImpl(
         logger.debug { "Outcome recorded for decision ${outcome.decisionId}: ${outcome.pnlPercent}%" }
     }
 
-    override suspend fun isTradingAllowed(symbol: String): Boolean =
-        !fallbackRegistry.isTradingHalted()
+    override suspend fun isTradingAllowed(symbol: String): Boolean {
+        val states = fallbackRegistry.activeStates()
+        return states.none { state ->
+            state.mode == com.marketdump.core.model.FallbackMode.TRADING_HALTED ||
+                state.mode == com.marketdump.core.model.FallbackMode.RISK_ONLY ||
+                state.mode == com.marketdump.core.model.FallbackMode.ALERT_ONLY
+        }
+    }
 
     override suspend fun activateFallback(trigger: FallbackTrigger, durationMs: Long?) =
         fallbackRegistry.activate(trigger, durationMs)
