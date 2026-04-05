@@ -11,18 +11,9 @@ import com.marketdump.core.model.AssetCategory
  */
 internal class AssetEligibilityService(private val config: AppConfig) {
 
-    private val eligibleSymbols = setOf(
-        "BTCUSDT", "ETHUSDT",
-        "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT",
-    )
-
-    private val excludedCategories = setOf(
-        AssetCategory.EXCLUDED_MEMECOIN,
-        AssetCategory.EXCLUDED_LEVERAGED,
-        AssetCategory.EXCLUDED_REBASING,
-        AssetCategory.EXCLUDED_LOW_LIQUIDITY,
-        AssetCategory.EXCLUDED_NEW_LISTING,
-    )
+    private val eligibleSymbols: Set<String> by lazy {
+        (config.primarySymbols + config.secondarySymbols).map { it.uppercase() }.toSet()
+    }
 
     fun isEligible(symbol: String): Boolean = symbol.uppercase() in eligibleSymbols
 

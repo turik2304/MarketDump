@@ -47,6 +47,7 @@ internal class BybitCollectorImpl(
     private val instrumentRegistry: InstrumentRegistry,
     private val accountState: PrivateAccountState,
     private val reconciler: PositionReconciler,
+    private val subscriptionPlan: SubscriptionPlan,
 ) : DataCollector {
 
     override val source: DataSource = DataSource.BYBIT
@@ -63,8 +64,8 @@ internal class BybitCollectorImpl(
         scope = CoroutineScope(SupervisorJob())
         val s = scope!!
 
-        wsClient.startPublic(s, SubscriptionPlan.publicTopics())
-        wsClient.startPrivate(s, SubscriptionPlan.privateTopics)
+        wsClient.startPublic(s, subscriptionPlan.publicTopics())
+        wsClient.startPrivate(s, subscriptionPlan.privateTopics)
 
         s.launch {
             for (message in wsClient.messages) {

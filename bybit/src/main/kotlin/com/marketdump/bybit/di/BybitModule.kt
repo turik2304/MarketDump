@@ -7,6 +7,7 @@ import com.marketdump.bybit.client.BybitWsClient
 import com.marketdump.bybit.execution.PositionReconciler
 import com.marketdump.bybit.execution.PrivateAccountState
 import com.marketdump.bybit.market.InstrumentRegistry
+import com.marketdump.bybit.market.SubscriptionPlan
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.ApiKeys
@@ -56,7 +57,12 @@ val bybitModule = module {
 
     single { PositionReconciler(get(), get(), get()) }
 
-    single { BybitCollectorImpl(get(), get(), get(), get()) }
+    single {
+        val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
+        SubscriptionPlan(config)
+    }
+
+    single { BybitCollectorImpl(get(), get(), get(), get(), get()) }
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
