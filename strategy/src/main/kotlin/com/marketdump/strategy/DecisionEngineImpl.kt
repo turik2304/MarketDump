@@ -53,19 +53,26 @@ internal class DecisionEngineImpl(
             )
         }
 
-        // Consensus check: count agreement per PROVIDER, not per signal (ADR-001 §8.2)
-        // Each provider gets one vote — determined by the dominant direction in its signals for this symbol
-        val providerVotes = context.analysisResults.mapNotNull { result ->
-            val providerSignals = result.signals.filter { it.symbol == symbol }
-            if (providerSignals.isEmpty()) return@mapNotNull null
-            val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
-            val shortCount = providerSignals.count { it.direction == SignalDirection.SHORT }
-            when {
-                longCount > shortCount -> SignalDirection.LONG
-                shortCount > longCount -> SignalDirection.SHORT
-                else -> SignalDirection.NEUTRAL
+        // Consensus check: count agreement per PROVIDER, deduplicated by provider name (ADR-001 §8.2)
+        // Group by provider, take first result per provider, then determine vote
+        data class ProviderVote(val provider: String, val direction: SignalDirection, val avgSignalConfidence: Double)
+
+        val providerVotes = context.analysisResults
+            .groupBy { it.provider }
+            .mapNotNull { (provider, results) ->
+                val result = results.first() // one result per provider
+                val providerSignals = result.signals.filter { it.symbol == symbol }
+                if (providerSignals.isEmpty()) return@mapNotNull null
+                val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
+                val shortCount = providerSignals.count { it.direction == SignalDirection.SHORT }
+                val direction = when {
+                    longCount > shortCount -> SignalDirection.LONG
+                    shortCount > longCount -> SignalDirection.SHORT
+                    else -> SignalDirection.NEUTRAL
+                }
+                val avgConf = providerSignals.filter { it.direction == direction }.map { it.confidence }.average()
+                ProviderVote(provider, direction, avgConf)
             }
-        }
 
         val totalProviders = providerVotes.size
 
@@ -78,8 +85,8 @@ internal class DecisionEngineImpl(
             )
         }
 
-        val longVotes = providerVotes.count { it == SignalDirection.LONG }
-        val shortVotes = providerVotes.count { it == SignalDirection.SHORT }
+        val longVotes = providerVotes.count { it.direction == SignalDirection.LONG }
+        val shortVotes = providerVotes.count { it.direction == SignalDirection.SHORT }
         val consensusDirection: SignalDirection
         val consensusCount: Int
 
@@ -108,19 +115,10 @@ internal class DecisionEngineImpl(
             )
         }
 
-        // Confidence check: average per provider, then average across providers
-        val avgConfidence = context.analysisResults
-            .filter { result ->
-                val providerSignals = result.signals.filter { it.symbol == symbol }
-                val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
-                val shortCount = providerSignals.count { it.direction == SignalDirection.SHORT }
-                when (consensusDirection) {
-                    SignalDirection.LONG -> longCount > shortCount
-                    SignalDirection.SHORT -> shortCount > longCount
-                    SignalDirection.NEUTRAL -> false
-                }
-            }
-            .map { it.confidenceScore }
+        // Confidence check: average signal-level confidence per agreeing provider
+        val avgConfidence = providerVotes
+            .filter { it.direction == consensusDirection }
+            .map { it.avgSignalConfidence }
             .average()
             .takeIf { !it.isNaN() } ?: 0.0
 
