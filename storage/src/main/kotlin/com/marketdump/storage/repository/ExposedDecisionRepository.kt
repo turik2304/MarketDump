@@ -1,0 +1,54 @@
+package com.marketdump.storage.repository
+
+import com.marketdump.core.api.DecisionRepository
+import com.marketdump.core.model.TradingDecision
+import com.marketdump.storage.dbQuery
+import com.marketdump.storage.table.DecisionsTable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.core.*
+
+private val json = Json { ignoreUnknownKeys = true }
+
+internal class ExposedDecisionRepository : DecisionRepository {
+
+    override suspend fun save(decision: TradingDecision) = dbQuery {
+        DecisionsTable.insertIgnore {
+            it[id] = decision.id
+            it[decisionType] = decision.decisionType()
+            it[symbol] = decision.symbol
+            it[timestamp] = decision.timestamp
+            it[tradingMode] = decision.tradingMode.name
+            it[autonomyPhase] = decision.autonomyPhase.name
+            it[isOpen] = decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort
+            it[payload] = json.encodeToString(decision)
+        }
+        Unit
+    }
+
+    override suspend fun findById(id: String): TradingDecision? = dbQuery {
+        DecisionsTable.selectAll()
+            .where { DecisionsTable.id eq id }
+            .map { json.decodeFromString<TradingDecision>(it[DecisionsTable.payload]) }
+            .singleOrNull()
+    }
+
+    override suspend fun findOpen(limit: Int): List<TradingDecision> = dbQuery {
+        DecisionsTable.selectAll()
+            .where { DecisionsTable.isOpen eq true }
+            .orderBy(DecisionsTable.timestamp, SortOrder.DESC)
+            .limit(limit)
+            .map { json.decodeFromString<TradingDecision>(it[DecisionsTable.payload]) }
+    }
+}
+
+private fun TradingDecision.decisionType(): String = when (this) {
+    is TradingDecision.OpenLong -> "OPEN_LONG"
+    is TradingDecision.OpenShort -> "OPEN_SHORT"
+    is TradingDecision.CloseLong -> "CLOSE_LONG"
+    is TradingDecision.CloseShort -> "CLOSE_SHORT"
+    is TradingDecision.Hold -> "HOLD"
+}

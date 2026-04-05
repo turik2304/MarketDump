@@ -2,6 +2,7 @@ package com.marketdump.app
 
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
+import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.config.AppConfig
 import io.ktor.client.HttpClient
 import org.koin.core.qualifier.named
@@ -24,4 +25,6 @@ val appModule = module {
         )
         PipelineCoordinator(collectors, get(), httpClients)
     }
+
+    single { MarketEventPersistenceWorker(get(), get()) }
 }

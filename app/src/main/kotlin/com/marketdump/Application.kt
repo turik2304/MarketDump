@@ -1,9 +1,11 @@
 package com.marketdump
 
+import com.marketdump.app.MarketEventPersistenceWorker
 import com.marketdump.app.PipelineCoordinator
 import com.marketdump.app.appModule
 import com.marketdump.bybit.di.bybitModule
 import com.marketdump.santiment.di.santimentModule
+import com.marketdump.storage.di.storageModule
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlin.system.exitProcess
 import kotlinx.coroutines.runBlocking
@@ -15,22 +17,26 @@ fun main() = runBlocking {
     logger.info { "Starting MarketDump" }
 
     val app = startKoin {
-        modules(appModule, santimentModule, bybitModule)
+        modules(storageModule, appModule, santimentModule, bybitModule)
     }
 
     val coordinator = app.koin.get<PipelineCoordinator>()
+    val persistenceWorker = app.koin.get<MarketEventPersistenceWorker>()
 
     Runtime.getRuntime().addShutdownHook(Thread {
         logger.info { "Shutdown signal received" }
+        persistenceWorker.stop()
         runBlocking { coordinator.stop() }
         app.close()
         logger.info { "MarketDump stopped" }
     })
 
     try {
+        persistenceWorker.start()
         coordinator.start()
     } catch (e: Exception) {
-        logger.error(e) { "Pipeline startup failed" }
+        logger.error(e) { "Startup failed" }
+        persistenceWorker.stop()
         coordinator.stop()
         app.close()
         exitProcess(1)

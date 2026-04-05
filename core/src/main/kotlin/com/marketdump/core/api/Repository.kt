@@ -47,9 +47,21 @@ interface DecisionOutcomeRepository {
  */
 interface EmbeddingRepository {
     suspend fun upsert(record: EmbeddingRecord)
-    suspend fun findSimilar(vector: FloatArray, limit: Int = 5): List<EmbeddingRecord>
-    suspend fun findSimilarWeighted(vector: FloatArray, limit: Int = 5): List<EmbeddingRecord> =
-        findSimilar(vector, limit)
+
+    suspend fun findSimilar(
+        vector: FloatArray,
+        namespace: String? = null,
+        metadata: Map<String, String> = emptyMap(),
+        limit: Int = 5,
+    ): List<EmbeddingRecord>
+
+    suspend fun findSimilarWeighted(
+        vector: FloatArray,
+        namespace: String? = null,
+        metadata: Map<String, String> = emptyMap(),
+        limit: Int = 5,
+    ): List<EmbeddingRecord> = findSimilar(vector, namespace, metadata, limit)
+
     suspend fun prune(minQualityScore: Double, maxAge: Duration): Int = 0
 }
 
@@ -86,8 +98,10 @@ interface NonActionRepository {
  */
 data class EmbeddingRecord(
     val key: String,
+    val namespace: String,
     val text: String,
     val vector: FloatArray,
+    val metadata: Map<String, String> = emptyMap(),
     val createdAt: Instant,
     val qualityScore: Double = 0.0,
     val decayFactor: Double = 1.0,

@@ -1,0 +1,57 @@
+package com.marketdump.storage.repository
+
+import com.marketdump.core.api.NonActionRepository
+import com.marketdump.core.model.NonActionRecord
+import com.marketdump.core.model.SignalDirection
+import com.marketdump.storage.dbQuery
+import com.marketdump.storage.table.NonActionsTable
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
+import org.jetbrains.exposed.v1.core.*
+
+internal class ExposedNonActionRepository : NonActionRepository {
+
+    override suspend fun save(record: NonActionRecord) = dbQuery {
+        NonActionsTable.insert {
+            it[id] = record.id
+            it[timestamp] = record.timestamp
+            it[symbol] = record.symbol
+            it[consideredDirection] = record.consideredDirection.name
+            it[rejectionReason] = record.rejectionReason
+            it[signalConfidence] = record.signalConfidence
+            it[hypotheticalEntryPrice] = record.hypotheticalEntryPrice
+            it[hypotheticalOutcomePercent] = record.hypotheticalOutcomePercent
+            it[reviewedAt] = record.reviewedAt
+        }
+        Unit
+    }
+
+    override suspend fun findRecent(limit: Int): List<NonActionRecord> = dbQuery {
+        NonActionsTable.selectAll()
+            .orderBy(NonActionsTable.timestamp, SortOrder.DESC)
+            .limit(limit)
+            .map { it.toRecord() }
+    }
+
+    override suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double) = dbQuery {
+        NonActionsTable.update({ NonActionsTable.id eq id }) {
+            it[NonActionsTable.hypotheticalOutcomePercent] = hypotheticalOutcomePercent
+        }
+        Unit
+    }
+
+    private fun ResultRow.toRecord() = NonActionRecord(
+        id = this[NonActionsTable.id],
+        timestamp = this[NonActionsTable.timestamp],
+        symbol = this[NonActionsTable.symbol],
+        consideredDirection = SignalDirection.valueOf(this[NonActionsTable.consideredDirection]),
+        rejectionReason = this[NonActionsTable.rejectionReason],
+        signalConfidence = this[NonActionsTable.signalConfidence],
+        hypotheticalEntryPrice = this[NonActionsTable.hypotheticalEntryPrice],
+        hypotheticalOutcomePercent = this[NonActionsTable.hypotheticalOutcomePercent],
+        reviewedAt = this[NonActionsTable.reviewedAt],
+    )
+}
