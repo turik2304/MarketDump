@@ -366,18 +366,33 @@ Revisit modular monolith decision when any of:
                        ← [Model Trust Recalibrated]
 ```
 
-### 11.2 Hybrid Knowledge Retrieval
+### 11.2 Knowledge Retrieval (Narrowed Scope)
 
-Not pure RAG — a combination of structured and semantic retrieval:
+> **Decision update (2026-04-05):** Reduced from broad RAG to narrow, targeted retrieval after research showed that (1) embeddings over raw time-series/regime data are ineffective — SQL is better, (2) the corpus is too small for hybrid BM25+vector to matter, (3) structured metadata filters solve most retrieval needs. Full rationale in research session notes.
+
+**Two memory collections, not general RAG:**
+
+| Collection | What's stored | Retrieval method |
+|---|---|---|
+| **Decision case memory** | Normalized "case card" per completed trade: rationale summary, outcome, key metrics | Metadata filter (symbol, regime, time range, outcome quality) → pgvector re-rank |
+| **News memory** | Curated news/Telegram items with extracted entities | Metadata filter (symbols[], event_type, source, time range) → pgvector re-rank |
+
+**Structured queries remain pure SQL:**
 
 | Query Type | Method | Example |
 |---|---|---|
-| Metric-based lookup | SQL on PostgreSQL | "Last time MVRV > 3.5 for BTC" |
-| Text similarity | pgvector cosine similarity | "News similar to this Fed announcement" |
-| Signal pattern match | SQL on signal history | "When Whale Accumulation + FOMO Top fired together" |
-| Combined | SQL filter → vector re-rank | "Similar past decisions in this market regime" |
+| Metric-based lookup | SQL + materialized views | "Last time MVRV > 3.5 for BTC" |
+| Signal pattern match | SQL temporal joins | "When Whale Accumulation + FOMO Top fired together" |
+| Hit rate / calibration | SQL window functions | "Signal X hit rate over rolling 90 days" |
 
-### 11.3 Provider-Agnostic Embeddings
+**Not embedded** (use structured features instead):
+- Raw time-series metrics — SQL with window functions
+- Market regime snapshots — stored as numeric feature vectors, not prose embeddings
+- Raw verbose AI reasoning — embed normalized case cards only
+
+**Retrieval gating:** No retrieval until 50+ labeled decision outcomes exist. Before that threshold, the system operates in frozen-policy mode with no experience-based context injection.
+
+### 11.3 Embedding Model
 
 ```kotlin
 interface EmbeddingProvider {
@@ -385,15 +400,28 @@ interface EmbeddingProvider {
 }
 ```
 
-Not tied to any vendor. Can use OpenAI, Google, local models, or Cohere. Start with cost-effective option, swap as needed.
+Provider-agnostic interface. Not tied to any vendor.
+
+| Phase | Model | Rationale |
+|-------|-------|-----------|
+| Default | OpenAI `text-embedding-3-large` (3072 dims) | Best general-purpose quality at negligible cost (~$0.10/month at system scale) |
+| Upgrade | Voyage AI `voyage-finance-2` (1024 dims) | +7% on finance retrieval benchmarks — switch if retrieval eval shows quality matters |
+
+At ~50 embeddings/day, model cost is irrelevant (<$1/month for any provider). Optimize for quality, not cost.
 
 ### 11.4 What Gets Embedded
 
 | Content | When | Purpose |
 |---------|------|---------|
-| Decision rationale + outcome summary | After outcome recorded | Find similar past decisions |
-| News that preceded significant moves | After price impact confirmed | Find similar news events |
-| Market regime snapshots | Daily | Regime similarity detection |
+| Decision case card (normalized rationale + outcome summary) | After outcome recorded | Find similar past decisions |
+| News item (processed text + extracted entities) | After price impact confirmed | Find similar news events |
+
+**Case card format** (what gets embedded — not raw AI output):
+- Symbol, direction, time horizon
+- 2-3 sentence rationale summary
+- Key triggering signals
+- Outcome: PnL%, duration, exit reason
+- Market conditions at entry
 
 ### 11.5 Self-Calibration Mechanisms
 
@@ -402,14 +430,16 @@ Not tied to any vendor. Can use OpenAI, Google, local models, or Cohere. Start w
 2. **Model trust evolution** — Per-model accuracy tracking. Consensus weighting shifts based on which model predicts correctly most often.
 
 3. **Embedding lifecycle:**
-   - Generate on outcome recording
+   - Generate on outcome recording (case cards only, not every event)
    - Score by outcome quality (risk-adjusted returns, not raw PnL — prevents rewarding lucky trades)
    - Decay old embeddings (recent experience weighted higher)
    - Prune embeddings that consistently correlated with bad decisions
 
-4. **Frozen-policy mode** — When sample size <50 outcomes, system uses defaults only. Self-teaching activates once sufficient data accumulates.
+4. **Frozen-policy mode** — When sample size <50 outcomes, system uses defaults only. Self-teaching and retrieval activate once sufficient data accumulates.
 
 5. **Cold-start mitigation** — Seed knowledge base with backtested decisions before paper trading phase.
+
+6. **Retrieval evaluation** — Before using retrieved context in live decisions, run offline evaluation: measure whether retrieved cases actually improve decision quality vs no-retrieval baseline. Add BM25/full-text search only if evaluation shows token-sensitive retrieval misses.
 
 ---
 
