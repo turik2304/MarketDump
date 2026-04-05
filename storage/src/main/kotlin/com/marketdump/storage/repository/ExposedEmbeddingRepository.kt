@@ -32,6 +32,7 @@ internal class ExposedEmbeddingRepository : EmbeddingRepository {
             it[key] = record.key
             it[namespace] = record.namespace
             it[text] = record.text
+            it[vectorData] = record.vector.joinToString(",", "[", "]")
             it[metadata] = json.encodeToString(kotlinx.serialization.serializer<Map<String, String>>(), record.metadata)
             it[createdAt] = record.createdAt
             it[qualityScore] = record.qualityScore
@@ -47,10 +48,31 @@ internal class ExposedEmbeddingRepository : EmbeddingRepository {
         metadata: Map<String, String>,
         limit: Int,
     ): List<EmbeddingRecord> {
-        // Phase 3: implement pgvector cosine similarity search via raw SQL
-        // For now, return empty — no vector column exists yet
-        logger.warn { "findSimilar called but pgvector search not yet implemented" }
-        return emptyList()
+        // Phase 3: replace with pgvector cosine similarity via raw SQL
+        // For now: filter by namespace, return all matching (no vector ranking)
+        return dbQuery {
+            val query = EmbeddingsTable.selectAll()
+            if (namespace != null) {
+                query.where { EmbeddingsTable.namespace eq namespace }
+            }
+            query.limit(limit)
+                .map { row ->
+                    val vectorStr = row[EmbeddingsTable.vectorData]
+                    val floats = vectorStr.trim('[', ']').split(",").map { it.trim().toFloat() }.toFloatArray()
+                    val meta: Map<String, String> = json.decodeFromString(row[EmbeddingsTable.metadata])
+                    EmbeddingRecord(
+                        key = row[EmbeddingsTable.key],
+                        namespace = row[EmbeddingsTable.namespace],
+                        text = row[EmbeddingsTable.text],
+                        vector = floats,
+                        metadata = meta,
+                        createdAt = row[EmbeddingsTable.createdAt],
+                        qualityScore = row[EmbeddingsTable.qualityScore],
+                        decayFactor = row[EmbeddingsTable.decayFactor],
+                        lastAccessedAt = row[EmbeddingsTable.lastAccessedAt],
+                    )
+                }
+        }
     }
 
     override suspend fun prune(minQualityScore: Double, maxAge: Duration): Int = dbQuery {

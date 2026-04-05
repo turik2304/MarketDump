@@ -21,7 +21,7 @@ import org.koin.dsl.module
 
 val storageModule = module {
 
-    single { DatabaseFactory().apply { init() } }
+    single(createdAtStart = true) { DatabaseFactory().apply { init() } }
 
     single<MarketEventRepository> { ExposedMarketEventRepository() }
     single<AnalysisResultRepository> { ExposedAnalysisResultRepository() }

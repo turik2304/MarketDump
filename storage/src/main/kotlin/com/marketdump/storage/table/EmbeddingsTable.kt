@@ -13,6 +13,7 @@ internal object EmbeddingsTable : Table("embeddings") {
     val key = varchar("key", 256)
     val namespace = varchar("namespace", 32)
     val text = text("text")
+    val vectorData = text("vector_data") // float array serialized as JSON; pgvector column added in Phase 3
     val metadata = jsonb("metadata", { it }, { it }).default("{}")
     val createdAt = timestamp("created_at")
     val qualityScore = double("quality_score").default(0.0)

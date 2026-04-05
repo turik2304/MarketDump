@@ -48,7 +48,10 @@ internal class ExposedMarketEventRepository : MarketEventRepository {
         if (symbol != null) {
             query.where {
                 (MarketEventsTable.symbol eq symbol) or
-                    (MarketEventsTable.symbols like "%$symbol%")
+                    (MarketEventsTable.symbols eq symbol) or
+                    (MarketEventsTable.symbols like "$symbol,%") or
+                    (MarketEventsTable.symbols like "%,$symbol,%") or
+                    (MarketEventsTable.symbols like "%,$symbol")
             }
         }
         query.orderBy(MarketEventsTable.timestamp, SortOrder.DESC)

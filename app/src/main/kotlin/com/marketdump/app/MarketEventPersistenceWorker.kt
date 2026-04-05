@@ -43,10 +43,19 @@ internal class MarketEventPersistenceWorker(
                     batch.add(next)
                 }
 
-                try {
-                    repository.saveAll(batch)
-                } catch (e: Exception) {
-                    logger.error(e) { "Failed to persist ${batch.size} events — dropping batch" }
+                var saved = false
+                for (attempt in 1..3) {
+                    try {
+                        repository.saveAll(batch)
+                        saved = true
+                        break
+                    } catch (e: Exception) {
+                        logger.warn(e) { "Persist attempt $attempt/3 failed for ${batch.size} events" }
+                        if (attempt < 3) delay(1000L * attempt)
+                    }
+                }
+                if (!saved) {
+                    logger.error { "Dropping ${batch.size} events after 3 failed attempts" }
                 }
                 batch.clear()
 
