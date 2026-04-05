@@ -6,6 +6,7 @@ import com.marketdump.app.appModule
 import com.marketdump.bybit.di.bybitModule
 import com.marketdump.santiment.di.santimentModule
 import com.marketdump.storage.di.storageModule
+import com.marketdump.strategy.di.strategyModule
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlin.system.exitProcess
 import kotlinx.coroutines.runBlocking
@@ -17,7 +18,7 @@ fun main() = runBlocking {
     logger.info { "Starting MarketDump" }
 
     val app = startKoin {
-        modules(storageModule, appModule, santimentModule, bybitModule)
+        modules(storageModule, strategyModule, appModule, santimentModule, bybitModule)
     }
 
     val coordinator = app.koin.get<PipelineCoordinator>()

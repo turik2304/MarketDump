@@ -22,6 +22,14 @@ data class AppConfig(
     val operatingPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
     val manualApprovalThresholdPercent: Double = 2.0,
 
+    // --- Risk rules (ADR-001 §9.1) ---
+    val maxPositionSizePercent: Double = 5.0,
+    val maxTotalExposurePercent: Double = 30.0,
+    val maxRiskPerTradePercent: Double = 1.0,
+    val minConsensusRatio: Double = 2.0 / 3.0,
+    val minAverageConfidence: Double = 0.6,
+    val cooldownMinutes: Long = 60,
+
     // --- Risk / fallback thresholds (ADR-001 §9, §10.2) ---
     val maxDailyLossPercent: Double = 3.0,
     val maxWeeklyLossPercent: Double = 7.0,

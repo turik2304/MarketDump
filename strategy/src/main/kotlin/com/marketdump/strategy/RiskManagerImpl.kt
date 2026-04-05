@@ -1,0 +1,169 @@
+package com.marketdump.strategy
+
+import com.marketdump.core.api.RiskManager
+import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.FallbackState
+import com.marketdump.core.model.FallbackTrigger
+import com.marketdump.core.model.PortfolioBalance
+import com.marketdump.core.model.Position
+import com.marketdump.core.model.ProposedDecision
+import com.marketdump.core.model.RiskAssessment
+import com.marketdump.core.model.RiskLevel
+import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.abs
+import kotlin.time.Clock
+import kotlin.time.Instant
+
+private val logger = KotlinLogging.logger {}
+
+/**
+ * Implements all hard risk rules from ADR-001 §9.1.
+ * Rules are non-negotiable — AI cannot override them.
+ */
+internal class RiskManagerImpl(
+    private val config: AppConfig,
+    private val positionSizer: PositionSizer,
+    private val fallbackRegistry: FallbackStateRegistry,
+    private val assetEligibility: AssetEligibilityService,
+) : RiskManager {
+
+    private val mutex = Mutex()
+    private val cooldowns = mutableMapOf<String, Instant>()
+
+    override suspend fun assess(
+        decision: ProposedDecision,
+        portfolioBalance: PortfolioBalance,
+        openPositions: List<Position>,
+    ): RiskAssessment {
+        val reasons = mutableListOf<String>()
+        val blockingRules = mutableListOf<String>()
+
+        // Rule 1: Asset eligibility
+        if (!assetEligibility.isEligible(decision.symbol)) {
+            blockingRules.add("Asset ${decision.symbol} not in eligible universe")
+        }
+
+        // Rule 2: Trading allowed (no halt fallbacks)
+        if (!isTradingAllowed(decision.symbol)) {
+            blockingRules.add("Trading halted by fallback state")
+        }
+
+        // Rule 3: Cooldown
+        if (isInCooldown(decision.symbol)) {
+            blockingRules.add("Symbol ${decision.symbol} in cooldown period")
+        }
+
+        // Rule 4: Stop-loss required
+        if (decision.stopLossPrice <= 0) {
+            blockingRules.add("Stop-loss price required")
+        }
+
+        // Rule 5: Max risk per trade (1% portfolio)
+        val slDistance = abs(decision.entryPrice - decision.stopLossPrice)
+        if (slDistance > 0 && decision.entryPrice > 0) {
+            val riskPercent = (slDistance / decision.entryPrice) * (decision.requestedPositionSizePercent)
+            if (riskPercent > config.maxRiskPerTradePercent) {
+                blockingRules.add("Risk per trade ${String.format("%.2f", riskPercent)}% exceeds max ${config.maxRiskPerTradePercent}%")
+            }
+        }
+
+        // Rule 6: Max position size (5% portfolio)
+        val recommendedSize = positionSizer.calculate(
+            portfolioBalance.totalEquityUsd,
+            decision.entryPrice,
+            decision.stopLossPrice,
+        )
+        if (decision.requestedPositionSizePercent > config.maxPositionSizePercent) {
+            reasons.add("Position size capped from ${decision.requestedPositionSizePercent}% to ${config.maxPositionSizePercent}%")
+        }
+
+        // Rule 7: Max total exposure (30% portfolio)
+        val currentExposure = openPositions.sumOf { it.size * it.entryPrice } / portfolioBalance.totalEquityUsd * 100
+        val newExposure = currentExposure + recommendedSize
+        if (newExposure > config.maxTotalExposurePercent) {
+            blockingRules.add("Total exposure ${String.format("%.1f", newExposure)}% would exceed max ${config.maxTotalExposurePercent}%")
+        }
+
+        // Rule 8: Max leverage
+        val requestedLeverage = if (decision.entryPrice > 0) {
+            (decision.requestedPositionSizePercent / 100.0) * portfolioBalance.totalEquityUsd / (portfolioBalance.availableBalanceUsd.coerceAtLeast(1.0))
+        } else 0.0
+        if (requestedLeverage > config.maxLeverage) {
+            blockingRules.add("Effective leverage ${String.format("%.1f", requestedLeverage)}x exceeds max ${config.maxLeverage}x")
+        }
+
+        // Rule 9: Correlated exposure
+        val correlated = correlatedExposure(decision.symbol, openPositions)
+        if (correlated > config.maxTotalExposurePercent * 0.5) {
+            reasons.add("High correlated exposure: ${String.format("%.1f", correlated)}%")
+        }
+
+        val approved = blockingRules.isEmpty()
+        val riskScore = if (approved) {
+            (reasons.size * 0.2).coerceAtMost(1.0)
+        } else 1.0
+
+        val level = when {
+            blockingRules.isNotEmpty() -> RiskLevel.CRITICAL
+            reasons.size >= 2 -> RiskLevel.HIGH
+            reasons.isNotEmpty() -> RiskLevel.MEDIUM
+            else -> RiskLevel.LOW
+        }
+
+        val requiresManualApproval = config.operatingPhase == com.marketdump.core.model.OperatingPhase.SUPERVISED_LIVE &&
+            recommendedSize > config.manualApprovalThresholdPercent
+
+        return RiskAssessment(
+            approved = approved,
+            riskScore = riskScore,
+            level = level,
+            reasons = reasons + blockingRules,
+            recommendedPositionSizePercent = recommendedSize.coerceAtMost(config.maxPositionSizePercent),
+            blockingRules = blockingRules,
+            requiresManualApproval = requiresManualApproval,
+        )
+    }
+
+    override suspend fun recordOutcome(outcome: DecisionOutcome) {
+        // Deferred to Phase 2c — will persist and check daily/weekly loss triggers
+        logger.debug { "Outcome recorded for decision ${outcome.decisionId}: ${outcome.pnlPercent}%" }
+    }
+
+    override suspend fun isTradingAllowed(symbol: String): Boolean =
+        !fallbackRegistry.isTradingHalted()
+
+    override suspend fun activateFallback(trigger: FallbackTrigger, durationMs: Long?) =
+        fallbackRegistry.activate(trigger, durationMs)
+
+    override suspend fun deactivateFallback(trigger: FallbackTrigger) =
+        fallbackRegistry.deactivate(trigger)
+
+    override suspend fun activeFallbackStates(): List<FallbackState> =
+        fallbackRegistry.activeStates()
+
+    override suspend fun isEligibleAsset(symbol: String): Boolean =
+        assetEligibility.isEligible(symbol)
+
+    override suspend fun correlatedExposure(symbol: String, openPositions: List<Position>): Double {
+        // Simple: same-symbol positions count as correlated
+        // TODO: Add sector/chain correlation when data available
+        return openPositions
+            .filter { it.symbol == symbol }
+            .sumOf { it.size * it.entryPrice }
+    }
+
+    override suspend fun isInCooldown(symbol: String): Boolean = mutex.withLock {
+        val cooldownUntil = cooldowns[symbol] ?: return false
+        if (Clock.System.now() >= cooldownUntil) {
+            cooldowns.remove(symbol)
+            false
+        } else true
+    }
+
+    suspend fun setCooldown(symbol: String) = mutex.withLock {
+        cooldowns[symbol] = Clock.System.now() + kotlin.time.Duration.parse("${config.cooldownMinutes}m")
+    }
+}
