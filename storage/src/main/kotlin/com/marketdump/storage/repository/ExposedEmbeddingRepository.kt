@@ -55,8 +55,9 @@ internal class ExposedEmbeddingRepository : EmbeddingRepository {
             if (namespace != null) {
                 query.where { EmbeddingsTable.namespace eq namespace }
             }
-            // Post-filter by metadata after SQL fetch
-            query.limit(limit * 5) // over-fetch to allow metadata filtering
+            // Filter all namespace rows, then apply metadata + limit in memory
+            // Safe at current scale (<1000 embeddings); replace with SQL metadata filter at scale
+            query
                 .map { row ->
                     val vectorStr = row[EmbeddingsTable.vectorData]
                     val floats = vectorStr.trim('[', ']').split(",").map { it.trim().toFloat() }.toFloatArray()
