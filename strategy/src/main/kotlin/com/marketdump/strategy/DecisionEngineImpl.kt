@@ -41,9 +41,14 @@ internal class DecisionEngineImpl(
             return DecisionEngineResult.BlockedByFallback(symbol, trigger)
         }
 
-        // Extract signals from all analysis results
-        val allSignals = context.analysisResults.flatMap { it.signals }
-        val symbolSignals = allSignals.filter { it.symbol == symbol }
+        // Deduplicate analysis results: latest per model (ADR-001 §8.2 counts per model)
+        val latestPerModel = context.analysisResults
+            .groupBy { it.modelId }
+            .mapValues { (_, results) -> results.maxByOrNull { it.timestamp }!! }
+            .values.toList()
+
+        // Extract signals only from deduplicated results
+        val symbolSignals = latestPerModel.flatMap { it.signals }.filter { it.symbol == symbol }
 
         if (symbolSignals.isEmpty()) {
             return DecisionEngineResult.NoAction(
@@ -53,15 +58,10 @@ internal class DecisionEngineImpl(
             )
         }
 
-        // Consensus check: count agreement per PROVIDER, deduplicated by provider name (ADR-001 §8.2)
-        // Group by provider, take first result per provider, then determine vote
+        // Consensus check: one vote per model
         data class ProviderVote(val modelId: String, val direction: SignalDirection, val avgSignalConfidence: Double)
 
-        val providerVotes = context.analysisResults
-            .groupBy { it.modelId }
-            .mapNotNull { (modelId, results) ->
-                // Take the latest result per model (by timestamp) — ADR-001 §8.2 counts per model
-                val latest = results.maxByOrNull { it.timestamp } ?: return@mapNotNull null
+        val providerVotes = latestPerModel.mapNotNull { latest ->
                 val providerSignals = latest.signals.filter { it.symbol == symbol }
                 if (providerSignals.isEmpty()) return@mapNotNull null
                 val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
@@ -72,7 +72,7 @@ internal class DecisionEngineImpl(
                     else -> SignalDirection.NEUTRAL
                 }
                 val avgConf = providerSignals.filter { it.direction == direction }.map { it.confidence }.average()
-                ProviderVote(modelId, direction, avgConf)
+                ProviderVote(latest.modelId, direction, avgConf)
             }
 
         val totalProviders = providerVotes.size
