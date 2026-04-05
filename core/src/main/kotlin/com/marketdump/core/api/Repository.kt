@@ -106,7 +106,24 @@ data class EmbeddingRecord(
     val qualityScore: Double = 0.0,
     val decayFactor: Double = 1.0,
     val lastAccessedAt: Instant? = null,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is EmbeddingRecord) return false
+        return key == other.key && namespace == other.namespace &&
+            text == other.text && vector.contentEquals(other.vector) &&
+            metadata == other.metadata && createdAt == other.createdAt &&
+            qualityScore == other.qualityScore && decayFactor == other.decayFactor &&
+            lastAccessedAt == other.lastAccessedAt
+    }
+
+    override fun hashCode(): Int {
+        var result = key.hashCode()
+        result = 31 * result + namespace.hashCode()
+        result = 31 * result + vector.contentHashCode()
+        return result
+    }
+}
 
 /**
  * Historical performance measurement for one model/provider.

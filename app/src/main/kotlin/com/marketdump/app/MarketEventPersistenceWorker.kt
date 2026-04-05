@@ -15,6 +15,14 @@ import kotlinx.coroutines.launch
 
 private val logger = KotlinLogging.logger {}
 
+/**
+ * Subscribes to [EventBus] and persists incoming [MarketEvent]s to the database
+ * via [MarketEventRepository] in buffered batches.
+ *
+ * Batching: collects up to 100 events or waits 200ms between flushes.
+ * Retry: 3 attempts with linear backoff (1s, 2s, 3s) for transient DB failures.
+ * On persistent failure: logs error and drops the batch — collectors continue unaffected.
+ */
 internal class MarketEventPersistenceWorker(
     private val eventBus: EventBus,
     private val repository: MarketEventRepository,

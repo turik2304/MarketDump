@@ -23,7 +23,10 @@ internal class ExposedDecisionRepository : DecisionRepository {
             it[timestamp] = decision.timestamp
             it[tradingMode] = decision.tradingMode.name
             it[autonomyPhase] = decision.autonomyPhase.name
-            it[isOpen] = decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort
+            it[isOpen] = when (decision) {
+                is TradingDecision.OpenLong, is TradingDecision.OpenShort -> true
+                is TradingDecision.CloseLong, is TradingDecision.CloseShort, is TradingDecision.Hold -> false
+            }
             it[payload] = json.encodeToString(decision)
         }
         Unit
