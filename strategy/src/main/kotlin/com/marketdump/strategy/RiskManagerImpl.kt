@@ -3,6 +3,7 @@ package com.marketdump.strategy
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.FallbackMode
 import com.marketdump.core.model.FallbackState
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.PortfolioBalance
@@ -135,9 +136,10 @@ internal class RiskManagerImpl(
     override suspend fun isTradingAllowed(symbol: String): Boolean {
         val states = fallbackRegistry.activeStates()
         return states.none { state ->
-            state.mode == com.marketdump.core.model.FallbackMode.TRADING_HALTED ||
-                state.mode == com.marketdump.core.model.FallbackMode.RISK_ONLY ||
-                state.mode == com.marketdump.core.model.FallbackMode.ALERT_ONLY
+            when (state.mode) {
+                FallbackMode.TRADING_HALTED, FallbackMode.RISK_ONLY, FallbackMode.ALERT_ONLY -> true
+                FallbackMode.NORMAL, FallbackMode.FROZEN_POLICY, FallbackMode.DEGRADED_DATA -> false
+            }
         }
     }
 
