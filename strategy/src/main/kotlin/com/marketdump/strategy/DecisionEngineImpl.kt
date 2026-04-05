@@ -68,6 +68,16 @@ internal class DecisionEngineImpl(
         }
 
         val totalProviders = providerVotes.size
+
+        // Minimum provider guard: need at least 2 providers for consensus (ADR-001 §8.2)
+        if (totalProviders < 2) {
+            return DecisionEngineResult.NoAction(
+                symbol = symbol,
+                reason = "Insufficient providers ($totalProviders) — need at least 2 for consensus",
+                signalConfidence = symbolSignals.map { it.confidence }.average(),
+            )
+        }
+
         val longVotes = providerVotes.count { it == SignalDirection.LONG }
         val shortVotes = providerVotes.count { it == SignalDirection.SHORT }
         val consensusDirection: SignalDirection
@@ -98,11 +108,21 @@ internal class DecisionEngineImpl(
             )
         }
 
-        // Confidence check
-        val avgConfidence = symbolSignals
-            .filter { it.direction == consensusDirection }
-            .map { it.confidence }
+        // Confidence check: average per provider, then average across providers
+        val avgConfidence = context.analysisResults
+            .filter { result ->
+                val providerSignals = result.signals.filter { it.symbol == symbol }
+                val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
+                val shortCount = providerSignals.count { it.direction == SignalDirection.SHORT }
+                when (consensusDirection) {
+                    SignalDirection.LONG -> longCount > shortCount
+                    SignalDirection.SHORT -> shortCount > longCount
+                    SignalDirection.NEUTRAL -> false
+                }
+            }
+            .map { it.confidenceScore }
             .average()
+            .takeIf { !it.isNaN() } ?: 0.0
 
         if (avgConfidence < config.minAverageConfidence) {
             return DecisionEngineResult.NoAction(
