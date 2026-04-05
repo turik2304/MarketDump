@@ -55,12 +55,12 @@ internal class DecisionEngineImpl(
 
         // Consensus check: count agreement per PROVIDER, deduplicated by provider name (ADR-001 §8.2)
         // Group by provider, take first result per provider, then determine vote
-        data class ProviderVote(val provider: String, val direction: SignalDirection, val avgSignalConfidence: Double)
+        data class ProviderVote(val modelId: String, val direction: SignalDirection, val avgSignalConfidence: Double)
 
         val providerVotes = context.analysisResults
-            .groupBy { it.provider }
-            .mapNotNull { (provider, results) ->
-                // Take the latest result per provider (by timestamp)
+            .groupBy { it.modelId }
+            .mapNotNull { (modelId, results) ->
+                // Take the latest result per model (by timestamp) — ADR-001 §8.2 counts per model
                 val latest = results.maxByOrNull { it.timestamp } ?: return@mapNotNull null
                 val providerSignals = latest.signals.filter { it.symbol == symbol }
                 if (providerSignals.isEmpty()) return@mapNotNull null
@@ -72,7 +72,7 @@ internal class DecisionEngineImpl(
                     else -> SignalDirection.NEUTRAL
                 }
                 val avgConf = providerSignals.filter { it.direction == direction }.map { it.confidence }.average()
-                ProviderVote(provider, direction, avgConf)
+                ProviderVote(modelId, direction, avgConf)
             }
 
         val totalProviders = providerVotes.size
