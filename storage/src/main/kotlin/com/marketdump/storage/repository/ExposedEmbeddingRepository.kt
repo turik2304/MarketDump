@@ -59,8 +59,8 @@ internal class ExposedEmbeddingRepository : EmbeddingRepository {
             // Safe at current scale (<1000 embeddings); replace with SQL metadata filter at scale
             query
                 .map { row ->
-                    val vectorStr = row[EmbeddingsTable.vectorData]
-                    val floats = vectorStr.trim('[', ']').split(",").map { it.trim().toFloat() }.toFloatArray()
+                    val vectorStr = row[EmbeddingsTable.vectorData].trim('[', ']').trim()
+                    val floats = if (vectorStr.isEmpty()) FloatArray(0) else vectorStr.split(",").map { it.trim().toFloat() }.toFloatArray()
                     val meta: Map<String, String> = json.decodeFromString(row[EmbeddingsTable.metadata])
                     EmbeddingRecord(
                         key = row[EmbeddingsTable.key],
