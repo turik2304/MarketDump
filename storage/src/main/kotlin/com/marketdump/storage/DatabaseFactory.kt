@@ -37,7 +37,7 @@ internal class DatabaseFactory {
         Database.connect(dataSource)
 
         transaction {
-            SchemaUtils.create(
+            SchemaUtils.createMissingTablesAndColumns(
                 MarketEventsTable,
                 AnalysisResultsTable,
                 DecisionsTable,

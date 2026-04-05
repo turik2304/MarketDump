@@ -49,13 +49,14 @@ internal class ExposedEmbeddingRepository : EmbeddingRepository {
         limit: Int,
     ): List<EmbeddingRecord> {
         // Phase 3: replace with pgvector cosine similarity via raw SQL
-        // For now: filter by namespace, return all matching (no vector ranking)
+        // For now: filter by namespace + metadata, return matching (no vector ranking)
         return dbQuery {
             val query = EmbeddingsTable.selectAll()
             if (namespace != null) {
                 query.where { EmbeddingsTable.namespace eq namespace }
             }
-            query.limit(limit)
+            // Post-filter by metadata after SQL fetch
+            query.limit(limit * 5) // over-fetch to allow metadata filtering
                 .map { row ->
                     val vectorStr = row[EmbeddingsTable.vectorData]
                     val floats = vectorStr.trim('[', ']').split(",").map { it.trim().toFloat() }.toFloatArray()
@@ -72,6 +73,10 @@ internal class ExposedEmbeddingRepository : EmbeddingRepository {
                         lastAccessedAt = row[EmbeddingsTable.lastAccessedAt],
                     )
                 }
+                .filter { record ->
+                    metadata.all { (k, v) -> record.metadata[k] == v }
+                }
+                .take(limit)
         }
     }
 
