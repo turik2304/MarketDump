@@ -11,9 +11,8 @@ import com.marketdump.core.model.AssetCategory
  */
 internal class AssetEligibilityService(private val config: AppConfig) {
 
-    private val eligibleSymbols: Set<String> by lazy {
+    private val eligibleSymbols: Set<String> =
         (config.primarySymbols + config.secondarySymbols).map { it.uppercase() }.toSet()
-    }
 
     fun isEligible(symbol: String): Boolean = symbol.uppercase() in eligibleSymbols
 
