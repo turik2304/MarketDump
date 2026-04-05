@@ -60,8 +60,9 @@ internal class DecisionEngineImpl(
         val providerVotes = context.analysisResults
             .groupBy { it.provider }
             .mapNotNull { (provider, results) ->
-                // Merge all signals from all results for this provider
-                val providerSignals = results.flatMap { it.signals }.filter { it.symbol == symbol }
+                // Take the latest result per provider (by timestamp)
+                val latest = results.maxByOrNull { it.timestamp } ?: return@mapNotNull null
+                val providerSignals = latest.signals.filter { it.symbol == symbol }
                 if (providerSignals.isEmpty()) return@mapNotNull null
                 val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
                 val shortCount = providerSignals.count { it.direction == SignalDirection.SHORT }
