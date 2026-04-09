@@ -97,9 +97,12 @@ internal class RiskManagerImpl(
         }
 
         // Rule 9: Correlated exposure
-        val correlated = correlatedExposure(decision.symbol, openPositions)
-        if (correlated > config.maxTotalExposurePercent * 0.5) {
-            reasons.add("High correlated exposure: ${String.format("%.1f", correlated)}%")
+        val correlatedUsd = correlatedExposure(decision.symbol, openPositions)
+        val correlatedPercent = if (portfolioBalance.totalEquityUsd > 0) {
+            correlatedUsd / portfolioBalance.totalEquityUsd * 100
+        } else 0.0
+        if (correlatedPercent > config.maxTotalExposurePercent * 0.5) {
+            reasons.add("High correlated exposure: ${String.format("%.1f", correlatedPercent)}%")
         }
 
         val approved = blockingRules.isEmpty()

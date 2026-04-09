@@ -482,8 +482,8 @@ At ~50 embeddings/day, model cost is irrelevant (<$1/month for any provider). Op
 | 6 | `ai-claude` | `AiAnalysisProvider` | 🔲 Planned |
 | 7 | `ai-gemini` | `AiAnalysisProvider` | 🔲 Planned |
 | 8 | `ai-engine` | Analysis orchestration | 🔲 Planned |
-| 9 | `storage` | Repository implementations | 🔲 Planned |
-| 10 | `strategy` | `DecisionEngine`, `RiskManager` | 🔲 Planned |
+| 9 | `storage` | Repository implementations | ✅ Implemented |
+| 10 | `strategy` | `DecisionEngine`, `RiskManager` | ✅ Implemented |
 | 11 | `pipeline` | `EventBus`, orchestration | ✅ Implemented (collapsed into `app` for MVP) |
 | 12 | `app` | `main()` — assembles everything | ✅ Implemented |
 
@@ -551,9 +551,10 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | Bybit data collector (WebSocket + REST) | ✅ Done |
 | Bybit trade executor (REST, market orders with TP+SL) | ✅ Done |
 | App wiring (Koin bootstrap, EventBus, PipelineCoordinator) | ✅ Done |
-| Storage layer (Exposed tables, event persistence) | 🔲 Next |
+| Storage layer (Exposed tables, event persistence) | ✅ Done |
+| Strategy module (DecisionEngine, RiskManager, PositionSizer) | ✅ Done |
 
-**Milestone:** System collects data from Santiment + Bybit, distributes via EventBus. Storage pending.
+**Milestone:** System collects data from Santiment + Bybit, distributes via EventBus, persists to PostgreSQL. Strategy module ready for AI integration.
 
 ### Phase 2: AI + Decision Engine
 
@@ -561,7 +562,7 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 |-------------|--------|
 | AI providers (OpenAI, Claude, Gemini) | 🔲 Planned |
 | AI orchestration + consensus | 🔲 Planned |
-| Decision engine + risk manager | 🔲 Planned |
+| Decision engine + risk manager | ✅ Done |
 | Paper trading execution | ✅ Done (BybitTradeExecutorImpl, demo mode) |
 | Telegram collector | 🔲 Planned |
 

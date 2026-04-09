@@ -13,7 +13,7 @@ deciders: Artur Sibagatullin
 
 Santiment is the primary source of on-chain, social, and development data for MarketDump. We use **Business Max ($399/mo)** for real-time access. This is a greenfield implementation — the previous code was deleted to rebuild from scratch against the updated core module (ADR-001).
 
-The module implements `DataCollector` from core, fetches 43 metrics via GraphQL batching, detects composite signals, and feeds calibration data to the self-teaching loop via `SignalCalibrationRepository`.
+The module implements `DataCollector` from core, fetches 41 metrics via GraphQL batching, detects composite signals, and feeds calibration data to the self-teaching loop via `SignalCalibrationRepository`.
 
 **References:**
 - API: `https://api.santiment.net/graphql`
