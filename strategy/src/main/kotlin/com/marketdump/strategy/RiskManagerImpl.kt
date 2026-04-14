@@ -174,7 +174,7 @@ internal class RiskManagerImpl(
         } else true
     }
 
-    suspend fun setCooldown(symbol: String) = mutex.withLock {
+    override suspend fun setCooldown(symbol: String) = mutex.withLock {
         cooldowns[symbol] = Clock.System.now() + kotlin.time.Duration.parse("${config.cooldownMinutes}m")
     }
 }

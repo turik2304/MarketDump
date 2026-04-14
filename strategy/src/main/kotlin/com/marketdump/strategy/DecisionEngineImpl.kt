@@ -142,6 +142,31 @@ internal class DecisionEngineImpl(
             .filter { it.symbol == symbol }
             .maxByOrNull { it.timestamp }?.price ?: 0.0
 
+        // Position-awareness gate (Phase 1a, ADR-003 §11.2):
+        // Phase 1 does not emit CloseLong/CloseShort; symbols with an open
+        // position return NoAction with the detected consensus direction so
+        // reversal evidence is persisted for the future PositionManager.
+        val existingPosition = context.openPositions.firstOrNull { it.symbol == symbol }
+        if (existingPosition != null) {
+            val reason = if (existingPosition.side == consensusDirection) {
+                "Position already open for $symbol (same direction as consensus)"
+            } else {
+                "Position already open for $symbol with ${existingPosition.side} — consensus is $consensusDirection (reversal signal)"
+            }
+            // Prefer live price, fall back to the open position's mark/entry so
+            // a valid hypothetical entry is always available for persistence.
+            val recordedPrice = entryPrice.takeIf { it > 0 }
+                ?: existingPosition.markPrice?.takeIf { it > 0 }
+                ?: existingPosition.entryPrice.takeIf { it > 0 }
+            return DecisionEngineResult.NoAction(
+                symbol = symbol,
+                reason = reason,
+                signalConfidence = avgConfidence,
+                consideredDirection = consensusDirection,
+                hypotheticalEntryPrice = recordedPrice,
+            )
+        }
+
         // Calculate SL from max risk per trade (ADR-001 §9.1)
         // SL distance = entry * maxRiskPerTrade% / positionSize%
         val slPercent = config.maxRiskPerTradePercent / config.maxPositionSizePercent

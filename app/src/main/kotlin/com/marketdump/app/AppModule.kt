@@ -1,8 +1,9 @@
 package com.marketdump.app
 
+import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
-import com.marketdump.core.api.MarketEventRepository
+import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
 import io.ktor.client.HttpClient
 import org.koin.core.qualifier.named
@@ -27,4 +28,26 @@ val appModule = module {
     }
 
     single { MarketEventPersistenceWorker(get(), get()) }
+
+    // Stub AI providers for pipeline validation (replaced by real providers later)
+    single<AiAnalysisProvider>(named("stub-trend")) {
+        StubAiAnalysisProvider("stub-trend", "stub-trend-v1", StubStrategy.TREND_FOLLOWER)
+    }
+    single<AiAnalysisProvider>(named("stub-contrarian")) {
+        StubAiAnalysisProvider("stub-contrarian", "stub-contrarian-v1", StubStrategy.CONTRARIAN)
+    }
+
+    single {
+        AnalysisCycleWorker(
+            config = get(),
+            providers = getAll<AiAnalysisProvider>(),
+            decisionEngine = get(),
+            tradeExecutor = get<TradeExecutor>(named("bybit")),
+            riskManager = get(),
+            marketEventRepo = get(),
+            analysisResultRepo = get(),
+            decisionRepo = get(),
+            nonActionRepo = get(),
+        )
+    }
 }

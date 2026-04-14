@@ -42,6 +42,10 @@ data class AppConfig(
     val maxCalibrationAdjustmentPerCycle: Double = 0.15,
     val calibrationWindowDays: Int = 90,
 
+    // --- Analysis cycle (ADR-001 §7.4) ---
+    val analysisCycleIntervalMinutes: Long = 240,
+    val analysisEnabled: Boolean = true,
+
     // --- Asset universe (ADR-001 §9.5) ---
     val primarySymbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     val secondarySymbols: List<String> = listOf("SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT"),

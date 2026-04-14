@@ -33,4 +33,6 @@ interface RiskManager {
     suspend fun correlatedExposure(symbol: String, openPositions: List<Position>): Double
 
     suspend fun isInCooldown(symbol: String): Boolean
+
+    suspend fun setCooldown(symbol: String)
 }
