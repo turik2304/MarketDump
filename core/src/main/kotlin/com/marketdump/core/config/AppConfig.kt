@@ -46,6 +46,12 @@ data class AppConfig(
     val analysisCycleIntervalMinutes: Long = 240,
     val analysisEnabled: Boolean = true,
 
+    // --- Reversal-triggered close (ADR-005) ---
+    val reversalConfidenceThreshold: Double = 0.75,
+    val reversalConfirmationCycles: Int = 1,
+    val reversalEnabled: Boolean = true,
+    val reversalShadowMode: Boolean = true,
+
     // --- Asset universe (ADR-001 §9.5) ---
     val primarySymbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     val secondarySymbols: List<String> = listOf("SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT"),

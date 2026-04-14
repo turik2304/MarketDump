@@ -11,6 +11,7 @@ import com.marketdump.core.model.Position
 import com.marketdump.core.model.ProposedDecision
 import com.marketdump.core.model.RiskAssessment
 import com.marketdump.core.model.RiskLevel
+import com.marketdump.core.model.TradeAction
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -136,13 +137,34 @@ internal class RiskManagerImpl(
         logger.debug { "Outcome recorded for decision ${outcome.decisionId}: ${outcome.pnlPercent}%" }
     }
 
-    override suspend fun isTradingAllowed(symbol: String): Boolean {
+    override suspend fun isTradingAllowed(symbol: String, action: TradeAction): Boolean {
         val states = fallbackRegistry.activeStates()
-        return states.none { state ->
-            when (state.mode) {
-                FallbackMode.TRADING_HALTED, FallbackMode.RISK_ONLY, FallbackMode.ALERT_ONLY -> true
-                FallbackMode.NORMAL, FallbackMode.FROZEN_POLICY, FallbackMode.DEGRADED_DATA -> false
-            }
+        return states.none { state -> blocksAction(state.mode, action) }
+    }
+
+    private fun blocksAction(mode: FallbackMode, action: TradeAction): Boolean = when (action) {
+        // ADR-005 §4.7: opens blocked under any halt-like or info-dependent state.
+        // FROZEN_POLICY blocks opens under this table — a deliberate change from the
+        // prior permissive behavior so that calibration drift / insufficient outcomes
+        // do not let the system open new positions on defaults alone.
+        TradeAction.OPEN -> when (mode) {
+            FallbackMode.TRADING_HALTED,
+            FallbackMode.RISK_ONLY,
+            FallbackMode.ALERT_ONLY,
+            FallbackMode.FROZEN_POLICY -> true
+            FallbackMode.NORMAL,
+            FallbackMode.DEGRADED_DATA -> false
+        }
+        // ADR-005 §4.7: closes blocked only when the AI signal source is gone
+        // (RISK_ONLY) or the exchange is unsafe (ALERT_ONLY). Risk-reducing closes
+        // remain available during loss halts, calibration freezes, and degraded data.
+        TradeAction.CLOSE -> when (mode) {
+            FallbackMode.RISK_ONLY,
+            FallbackMode.ALERT_ONLY -> true
+            FallbackMode.NORMAL,
+            FallbackMode.TRADING_HALTED,
+            FallbackMode.FROZEN_POLICY,
+            FallbackMode.DEGRADED_DATA -> false
         }
     }
 

@@ -202,7 +202,8 @@ internal class BybitTradeExecutorImpl(
         }
 
         if (position == null || (position.size.toDoubleOrNull() ?: 0.0) <= 0) {
-            return ExecutionResult(status = ExecutionStatus.FAILED, message = "Position $positionId not found on exchange")
+            logger.warn { "late_close: position $positionId no longer open on exchange (likely closed by TP/SL)" }
+            return ExecutionResult(status = ExecutionStatus.REJECTED, message = "late_close: position no longer open")
         }
 
         val positionSize = position.size

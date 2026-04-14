@@ -5,10 +5,12 @@ import com.marketdump.core.api.DecisionEngineResult
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.DecisionContext
+import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.ProposedDecision
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.TimeHorizon
+import com.marketdump.core.model.TradeAction
 import com.marketdump.core.model.TradingDecision
 import com.marketdump.core.model.TradingMode
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -26,6 +28,7 @@ private val logger = KotlinLogging.logger {}
  */
 internal class DecisionEngineImpl(
     private val riskManager: RiskManager,
+    private val reversalGuard: ReversalGuard,
     private val config: AppConfig,
 ) : DecisionEngine {
 
@@ -33,13 +36,10 @@ internal class DecisionEngineImpl(
     override suspend fun evaluate(context: DecisionContext): DecisionEngineResult {
         val symbol = context.symbol
 
-        // Check fallback state first
-        if (!riskManager.isTradingAllowed(symbol)) {
-            val fallbacks = riskManager.activeFallbackStates()
-            val trigger = fallbacks.firstOrNull()?.trigger
-                ?: com.marketdump.core.model.FallbackTrigger.AI_PROVIDERS_UNAVAILABLE
-            return DecisionEngineResult.BlockedByFallback(symbol, trigger)
-        }
+        // Fallback check is now per-direction (ADR-005 §4.7). The held-position branch
+        // below makes its own CLOSE-direction check; flat symbols get the OPEN check
+        // at the entry-emission point. We intentionally do NOT gate at the top of
+        // evaluate() any more — that would block closes during TRADING_HALTED.
 
         // Deduplicate analysis results: latest per model (ADR-001 §8.2 counts per model)
         val latestPerModel = context.analysisResults
@@ -142,29 +142,62 @@ internal class DecisionEngineImpl(
             .filter { it.symbol == symbol }
             .maxByOrNull { it.timestamp }?.price ?: 0.0
 
-        // Position-awareness gate (Phase 1a, ADR-003 §11.2):
-        // Phase 1 does not emit CloseLong/CloseShort; symbols with an open
-        // position return NoAction with the detected consensus direction so
-        // reversal evidence is persisted for the future PositionManager.
+        // Position-awareness gate (ADR-005): delegate to ReversalGuard. The Guard
+        // returns either a Close decision (threshold + persistence met) or a Skip
+        // with a structured reason. Shadow-mode rows flow through the NoAction
+        // path so the worker persists them via the standard handler.
         val existingPosition = context.openPositions.firstOrNull { it.symbol == symbol }
         if (existingPosition != null) {
-            val reason = if (existingPosition.side == consensusDirection) {
-                "Position already open for $symbol (same direction as consensus)"
-            } else {
-                "Position already open for $symbol with ${existingPosition.side} — consensus is $consensusDirection (reversal signal)"
-            }
-            // Prefer live price, fall back to the open position's mark/entry so
-            // a valid hypothetical entry is always available for persistence.
             val recordedPrice = entryPrice.takeIf { it > 0 }
                 ?: existingPosition.markPrice?.takeIf { it > 0 }
-                ?: existingPosition.entryPrice.takeIf { it > 0 }
-            return DecisionEngineResult.NoAction(
+                ?: existingPosition.entryPrice.takeIf { it > 0 } ?: 0.0
+            val outcome = reversalGuard.evaluate(
                 symbol = symbol,
-                reason = reason,
-                signalConfidence = avgConfidence,
-                consideredDirection = consensusDirection,
-                hypotheticalEntryPrice = recordedPrice,
+                existingPosition = existingPosition,
+                consensusDirection = consensusDirection,
+                avgConfidence = avgConfidence,
+                recordedPrice = recordedPrice,
+                consensusRatio = consensusRatio,
+                triggeringSignalIds = symbolSignals.mapNotNull { it.signalType },
             )
+            return when (outcome) {
+                is ReversalGuard.Outcome.Close -> {
+                    // Directional fallback gate (ADR-005 §4.7)
+                    if (!riskManager.isTradingAllowed(symbol, TradeAction.CLOSE)) {
+                        val trigger = riskManager.activeFallbackStates().firstOrNull()?.trigger
+                            ?: FallbackTrigger.AI_PROVIDERS_UNAVAILABLE
+                        return DecisionEngineResult.BlockedByFallback(symbol, trigger)
+                    }
+                    // Supervised-live approval gate (ADR-005 §4.6)
+                    if (config.operatingPhase == OperatingPhase.SUPERVISED_LIVE) {
+                        return DecisionEngineResult.RequiresApproval(
+                            outcome.decision,
+                            "Reversal close requires operator approval in supervised-live mode",
+                        )
+                    }
+                    logger.info {
+                        "Reversal close $symbol: ${existingPosition.side} → $consensusDirection " +
+                            "(consensus ${String.format("%.0f", consensusRatio * 100)}%, " +
+                            "confidence ${String.format("%.2f", avgConfidence)})"
+                    }
+                    DecisionEngineResult.Trade(outcome.decision)
+                }
+                is ReversalGuard.Outcome.Skip -> DecisionEngineResult.NoAction(
+                    symbol = symbol,
+                    reason = outcome.reason,
+                    signalConfidence = avgConfidence,
+                    consideredDirection = consensusDirection,
+                    hypotheticalEntryPrice = recordedPrice.takeIf { it > 0 },
+                )
+            }
+        }
+
+        // Open-direction fallback gate (ADR-005 §4.7). Runs only on the flat-symbol
+        // path so that TRADING_HALTED / FROZEN_POLICY do not also kill closes above.
+        if (!riskManager.isTradingAllowed(symbol, TradeAction.OPEN)) {
+            val trigger = riskManager.activeFallbackStates().firstOrNull()?.trigger
+                ?: FallbackTrigger.AI_PROVIDERS_UNAVAILABLE
+            return DecisionEngineResult.BlockedByFallback(symbol, trigger)
         }
 
         // Calculate SL from max risk per trade (ADR-001 §9.1)

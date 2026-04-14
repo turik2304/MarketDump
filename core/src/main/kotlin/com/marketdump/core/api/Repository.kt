@@ -32,6 +32,7 @@ interface DecisionRepository {
     suspend fun save(decision: TradingDecision)
     suspend fun findById(id: String): TradingDecision?
     suspend fun findOpen(limit: Int = 100): List<TradingDecision>
+    suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision?
 }
 
 /**

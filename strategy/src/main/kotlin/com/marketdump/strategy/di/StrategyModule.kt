@@ -7,6 +7,7 @@ import com.marketdump.strategy.AssetEligibilityService
 import com.marketdump.strategy.DecisionEngineImpl
 import com.marketdump.strategy.FallbackStateRegistry
 import com.marketdump.strategy.PositionSizer
+import com.marketdump.strategy.ReversalGuard
 import com.marketdump.strategy.RiskManagerImpl
 import org.koin.dsl.module
 
@@ -29,8 +30,13 @@ val strategyModule = module {
         RiskManagerImpl(config, get(), get(), get())
     }
 
+    single {
+        val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
+        ReversalGuard(config, get())
+    }
+
     single<DecisionEngine> {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        DecisionEngineImpl(get(), config)
+        DecisionEngineImpl(get(), get(), config)
     }
 }

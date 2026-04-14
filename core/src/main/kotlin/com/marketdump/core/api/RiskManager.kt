@@ -7,6 +7,7 @@ import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
 import com.marketdump.core.model.ProposedDecision
 import com.marketdump.core.model.RiskAssessment
+import com.marketdump.core.model.TradeAction
 
 /**
  * Applies hard risk rules, manages fallback state, and gates trade execution (ADR-001 §9, §10.2).
@@ -20,7 +21,7 @@ interface RiskManager {
 
     suspend fun recordOutcome(outcome: DecisionOutcome)
 
-    suspend fun isTradingAllowed(symbol: String): Boolean
+    suspend fun isTradingAllowed(symbol: String, action: TradeAction = TradeAction.OPEN): Boolean
 
     suspend fun activateFallback(trigger: FallbackTrigger, durationMs: Long? = null)
 

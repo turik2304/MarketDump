@@ -13,6 +13,7 @@ import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.AnalysisContext
 import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DecisionContext
+import com.marketdump.core.model.ExecutionStatus
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.PortfolioBalance
@@ -220,7 +221,18 @@ internal class AnalysisCycleWorker(
                 // Then execute
                 try {
                     val execResult = tradeExecutor.openPosition(decision)
-                    logger.info { "Executed ${decisionDirection(decision)} $symbol: ${execResult.status} (order: ${execResult.orderId})" }
+                    val msg = execResult.message.orEmpty()
+                    when {
+                        execResult.status == ExecutionStatus.REJECTED && msg.startsWith("late_close") -> {
+                            logger.info { "late_close $symbol: position already closed by exchange (decision ${decision.id} saved)" }
+                        }
+                        execResult.status == ExecutionStatus.ACCEPTED || execResult.status == ExecutionStatus.FILLED -> {
+                            logger.info { "Executed ${decisionDirection(decision)} $symbol: ${execResult.status} (order: ${execResult.orderId})" }
+                        }
+                        else -> {
+                            logger.warn { "Execution unexpected for $symbol: ${execResult.status} $msg" }
+                        }
+                    }
                 } catch (e: Exception) {
                     logger.error(e) { "Trade execution failed for $symbol (decision ${decision.id} saved)" }
                 }

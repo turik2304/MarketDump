@@ -166,3 +166,12 @@ enum class MarketRegime {
     LOW_VOLATILITY,
     UNKNOWN,
 }
+
+/**
+ * Direction of trade action used by fallback gating (ADR-005 §4.7).
+ * Closes remain allowed under loss-trigger fallbacks; opens do not.
+ */
+enum class TradeAction {
+    OPEN,
+    CLOSE,
+}

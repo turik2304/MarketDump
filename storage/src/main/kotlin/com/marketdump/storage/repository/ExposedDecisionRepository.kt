@@ -46,6 +46,15 @@ internal class ExposedDecisionRepository : DecisionRepository {
             .limit(limit)
             .map { json.decodeFromString<TradingDecision>(it[DecisionsTable.payload]) }
     }
+
+    override suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision? = dbQuery {
+        DecisionsTable.selectAll()
+            .where { (DecisionsTable.isOpen eq true) and (DecisionsTable.symbol eq symbol) }
+            .orderBy(DecisionsTable.timestamp, SortOrder.DESC)
+            .limit(1)
+            .map { json.decodeFromString<TradingDecision>(it[DecisionsTable.payload]) }
+            .singleOrNull()
+    }
 }
 
 private fun TradingDecision.decisionType(): String = when (this) {
