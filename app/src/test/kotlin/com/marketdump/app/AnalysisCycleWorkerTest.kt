@@ -1,6 +1,7 @@
 package com.marketdump.app
 
 import com.marketdump.core.api.AiAnalysisProvider
+import com.marketdump.core.api.AiCallAuditRepository
 import com.marketdump.core.api.AnalysisResultRepository
 import com.marketdump.core.api.DecisionEngine
 import com.marketdump.core.api.DecisionEngineResult
@@ -9,6 +10,7 @@ import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
+import com.marketdump.core.model.AiCallAudit
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.AnalysisContext
 import com.marketdump.core.model.AnalysisResult
@@ -160,6 +162,12 @@ class AnalysisCycleWorkerTest {
         override suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double) = Unit
     }
 
+    private val zeroSpendAuditRepo = object : AiCallAuditRepository {
+        override suspend fun save(audit: AiCallAudit) = Unit
+        override suspend fun totalCostSince(since: Instant): Double = 0.0
+        override suspend fun findRecent(provider: String?, limit: Int): List<AiCallAudit> = emptyList()
+    }
+
     private fun priceEvent() = MarketEvent.PriceUpdate(
         id = "px-1",
         timestamp = Clock.System.now(),
@@ -191,6 +199,7 @@ class AnalysisCycleWorkerTest {
         analysisResultRepo = analysis,
         decisionRepo = noopDecisionRepo,
         nonActionRepo = noopNonActionRepo,
+        aiCallAuditRepo = zeroSpendAuditRepo,
     )
 
     @Test

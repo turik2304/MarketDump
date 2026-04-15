@@ -51,6 +51,7 @@ data class AnalysisContext(
     val autonomyPhase: OperatingPhase? = null,
     val activeFallbacks: List<FallbackState> = emptyList(),
     val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
+    val cycleId: String? = null,
 )
 
 /**

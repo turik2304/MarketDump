@@ -1,6 +1,7 @@
 package com.marketdump.storage
 
 import com.marketdump.core.config.ApiKeys
+import com.marketdump.storage.table.AiCallAuditsTable
 import com.marketdump.storage.table.AnalysisResultsTable
 import com.marketdump.storage.table.DecisionOutcomesTable
 import com.marketdump.storage.table.DecisionsTable
@@ -46,6 +47,7 @@ internal class DatabaseFactory {
                 ModelPerformanceTable,
                 SignalCalibrationsTable,
                 NonActionsTable,
+                AiCallAuditsTable,
             )
         }
 

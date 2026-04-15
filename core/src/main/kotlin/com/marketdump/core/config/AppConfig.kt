@@ -60,6 +60,14 @@ data class AppConfig(
     val outcomeOrphanHours: Double = 6.0,
     val reconcileDecisionsAfter: Instant? = null,
 
+    // --- AI provider rollout (Phase 2b) ---
+    val aiDailySpendCapUsd: Double = 10.0,
+    val calibrationDecisionsAfter: Instant? = null,
+    val aiAnthropicThinkingBudgetTokens: Int = 16_000,
+    val aiOpenAiReasoningEffort: String = "high",
+    val aiGeminiThinkingBudgetTokens: Int = 16_000,
+    val aiCallTimeoutSeconds: Long = 120,
+
     // --- Asset universe (ADR-001 §9.5) ---
     val primarySymbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
     val secondarySymbols: List<String> = listOf("SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT"),

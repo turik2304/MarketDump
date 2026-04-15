@@ -1,5 +1,6 @@
 package com.marketdump.storage.di
 
+import com.marketdump.core.api.AiCallAuditRepository
 import com.marketdump.core.api.AnalysisResultRepository
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.api.DecisionRepository
@@ -9,6 +10,7 @@ import com.marketdump.core.api.ModelPerformanceRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.SignalCalibrationRepository
 import com.marketdump.storage.DatabaseFactory
+import com.marketdump.storage.repository.ExposedAiCallAuditRepository
 import com.marketdump.storage.repository.ExposedAnalysisResultRepository
 import com.marketdump.storage.repository.ExposedDecisionOutcomeRepository
 import com.marketdump.storage.repository.ExposedDecisionRepository
@@ -31,4 +33,5 @@ val storageModule = module {
     single<ModelPerformanceRepository> { ExposedModelPerformanceRepository() }
     single<SignalCalibrationRepository> { ExposedSignalCalibrationRepository() }
     single<NonActionRepository> { ExposedNonActionRepository() }
+    single<AiCallAuditRepository> { ExposedAiCallAuditRepository() }
 }

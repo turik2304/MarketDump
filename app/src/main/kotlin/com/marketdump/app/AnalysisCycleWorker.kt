@@ -1,6 +1,7 @@
 package com.marketdump.app
 
 import com.marketdump.core.api.AiAnalysisProvider
+import com.marketdump.core.api.AiCallAuditRepository
 import com.marketdump.core.api.AnalysisResultRepository
 import com.marketdump.core.api.DecisionEngine
 import com.marketdump.core.api.DecisionEngineResult
@@ -36,6 +37,9 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.measureTime
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.toLocalDateTime
 
 private val logger = KotlinLogging.logger {}
 
@@ -55,6 +59,7 @@ internal class AnalysisCycleWorker(
     private val analysisResultRepo: AnalysisResultRepository,
     private val decisionRepo: DecisionRepository,
     private val nonActionRepo: NonActionRepository,
+    private val aiCallAuditRepo: AiCallAuditRepository,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -66,7 +71,8 @@ internal class AnalysisCycleWorker(
             return
         }
         if (providers.isEmpty()) {
-            logger.warn { "No AI analysis providers configured — analysis cycle will not run" }
+            logger.error { "No AI analysis providers configured — activating AI_PROVIDERS_UNAVAILABLE; analysis cycle will not start" }
+            scope.launch { riskManager.activateFallback(FallbackTrigger.AI_PROVIDERS_UNAVAILABLE) }
             return
         }
 
@@ -105,9 +111,22 @@ internal class AnalysisCycleWorker(
                 return
             }
 
+            val utcMidnight = Clock.System.now().toLocalDateTime(TimeZone.UTC).date
+                .atStartOfDayIn(TimeZone.UTC)
+            val dailySpendUsd = aiCallAuditRepo.totalCostSince(utcMidnight)
+            if (dailySpendUsd >= config.aiDailySpendCapUsd) {
+                logger.error {
+                    "Daily AI spend cap exceeded ($%.2f ≥ $%.2f USD) — activating AI_PROVIDERS_UNAVAILABLE until UTC midnight"
+                        .format(dailySpendUsd, config.aiDailySpendCapUsd)
+                }
+                riskManager.activateFallback(FallbackTrigger.AI_PROVIDERS_UNAVAILABLE)
+                return
+            }
+
             val openPositions = tradeExecutor.getOpenPositions()
             val fallbacks = riskManager.activeFallbackStates()
             val symbols = config.primarySymbols + config.secondarySymbols
+            val cycleId = Uuid.random().toString()
             var totalProviderSuccesses = 0
 
             for (symbol in symbols) {
@@ -130,7 +149,7 @@ internal class AnalysisCycleWorker(
                     continue
                 }
 
-                val (results, successes) = analyzeSymbol(symbol, events, openPositions, balance, fallbacks)
+                val (results, successes) = analyzeSymbol(symbol, events, openPositions, balance, fallbacks, cycleId)
                 totalProviderSuccesses += successes
 
                 if (results.isEmpty()) continue
@@ -166,6 +185,7 @@ internal class AnalysisCycleWorker(
         openPositions: List<Position>,
         balance: PortfolioBalance,
         fallbacks: List<com.marketdump.core.model.FallbackState>,
+        cycleId: String,
     ): Pair<List<AnalysisResult>, Int> {
         val context = AnalysisContext(
             symbol = symbol,
@@ -175,6 +195,7 @@ internal class AnalysisCycleWorker(
             portfolioBalance = balance,
             autonomyPhase = config.operatingPhase,
             activeFallbacks = fallbacks,
+            cycleId = cycleId,
         )
 
         val results = scope.async { providers.map { provider -> scope.async { runProvider(provider, context) } }.awaitAll() }

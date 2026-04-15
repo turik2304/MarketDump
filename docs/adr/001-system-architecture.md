@@ -475,9 +475,10 @@ At ~50 embeddings/day, model cost is irrelevant (<$1/month for any provider). Op
 | 2 | `santiment` | `DataCollector` (via Koin) | ✅ Implemented |
 | 3 | `bybit` | `DataCollector` + `TradeExecutor` | ✅ Implemented |
 | 4 | `telegram` | `DataCollector` | 🔲 Planned |
-| 5 | `ai-openai` | `AiAnalysisProvider` + `EmbeddingProvider` | 🔲 Planned |
-| 6 | `ai-claude` | `AiAnalysisProvider` | 🔲 Planned |
-| 7 | `ai-gemini` | `AiAnalysisProvider` | 🔲 Planned |
+| 5 | `ai-openai` | `AiAnalysisProvider` (gpt-5.4 + reasoning) | ✅ Implemented (Phase 2b) |
+| 6 | `ai-anthropic` | `AiAnalysisProvider` (claude-opus-4-6 + extended thinking) | ✅ Implemented (Phase 2b) |
+| 7 | `ai-google` | `AiAnalysisProvider` (gemini-3.1-pro-preview + thinking) | ✅ Implemented (Phase 2b) |
+| 7a | `ai-common` | Canonical prompt builder, response parser, pricing catalog | ✅ Implemented (Phase 2b) |
 | 8 | `ai-engine` | Analysis orchestration | ✅ Implemented (collapsed into `app` for MVP — see `AnalysisCycleWorker`) |
 | 9 | `storage` | Repository implementations | ✅ Implemented |
 | 10 | `strategy` | `DecisionEngine`, `RiskManager` | ✅ Implemented |
@@ -497,10 +498,10 @@ At ~50 embeddings/day, model cost is irrelevant (<$1/month for any provider). Op
         |           |      |       |       |
     santiment    bybit   ai-engine storage
     telegram               |
-        |            +-----+-----+
-        |            |     |     |
-       core     ai-openai  |  ai-gemini
-                       ai-claude
+        |            +-----+--------+-----+
+        |            |     |        |     |
+       core     ai-openai  |  ai-google   ai-common
+                       ai-anthropic
 ```
 
 Rule: dependencies always point down to `core`. Same-level modules don't know about each other.
@@ -557,7 +558,7 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 
 | Deliverable | Status |
 |-------------|--------|
-| AI providers (OpenAI, Claude, Gemini) | 🔲 Planned |
+| AI providers (OpenAI gpt-5.4, Claude claude-opus-4-6, Gemini gemini-3.1-pro-preview) | ✅ Done (Phase 2b). Each persists an `AiCallAudit` row per call. $10/day spend cap activates `AI_PROVIDERS_UNAVAILABLE` when breached; restart-safe via DB. `StubAiAnalysisProvider` removed — when all real providers fail, existing fallback gracefully blocks new trades. |
 | AI orchestration + consensus | ✅ Done (orchestration in `AnalysisCycleWorker`, consensus in `DecisionEngineImpl`) |
 | Decision engine + risk manager | ✅ Done |
 | Paper trading execution | ✅ Done (BybitTradeExecutorImpl, demo mode) |
@@ -570,7 +571,7 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | Deliverable | Status |
 |-------------|--------|
 | Hybrid retrieval (SQL + pgvector) | 🔲 Planned |
-| Outcome tracking + feedback loop | ✅ Foundation shipped (`abe29e0` — `OutcomeReconciliationWorker` writes `DecisionOutcome`, portfolio-normalized rolling-loss triggers active). Calibration / trust evolution / retrieval still Planned. |
+| Outcome tracking + feedback loop | ✅ Foundation shipped (`abe29e0` — `OutcomeReconciliationWorker` writes `DecisionOutcome`, portfolio-normalized rolling-loss triggers active). Calibration / trust evolution / retrieval still Planned. `AppConfig.calibrationDecisionsAfter` reserves the bootstrap cutoff — set this to the ship-time of Phase 2b real providers so calibration ignores stub-era outcomes. |
 | Signal weight calibration | 🔲 Planned |
 | Model trust evolution | 🔲 Planned |
 | Backtesting framework | 🔲 Planned |

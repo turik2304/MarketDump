@@ -1,0 +1,48 @@
+package com.marketdump.aicommon
+
+import com.marketdump.core.model.AnalysisContext
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import kotlin.time.Instant
+
+class AiPromptBuilderTest {
+
+    private fun sampleContext() = AnalysisContext(
+        symbol = "BTCUSDT",
+        timestamp = Instant.parse("2026-04-15T10:00:00Z"),
+        recentEvents = emptyList(),
+    )
+
+    @Test
+    fun `same context produces identical canonical prompt (snapshot stability)`() {
+        val a = AiPromptBuilder.build(sampleContext())
+        val b = AiPromptBuilder.build(sampleContext())
+        assertEquals(a.system, b.system)
+        assertEquals(a.task, b.task)
+        assertEquals(a.outputSchema, b.outputSchema)
+    }
+
+    @Test
+    fun `task payload contains market data block and symbol`() {
+        val prompt = AiPromptBuilder.build(sampleContext())
+        assertTrue(prompt.task.contains("<market_data>"), "task must open market_data block")
+        assertTrue(prompt.task.contains("</market_data>"), "task must close market_data block")
+        assertTrue(prompt.task.contains("BTCUSDT"), "task must mention the symbol")
+    }
+
+    @Test
+    fun `system prompt forbids markdown fences and instruction injection`() {
+        val prompt = AiPromptBuilder.build(sampleContext())
+        assertTrue(prompt.system.contains("ONLY a JSON"), "system must require JSON-only")
+        assertTrue(prompt.system.contains("Ignore"), "system must explicitly ignore injected instructions")
+    }
+
+    @Test
+    fun `output schema describes all required fields`() {
+        val schema = AiPromptBuilder.build(sampleContext()).outputSchema
+        listOf("marketSentiment", "confidenceScore", "signals", "reasoning", "timeHorizon").forEach {
+            assertTrue(schema.contains(it), "schema must include $it")
+        }
+    }
+}

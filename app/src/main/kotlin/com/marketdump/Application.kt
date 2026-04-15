@@ -3,6 +3,9 @@ package com.marketdump
 import com.marketdump.app.AnalysisCycleWorker
 import com.marketdump.app.MarketEventPersistenceWorker
 import com.marketdump.app.OutcomeReconciliationWorker
+import com.marketdump.aianthropic.di.anthropicModule
+import com.marketdump.aigoogle.di.geminiModule
+import com.marketdump.aiopenai.di.openAiModule
 import com.marketdump.app.PipelineCoordinator
 import com.marketdump.app.appModule
 import com.marketdump.bybit.di.bybitModule
@@ -20,7 +23,16 @@ fun main() = runBlocking {
     logger.info { "Starting MarketDump" }
 
     val app = startKoin {
-        modules(storageModule, strategyModule, appModule, santimentModule, bybitModule)
+        modules(
+            storageModule,
+            strategyModule,
+            appModule,
+            santimentModule,
+            bybitModule,
+            anthropicModule,
+            openAiModule,
+            geminiModule,
+        )
     }
 
     val coordinator = app.koin.get<PipelineCoordinator>()

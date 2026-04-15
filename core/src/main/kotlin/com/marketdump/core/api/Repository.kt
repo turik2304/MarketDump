@@ -1,5 +1,7 @@
 package com.marketdump.core.api
 
+import com.marketdump.core.model.AiCallAudit
+import com.marketdump.core.model.AiCallStatus
 import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.MarketEvent
@@ -100,6 +102,39 @@ interface NonActionRepository {
     suspend fun findRecent(limit: Int = 50): List<NonActionRecord>
     suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double)
 }
+
+/**
+ * Persistence boundary for AI provider call audits (ADR-001 §7.4).
+ *
+ * Backs the daily spend cap (restart-safe via DB query at cycle start) and
+ * forensic replay of provider prompts + responses.
+ */
+interface AiCallAuditRepository {
+    suspend fun save(audit: AiCallAudit)
+
+    /**
+     * Total billed cost since [since], summing rows with positive cost regardless of status.
+     * Vendors bill for MALFORMED_RESPONSE calls (tokens consumed), so status-based filtering
+     * would undercount. Filter on `costUsd > 0` matches the honest definition of "spent money".
+     */
+    suspend fun totalCostSince(since: Instant): Double
+
+    suspend fun findRecent(provider: String? = null, limit: Int = 50): List<AiCallAudit>
+}
+
+/**
+ * Vendor-neutral failure from an AI provider call.
+ *
+ * [AiAnalysisProvider.analyzeMarketData] returns non-nullable `AnalysisResult`, so real
+ * providers must throw on failure. `AnalysisCycleWorker.runProvider` catches and converts
+ * to `null`; the 2/3 consensus gate handles the degraded case.
+ */
+class AiProviderCallException(
+    val provider: String,
+    val status: AiCallStatus,
+    cause: Throwable? = null,
+    message: String? = null,
+) : RuntimeException(message ?: "$provider call failed with status $status", cause)
 
 // --- Data records ---
 

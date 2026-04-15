@@ -1,0 +1,221 @@
+package com.marketdump.aigoogle
+
+import com.marketdump.aicommon.AiPricingCatalog
+import com.marketdump.aicommon.AiPromptBuilder
+import com.marketdump.aicommon.AiProviderSupport
+import com.marketdump.aicommon.AiResponseParseException
+import com.marketdump.aicommon.AiResponseParser
+import com.marketdump.aigoogle.client.GeminiClient
+import com.marketdump.aigoogle.client.GeminiContent
+import com.marketdump.aigoogle.client.GeminiGenerationConfig
+import com.marketdump.aigoogle.client.GeminiPart
+import com.marketdump.aigoogle.client.GeminiRequest
+import com.marketdump.aigoogle.client.GeminiResponse
+import com.marketdump.aigoogle.client.GeminiThinkingConfig
+import com.marketdump.aigoogle.client.extractText
+import com.marketdump.core.api.AiAnalysisProvider
+import com.marketdump.core.api.AiCallAuditRepository
+import com.marketdump.core.api.AiProviderCallException
+import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.AiCallStatus
+import com.marketdump.core.model.AnalysisContext
+import com.marketdump.core.model.AnalysisResult
+import com.marketdump.core.model.ProposedDecision
+import com.marketdump.core.model.RiskAssessment
+import com.marketdump.core.model.RiskLevel
+import io.github.oshai.kotlinlogging.KotlinLogging
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlin.time.Clock
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
+
+private val logger = KotlinLogging.logger {}
+
+class GeminiAnalysisProvider internal constructor(
+    override val name: String,
+    override val modelId: String,
+    private val client: GeminiClient,
+    private val auditRepo: AiCallAuditRepository,
+    private val config: AppConfig,
+) : AiAnalysisProvider {
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    @OptIn(ExperimentalUuidApi::class)
+    override suspend fun analyzeMarketData(context: AnalysisContext): AnalysisResult {
+        val prompt = AiPromptBuilder.build(context)
+        val promptFull = prompt.fullText()
+        val cycleId = context.cycleId ?: Uuid.random().toString()
+
+        val userContent = "${prompt.task}\n\nOUTPUT SCHEMA:\n${prompt.outputSchema}"
+        val request = GeminiRequest(
+            contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(userContent)))),
+            systemInstruction = GeminiContent(parts = listOf(GeminiPart(prompt.system))),
+            generationConfig = GeminiGenerationConfig(
+                responseMimeType = "application/json",
+                thinkingConfig = GeminiThinkingConfig(thinkingBudget = config.aiGeminiThinkingBudgetTokens),
+            ),
+        )
+        val requestJson = json.encodeToString(request)
+
+        val startedAt = Clock.System.now()
+        val timeoutMs = config.aiCallTimeoutSeconds * 1000L
+        var rawResponseText = ""
+        var responseBody = ""
+
+        try {
+            val httpResponse = withTimeout(timeoutMs) { client.call(modelId, request) }
+            responseBody = httpResponse.bodyAsText()
+
+            when (httpResponse.status) {
+                HttpStatusCode.TooManyRequests -> throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.RATE_LIMITED, "HTTP 429 rate limited",
+                )
+                HttpStatusCode.NotFound -> throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.MODEL_NOT_FOUND, "HTTP 404 model not found: $modelId",
+                )
+                else -> if (httpResponse.status.value !in 200..299) throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.FAILED, "HTTP ${httpResponse.status.value}",
+                )
+            }
+
+            val parsed: GeminiResponse = try {
+                json.decodeFromString(GeminiResponse.serializer(), responseBody)
+            } catch (e: Exception) {
+                throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.MALFORMED_RESPONSE, "Envelope parse failed: ${e.message}", e,
+                )
+            }
+
+            if (parsed.error != null) throw failure(
+                cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                AiCallStatus.FAILED, "Gemini error: ${parsed.error.message}",
+            )
+
+            rawResponseText = parsed.extractText()
+            if (rawResponseText.isBlank()) throw failure(
+                cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                AiCallStatus.MALFORMED_RESPONSE, "Empty candidates",
+            )
+
+            val output = try {
+                AiResponseParser.parse(rawResponseText)
+            } catch (e: AiResponseParseException) {
+                throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.MALFORMED_RESPONSE, e.message, e,
+                )
+            }
+
+            val usage = parsed.usageMetadata
+            val inputTokens = usage?.promptTokenCount ?: 0
+            val outputTokens = usage?.candidatesTokenCount ?: 0
+            val thoughtsTokens = usage?.thoughtsTokenCount
+            val costUsd = AiPricingCatalog.computeCost(modelId, inputTokens, outputTokens, thoughtsTokens)
+            val latencyMs = (Clock.System.now() - startedAt).inWholeMilliseconds
+
+            val payload = buildPayload(promptFull, rawResponseText, requestJson, responseBody)
+            val audit = AiProviderSupport.buildAudit(
+                cycleId = cycleId,
+                provider = name,
+                modelId = modelId,
+                symbol = context.symbol,
+                promptFull = promptFull,
+                responseFull = rawResponseText,
+                payload = payload,
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                thinkingTokens = thoughtsTokens,
+                costUsd = costUsd,
+                latencyMs = latencyMs,
+                status = AiCallStatus.SUCCESS,
+            )
+            runCatching { auditRepo.save(audit) }
+                .onFailure { logger.warn(it) { "Failed to persist audit for $name/$modelId" } }
+
+            return AiProviderSupport.toAnalysisResult(output, provider = name, modelId = modelId)
+        } catch (e: AiProviderCallException) {
+            throw e
+        } catch (e: TimeoutCancellationException) {
+            throw failure(
+                cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                AiCallStatus.TIMEOUT, "Call timed out after ${timeoutMs}ms", e,
+            )
+        } catch (e: HttpRequestTimeoutException) {
+            throw failure(
+                cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                AiCallStatus.TIMEOUT, "HTTP timeout", e,
+            )
+        } catch (e: Exception) {
+            throw failure(
+                cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                AiCallStatus.FAILED, e.message ?: e::class.simpleName ?: "unknown failure", e,
+            )
+        }
+    }
+
+    override suspend fun assessRisk(decision: ProposedDecision): RiskAssessment =
+        RiskAssessment(approved = true, riskScore = 0.0, level = RiskLevel.LOW)
+
+    private suspend fun failure(
+        cycleId: String,
+        symbol: String,
+        promptFull: String,
+        rawResponse: String,
+        requestJson: String,
+        startedAt: kotlin.time.Instant,
+        status: AiCallStatus,
+        errorMessage: String?,
+        cause: Throwable? = null,
+    ): AiProviderCallException {
+        val latencyMs = (Clock.System.now() - startedAt).inWholeMilliseconds
+        val payload = buildPayload(promptFull, rawResponse, requestJson, rawResponse)
+        val audit = AiProviderSupport.buildAudit(
+            cycleId = cycleId,
+            provider = name,
+            modelId = modelId,
+            symbol = symbol,
+            promptFull = promptFull,
+            responseFull = rawResponse,
+            payload = payload,
+            inputTokens = 0,
+            outputTokens = 0,
+            thinkingTokens = null,
+            costUsd = 0.0,
+            latencyMs = latencyMs,
+            status = status,
+            errorMessage = errorMessage,
+        )
+        runCatching { auditRepo.save(audit) }
+            .onFailure { logger.warn(it) { "Failed to persist failure audit for $name/$modelId" } }
+        return AiProviderCallException(provider = name, status = status, cause = cause, message = errorMessage)
+    }
+
+    private fun buildPayload(
+        promptFull: String,
+        responseFull: String,
+        requestJson: String,
+        rawBody: String,
+    ): String {
+        val p = buildJsonObject {
+            put("promptFull", JsonPrimitive(promptFull))
+            put("responseFull", JsonPrimitive(responseFull))
+            put("vendorRequest", JsonPrimitive(requestJson))
+            put("vendorResponse", JsonPrimitive(rawBody))
+        }
+        return json.encodeToString(JsonObject.serializer(), p)
+    }
+}

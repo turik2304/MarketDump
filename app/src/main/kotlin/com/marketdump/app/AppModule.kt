@@ -29,14 +29,6 @@ val appModule = module {
 
     single { MarketEventPersistenceWorker(get(), get()) }
 
-    // Stub AI providers for pipeline validation (replaced by real providers later)
-    single<AiAnalysisProvider>(named("stub-trend")) {
-        StubAiAnalysisProvider("stub-trend", "stub-trend-v1", StubStrategy.TREND_FOLLOWER)
-    }
-    single<AiAnalysisProvider>(named("stub-contrarian")) {
-        StubAiAnalysisProvider("stub-contrarian", "stub-contrarian-v1", StubStrategy.CONTRARIAN)
-    }
-
     single {
         AnalysisCycleWorker(
             config = get(),
@@ -48,6 +40,7 @@ val appModule = module {
             analysisResultRepo = get(),
             decisionRepo = get(),
             nonActionRepo = get(),
+            aiCallAuditRepo = get(),
         )
     }
 
