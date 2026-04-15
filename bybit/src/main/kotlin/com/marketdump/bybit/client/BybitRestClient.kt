@@ -167,6 +167,26 @@ internal class BybitRestClient(
         return response.result
     }
 
+    suspend fun getClosedPnl(
+        category: String = "linear",
+        symbol: String? = null,
+        startTime: Long? = null,
+        endTime: Long? = null,
+        limit: Int = 50,
+    ): BybitClosedPnlResult {
+        val params = buildString {
+            append("category=$category")
+            if (symbol != null) append("&symbol=$symbol")
+            if (startTime != null) append("&startTime=$startTime")
+            if (endTime != null) append("&endTime=$endTime")
+            append("&limit=$limit")
+        }
+        val body = privateGet("/v5/position/closed-pnl?$params")
+        val response = json.decodeFromString<BybitResponse<BybitClosedPnlResult>>(body)
+        checkResponse(response)
+        return response.result
+    }
+
     // --- HTTP helpers ---
 
     private suspend fun publicGet(path: String): String {

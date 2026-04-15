@@ -6,6 +6,7 @@ import com.marketdump.storage.dbQuery
 import com.marketdump.storage.table.MarketEventsTable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.time.Instant
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.batchInsert
@@ -55,6 +56,27 @@ internal class ExposedMarketEventRepository : MarketEventRepository {
             }
         }
         query.orderBy(MarketEventsTable.timestamp, SortOrder.DESC)
+            .limit(limit)
+            .map { json.decodeFromString<MarketEvent>(it[MarketEventsTable.payload]) }
+    }
+
+    override suspend fun findBetween(
+        symbol: String,
+        from: Instant,
+        to: Instant,
+        limit: Int,
+    ): List<MarketEvent> = dbQuery {
+        MarketEventsTable.selectAll()
+            .where {
+                (MarketEventsTable.timestamp greaterEq from) and
+                    (MarketEventsTable.timestamp lessEq to) and
+                    ((MarketEventsTable.symbol eq symbol) or
+                        (MarketEventsTable.symbols eq symbol) or
+                        (MarketEventsTable.symbols like "$symbol,%") or
+                        (MarketEventsTable.symbols like "%,$symbol,%") or
+                        (MarketEventsTable.symbols like "%,$symbol"))
+            }
+            .orderBy(MarketEventsTable.timestamp, SortOrder.ASC)
             .limit(limit)
             .map { json.decodeFromString<MarketEvent>(it[MarketEventsTable.payload]) }
     }

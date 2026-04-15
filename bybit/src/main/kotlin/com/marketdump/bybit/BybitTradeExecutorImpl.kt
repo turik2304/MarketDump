@@ -7,12 +7,14 @@ import com.marketdump.bybit.execution.OrderLinkIdFactory
 import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.ClosedTrade
 import com.marketdump.core.model.ExecutionResult
 import com.marketdump.core.model.ExecutionStatus
 import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
 import com.marketdump.core.model.TradingDecision
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlin.time.Instant
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -99,6 +101,7 @@ internal class BybitTradeExecutorImpl(
                         unrealizedPnl = pos.unrealisedPnl.toDoubleOrNull(),
                         leverage = pos.leverage.toDoubleOrNull(),
                         positionId = "${pos.symbol}_${pos.side}",
+                        openedAt = pos.createdTime.toLongOrNull()?.let { Instant.fromEpochMilliseconds(it) },
                     )
                 }
         } catch (e: Exception) {
@@ -121,6 +124,35 @@ internal class BybitTradeExecutorImpl(
         } catch (e: Exception) {
             logger.warn { "Failed to fetch balance via REST: ${e.message}" }
             PortfolioBalance(0.0, 0.0)
+        }
+    }
+
+    override suspend fun fetchClosedTrades(symbol: String, sinceMs: Long): List<ClosedTrade> {
+        return try {
+            val result = restClient.getClosedPnl(symbol = symbol, startTime = sinceMs, limit = 50)
+            result.list.mapNotNull { item ->
+                val closedPnl = item.closedPnl.toDoubleOrNull() ?: return@mapNotNull null
+                val avgEntry = item.avgEntryPrice.toDoubleOrNull() ?: return@mapNotNull null
+                val avgExit = item.avgExitPrice.toDoubleOrNull() ?: return@mapNotNull null
+                val closedSize = item.closedSize.toDoubleOrNull() ?: return@mapNotNull null
+                val createdMs = item.createdTime.toLongOrNull() ?: return@mapNotNull null
+                val updatedMs = item.updatedTime.toLongOrNull() ?: return@mapNotNull null
+                ClosedTrade(
+                    symbol = item.symbol,
+                    side = BybitSide.toDirection(item.side),
+                    avgEntryPrice = avgEntry,
+                    avgExitPrice = avgExit,
+                    closedSize = closedSize,
+                    closedPnlUsd = closedPnl,
+                    createdTime = Instant.fromEpochMilliseconds(createdMs),
+                    updatedTime = Instant.fromEpochMilliseconds(updatedMs),
+                    execType = item.execType,
+                    orderLinkId = item.orderLinkId.takeIf { it.isNotBlank() },
+                )
+            }
+        } catch (e: Exception) {
+            logger.warn { "Failed to fetch closed trades for $symbol: ${e.message}" }
+            emptyList()
         }
     }
 

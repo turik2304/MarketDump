@@ -18,6 +18,8 @@ class ReversalGuardTest {
         override suspend fun findById(id: String): TradingDecision? = null
         override suspend fun findOpen(limit: Int): List<TradingDecision> = emptyList()
         override suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision? = null
+        override suspend fun markClosed(decisionId: String) = Unit
+        override suspend fun findLatestCloseForOriginalDecision(originalDecisionId: String): TradingDecision? = null
     }
 
     private fun guardWith(

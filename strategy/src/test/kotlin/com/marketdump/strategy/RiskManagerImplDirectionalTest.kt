@@ -1,14 +1,23 @@
 package com.marketdump.strategy
 
+import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.TradeAction
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import kotlin.time.Instant
 
 class RiskManagerImplDirectionalTest {
+
+    private val emptyOutcomeRepo = object : DecisionOutcomeRepository {
+        override suspend fun save(outcome: DecisionOutcome) = Unit
+        override suspend fun findByDecisionId(decisionId: String): DecisionOutcome? = null
+        override suspend fun findSince(since: Instant): List<DecisionOutcome> = emptyList()
+    }
 
     private fun buildManager(): RiskManagerImpl {
         val config = AppConfig()
@@ -17,6 +26,7 @@ class RiskManagerImplDirectionalTest {
             PositionSizer(config),
             FallbackStateRegistry(),
             AssetEligibilityService(config),
+            emptyOutcomeRepo,
         )
     }
 

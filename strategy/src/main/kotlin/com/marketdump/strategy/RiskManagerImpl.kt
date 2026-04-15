@@ -1,5 +1,6 @@
 package com.marketdump.strategy
 
+import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.DecisionOutcome
@@ -17,6 +18,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.abs
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 private val logger = KotlinLogging.logger {}
@@ -30,6 +33,7 @@ internal class RiskManagerImpl(
     private val positionSizer: PositionSizer,
     private val fallbackRegistry: FallbackStateRegistry,
     private val assetEligibility: AssetEligibilityService,
+    private val outcomeRepo: DecisionOutcomeRepository,
 ) : RiskManager {
 
     private val mutex = Mutex()
@@ -133,8 +137,47 @@ internal class RiskManagerImpl(
     }
 
     override suspend fun recordOutcome(outcome: DecisionOutcome) {
-        // Deferred to Phase 2c — will persist and check daily/weekly loss triggers
-        logger.debug { "Outcome recorded for decision ${outcome.decisionId}: ${outcome.pnlPercent}%" }
+        val (dailyLossPct, weeklyLossPct) = computeAndUpdate()
+        logger.info {
+            "Outcome ${outcome.decisionId}: trade=${"%.2f".format(outcome.pnlPercent)}% " +
+                "portfolio-daily=${"%.2f".format(dailyLossPct)}% " +
+                "portfolio-weekly=${"%.2f".format(weeklyLossPct)}%"
+        }
+    }
+
+    override suspend fun recomputeLossFallbacks() {
+        computeAndUpdate()
+    }
+
+    private suspend fun computeAndUpdate(): Pair<Double, Double> {
+        val now = Clock.System.now()
+        val dailyLossPct = portfolioLossPercent(outcomeRepo.findSince(now - 24.hours))
+        val weeklyLossPct = portfolioLossPercent(outcomeRepo.findSince(now - 7.days))
+
+        updateFallback(
+            trigger = FallbackTrigger.DAILY_LOSS_EXCEEDED,
+            active = dailyLossPct < -config.maxDailyLossPercent,
+        )
+        updateFallback(
+            trigger = FallbackTrigger.WEEKLY_LOSS_EXCEEDED,
+            active = weeklyLossPct < -config.maxWeeklyLossPercent,
+        )
+        return dailyLossPct to weeklyLossPct
+    }
+
+    private fun portfolioLossPercent(outcomes: List<DecisionOutcome>): Double =
+        outcomes.sumOf { o ->
+            if (o.portfolioEquityAtClose > 0) o.pnlAbsolute / o.portfolioEquityAtClose * 100
+            else 0.0
+        }
+
+    private suspend fun updateFallback(trigger: FallbackTrigger, active: Boolean) {
+        val isActive = fallbackRegistry.activeStates().any { it.trigger == trigger }
+        when {
+            active && !isActive -> fallbackRegistry.activate(trigger)
+            !active && isActive -> fallbackRegistry.deactivate(trigger)
+            else -> {}
+        }
     }
 
     override suspend fun isTradingAllowed(symbol: String, action: TradeAction): Boolean {

@@ -231,10 +231,18 @@ internal class AnalysisCycleWorker(
                         }
                         else -> {
                             logger.warn { "Execution unexpected for $symbol: ${execResult.status} $msg" }
+                            // Failed Open never created a position; flip isOpen now so the outcome
+                            // reconciler doesn't wait `outcomeOrphanHours` before writing UNKNOWN.
+                            if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
+                                runCatching { decisionRepo.markClosed(decision.id) }
+                            }
                         }
                     }
                 } catch (e: Exception) {
                     logger.error(e) { "Trade execution failed for $symbol (decision ${decision.id} saved)" }
+                    if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
+                        runCatching { decisionRepo.markClosed(decision.id) }
+                    }
                 }
                 // Set cooldown regardless of execution outcome
                 riskManager.setCooldown(symbol)

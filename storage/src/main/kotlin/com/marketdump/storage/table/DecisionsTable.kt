@@ -12,6 +12,7 @@ internal object DecisionsTable : Table("decisions") {
     val tradingMode = varchar("trading_mode", 16)
     val autonomyPhase = varchar("autonomy_phase", 32)
     val isOpen = bool("is_open")
+    val originalDecisionId = varchar("original_decision_id", 64).nullable()
     val payload = jsonb("payload", { it }, { it })
 
     override val primaryKey = PrimaryKey(id)
@@ -20,5 +21,6 @@ internal object DecisionsTable : Table("decisions") {
         index(false, timestamp)
         index(false, symbol, timestamp)
         index(false, isOpen)
+        index(false, originalDecisionId)
     }
 }

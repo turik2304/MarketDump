@@ -1,0 +1,464 @@
+package com.marketdump.app
+
+import com.marketdump.core.api.DecisionOutcomeRepository
+import com.marketdump.core.api.DecisionRepository
+import com.marketdump.core.api.MarketEventRepository
+import com.marketdump.core.api.RiskManager
+import com.marketdump.core.api.TradeExecutor
+import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.ClosedTrade
+import com.marketdump.core.model.DataSource
+import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.ExecutionResult
+import com.marketdump.core.model.ExecutionStatus
+import com.marketdump.core.model.ExitReason
+import com.marketdump.core.model.FallbackState
+import com.marketdump.core.model.FallbackTrigger
+import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.OperatingPhase
+import com.marketdump.core.model.PortfolioBalance
+import com.marketdump.core.model.Position
+import com.marketdump.core.model.ProposedDecision
+import com.marketdump.core.model.RiskAssessment
+import com.marketdump.core.model.RiskLevel
+import com.marketdump.core.model.SignalDirection
+import com.marketdump.core.model.TimeHorizon
+import com.marketdump.core.model.TradeAction
+import com.marketdump.core.model.TradingDecision
+import com.marketdump.core.model.TradingMode
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+
+class OutcomeReconciliationWorkerTest {
+
+    private class FakeTradeExecutor(
+        val positions: List<Position> = emptyList(),
+        val balanceUsd: Double = 10_000.0,
+        val closedTrades: Map<String, List<ClosedTrade>> = emptyMap(),
+    ) : TradeExecutor {
+        override suspend fun openPosition(decision: TradingDecision): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun closePosition(positionId: String, reason: String): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun setStopLoss(symbol: String, price: Double): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun setTakeProfit(symbol: String, price: Double): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun getOpenPositions(): List<Position> = positions
+        override suspend fun getBalance(): PortfolioBalance = PortfolioBalance(
+            totalEquityUsd = balanceUsd,
+            availableBalanceUsd = balanceUsd,
+        )
+        override suspend fun fetchClosedTrades(symbol: String, sinceMs: Long): List<ClosedTrade> =
+            closedTrades[symbol].orEmpty()
+    }
+
+    private class FakeDecisionRepo(
+        openDecisions: List<TradingDecision> = emptyList(),
+        private val closeForOriginal: Map<String, TradingDecision> = emptyMap(),
+    ) : DecisionRepository {
+        private val open = openDecisions.toMutableList()
+        val closedIds = mutableListOf<String>()
+        override suspend fun save(decision: TradingDecision) = Unit
+        override suspend fun findById(id: String): TradingDecision? = open.firstOrNull { it.id == id }
+        override suspend fun findOpen(limit: Int): List<TradingDecision> = open.toList()
+        override suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision? =
+            open.firstOrNull { it.symbol == symbol }
+        override suspend fun markClosed(decisionId: String) {
+            closedIds.add(decisionId)
+            open.removeAll { it.id == decisionId }
+        }
+        override suspend fun findLatestCloseForOriginalDecision(originalDecisionId: String): TradingDecision? =
+            closeForOriginal[originalDecisionId]
+    }
+
+    private class FakeOutcomeRepo(
+        private val preExisting: Map<String, DecisionOutcome> = emptyMap(),
+    ) : DecisionOutcomeRepository {
+        val saved = mutableListOf<DecisionOutcome>()
+        override suspend fun save(outcome: DecisionOutcome) {
+            saved.add(outcome)
+        }
+        override suspend fun findByDecisionId(decisionId: String): DecisionOutcome? =
+            preExisting[decisionId] ?: saved.firstOrNull { it.decisionId == decisionId }
+        override suspend fun findSince(since: Instant): List<DecisionOutcome> =
+            saved.filter { it.closedAt >= since }
+    }
+
+    private class FakeMarketEventRepo(
+        private val events: List<MarketEvent> = emptyList(),
+    ) : MarketEventRepository {
+        override suspend fun save(event: MarketEvent) = Unit
+        override suspend fun saveAll(events: List<MarketEvent>) = Unit
+        override suspend fun findRecent(symbol: String?, limit: Int): List<MarketEvent> = events
+        override suspend fun findBetween(
+            symbol: String,
+            from: Instant,
+            to: Instant,
+            limit: Int,
+        ): List<MarketEvent> = events.filter { it.timestamp in from..to }
+    }
+
+    private class RecordingRiskManager : RiskManager {
+        val recorded = mutableListOf<DecisionOutcome>()
+        override suspend fun assess(
+            decision: ProposedDecision,
+            portfolioBalance: PortfolioBalance,
+            openPositions: List<Position>,
+        ): RiskAssessment = RiskAssessment(
+            approved = true,
+            riskScore = 0.0,
+            level = RiskLevel.LOW,
+        )
+        override suspend fun recordOutcome(outcome: DecisionOutcome) {
+            recorded.add(outcome)
+        }
+        var recomputeCalls = 0
+        override suspend fun recomputeLossFallbacks() {
+            recomputeCalls++
+        }
+        override suspend fun isTradingAllowed(symbol: String, action: TradeAction): Boolean = true
+        override suspend fun activateFallback(trigger: FallbackTrigger, durationMs: Long?) = Unit
+        override suspend fun deactivateFallback(trigger: FallbackTrigger) = Unit
+        override suspend fun activeFallbackStates(): List<FallbackState> = emptyList()
+        override suspend fun isEligibleAsset(symbol: String): Boolean = true
+        override suspend fun correlatedExposure(symbol: String, openPositions: List<Position>): Double = 0.0
+        override suspend fun isInCooldown(symbol: String): Boolean = false
+        override suspend fun setCooldown(symbol: String) = Unit
+    }
+
+    private fun openLong(
+        id: String = "d1",
+        symbol: String = "BTCUSDT",
+        timestamp: Instant = Clock.System.now() - 10.minutes,
+        entryPrice: Double = 100.0,
+        stopLossPrice: Double = 95.0,
+        targetPrice: Double = 110.0,
+    ) = TradingDecision.OpenLong(
+        id = id,
+        timestamp = timestamp,
+        symbol = symbol,
+        rationale = "test",
+        consensusScore = 1.0,
+        riskScore = 0.1,
+        triggeringSignalIds = listOf("STUB"),
+        autonomyPhase = OperatingPhase.PAPER_SUPPORT,
+        tradingMode = TradingMode.PAPER,
+        entryPrice = entryPrice,
+        targetPrice = targetPrice,
+        stopLossPrice = stopLossPrice,
+        positionSizePercent = 5.0,
+        timeHorizon = TimeHorizon.MEDIUM,
+    )
+
+    private fun livePosition(
+        symbol: String = "BTCUSDT",
+        side: SignalDirection = SignalDirection.LONG,
+        openedAt: Instant? = null,
+    ) = Position(
+        symbol = symbol,
+        side = side,
+        size = 0.1,
+        entryPrice = 100.0,
+        markPrice = 100.0,
+        positionId = "${symbol}_$side",
+        openedAt = openedAt,
+    )
+
+    private fun closedTrade(
+        symbol: String = "BTCUSDT",
+        side: SignalDirection = SignalDirection.LONG,
+        avgExitPrice: Double = 105.0,
+        closedPnlUsd: Double = 50.0,
+        createdTime: Instant = Clock.System.now() - 2.minutes,
+        updatedTime: Instant = Clock.System.now() - 1.minutes,
+    ) = ClosedTrade(
+        symbol = symbol,
+        side = side,
+        avgEntryPrice = 100.0,
+        avgExitPrice = avgExitPrice,
+        closedSize = 0.1,
+        closedPnlUsd = closedPnlUsd,
+        createdTime = createdTime,
+        updatedTime = updatedTime,
+        execType = "Trade",
+        orderLinkId = null,
+    )
+
+    private fun worker(
+        executor: TradeExecutor = FakeTradeExecutor(),
+        decisionRepo: DecisionRepository = FakeDecisionRepo(),
+        outcomeRepo: DecisionOutcomeRepository = FakeOutcomeRepo(),
+        eventRepo: MarketEventRepository = FakeMarketEventRepo(),
+        risk: RiskManager = RecordingRiskManager(),
+        config: AppConfig = AppConfig(outcomeOrphanHours = 6.0),
+    ) = OutcomeReconciliationWorker(config, executor, decisionRepo, outcomeRepo, eventRepo, risk)
+
+    @Test
+    fun `live position with matching openedAt skips reconciliation`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(
+            positions = listOf(livePosition(openedAt = decision.timestamp - 1.minutes)),
+        )
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty())
+        assertTrue(repo.closedIds.isEmpty())
+    }
+
+    @Test
+    fun `closed position with matching trade records outcome and flips isOpen`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val risk = RecordingRiskManager()
+        val trade = closedTrade(
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 30.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes, risk = risk).runCycleSafe()
+        assertEquals(1, outcomes.saved.size)
+        assertEquals(1, repo.closedIds.size)
+        assertEquals("d1", repo.closedIds.first())
+        assertEquals(1, risk.recorded.size)
+        assertEquals(50.0, risk.recorded.first().pnlAbsolute)
+    }
+
+    @Test
+    fun `closed position with no matching trade does nothing and leaves open`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty())
+        assertTrue(repo.closedIds.isEmpty())
+    }
+
+    @Test
+    fun `close decision linked yields SIGNAL_REVERSAL when prices dont match SL or TP`() = runTest {
+        val decision = openLong()
+        val closeDecision = TradingDecision.CloseLong(
+            id = "c1",
+            timestamp = decision.timestamp + 1.minutes,
+            symbol = "BTCUSDT",
+            rationale = "reversal",
+            consensusScore = 1.0,
+            riskScore = 0.0,
+            exitPrice = 102.5,
+            originalDecisionId = decision.id,
+            positionId = "BTCUSDT_LONG",
+        )
+        val repo = FakeDecisionRepo(
+            openDecisions = listOf(decision),
+            closeForOriginal = mapOf(decision.id to closeDecision),
+        )
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            avgExitPrice = 102.5, // far from SL=95 and TP=110
+            createdTime = decision.timestamp + 2.minutes,
+            updatedTime = decision.timestamp + 3.minutes,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertEquals(ExitReason.SIGNAL_REVERSAL, outcomes.saved.single().exitReason)
+    }
+
+    @Test
+    fun `exit near stop loss yields STOP_LOSS`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            avgExitPrice = 95.1,
+            closedPnlUsd = -25.0,
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 2.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertEquals(ExitReason.STOP_LOSS, outcomes.saved.single().exitReason)
+    }
+
+    @Test
+    fun `exit near take profit yields TAKE_PROFIT`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            avgExitPrice = 110.2,
+            closedPnlUsd = 100.0,
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 2.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertEquals(ExitReason.TAKE_PROFIT, outcomes.saved.single().exitReason)
+    }
+
+    @Test
+    fun `exit far from SL and TP without linked Close yields UNKNOWN`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            avgExitPrice = 102.5,
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 2.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertEquals(ExitReason.UNKNOWN, outcomes.saved.single().exitReason)
+    }
+
+    @Test
+    fun `orphan timeout writes UNKNOWN outcome and closes decision`() = runTest {
+        val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertEquals(1, outcomes.saved.size)
+        val outcome = outcomes.saved.single()
+        assertEquals(ExitReason.UNKNOWN, outcome.exitReason)
+        assertEquals(0.0, outcome.pnlAbsolute)
+        assertEquals(1, repo.closedIds.size)
+    }
+
+    @Test
+    fun `external position with no matching decision is silently ignored`() = runTest {
+        val repo = FakeDecisionRepo(emptyList())
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(
+            positions = listOf(livePosition(symbol = "ETHUSDT")),
+        )
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty())
+    }
+
+    @Test
+    fun `rerun is idempotent via findByDecisionId short-circuit`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 2.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        val w = worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes)
+        w.runCycleSafe()
+        // Decision is now marked closed so findOpen returns empty; a second cycle is a no-op.
+        w.runCycleSafe()
+        assertEquals(1, outcomes.saved.size)
+    }
+
+    @Test
+    fun `crash between save and markClosed is recovered on next cycle`() = runTest {
+        // Simulate: outcome row already exists (previous cycle saved but crashed before
+        // markClosed). Decision remains in findOpen() with is_open=true. Next cycle must
+        // run markClosed idempotently rather than short-circuiting forever.
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val preExistingOutcome = DecisionOutcome(
+            decisionId = decision.id,
+            tradingMode = decision.tradingMode,
+            autonomyPhase = decision.autonomyPhase,
+            entryPrice = decision.entryPrice,
+            exitPrice = 105.0,
+            pnlAbsolute = 50.0,
+            pnlPercent = 5.0,
+            duration = kotlin.time.Duration.ZERO,
+            maxDrawdown = 0.0,
+            maxProfit = 0.0,
+            exitReason = ExitReason.UNKNOWN,
+            marketConditions = "",
+            closedAt = decision.timestamp + 1.seconds,
+            portfolioEquityAtClose = 10_000.0,
+        )
+        val outcomes = FakeOutcomeRepo(mapOf(decision.id to preExistingOutcome))
+        val exec = FakeTradeExecutor(closedTrades = emptyMap())
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        // Crash recovery should call markClosed, without writing a duplicate save.
+        assertEquals(listOf("d1"), repo.closedIds)
+        assertTrue(outcomes.saved.isEmpty())
+    }
+
+    @Test
+    fun `intra-trade extrema populated from market events`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            avgExitPrice = 105.0,
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 10.minutes,
+        )
+        val events = listOf(
+            priceEvent("BTCUSDT", 102.0, decision.timestamp + 1.minutes),
+            priceEvent("BTCUSDT", 96.0, decision.timestamp + 3.minutes),   // worst
+            priceEvent("BTCUSDT", 108.0, decision.timestamp + 5.minutes),  // best
+            priceEvent("BTCUSDT", 105.0, decision.timestamp + 9.minutes),
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(
+            executor = exec,
+            decisionRepo = repo,
+            outcomeRepo = outcomes,
+            eventRepo = FakeMarketEventRepo(events),
+        ).runCycleSafe()
+        val outcome = outcomes.saved.single()
+        // LONG entered at 100; min 96 → maxDrawdown = -4%; max 108 → maxProfit = +8%
+        assertEquals(-4.0, outcome.maxDrawdown, 1e-6)
+        assertEquals(8.0, outcome.maxProfit, 1e-6)
+    }
+
+    @Test
+    fun `bootstrap cutoff excludes older decisions`() = runTest {
+        val now = Clock.System.now()
+        val oldDecision = openLong(id = "old", timestamp = now - 1.hours)
+        val newDecision = openLong(id = "new", timestamp = now - 1.minutes)
+        val repo = FakeDecisionRepo(listOf(oldDecision, newDecision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            createdTime = now - 30.seconds,
+            updatedTime = now - 10.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(
+            executor = exec,
+            decisionRepo = repo,
+            outcomeRepo = outcomes,
+            config = AppConfig(
+                outcomeOrphanHours = 6.0,
+                reconcileDecisionsAfter = now - 30.minutes,
+            ),
+        ).runCycleSafe()
+        // Only 'new' reconciles; 'old' is below the cutoff.
+        assertEquals(1, outcomes.saved.size)
+        assertEquals("new", outcomes.saved.single().decisionId)
+    }
+
+    private fun priceEvent(symbol: String, price: Double, timestamp: Instant) =
+        MarketEvent.PriceUpdate(
+            id = "px-$timestamp",
+            timestamp = timestamp,
+            source = DataSource.BYBIT,
+            symbol = symbol,
+            price = price,
+            volume24h = 0.0,
+            changePercent24h = 0.0,
+        )
+}

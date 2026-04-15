@@ -21,6 +21,16 @@ interface RiskManager {
 
     suspend fun recordOutcome(outcome: DecisionOutcome)
 
+    /**
+     * Recompute rolling-window loss fallbacks without recording a new outcome.
+     *
+     * Needed because [recordOutcome] only fires when a position closes; during idle
+     * periods, the 24h/7d window can slide past a prior loss without any call to clear
+     * the halt. The outcome reconciliation worker invokes this every cycle so stale
+     * DAILY_LOSS_EXCEEDED / WEEKLY_LOSS_EXCEEDED states self-clear.
+     */
+    suspend fun recomputeLossFallbacks()
+
     suspend fun isTradingAllowed(symbol: String, action: TradeAction = TradeAction.OPEN): Boolean
 
     suspend fun activateFallback(trigger: FallbackTrigger, durationMs: Long? = null)

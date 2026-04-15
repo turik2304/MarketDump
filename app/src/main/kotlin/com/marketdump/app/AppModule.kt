@@ -50,4 +50,15 @@ val appModule = module {
             nonActionRepo = get(),
         )
     }
+
+    single {
+        OutcomeReconciliationWorker(
+            config = get(),
+            tradeExecutor = get<TradeExecutor>(named("bybit")),
+            decisionRepo = get(),
+            decisionOutcomeRepo = get(),
+            marketEventRepo = get(),
+            riskManager = get(),
+        )
+    }
 }

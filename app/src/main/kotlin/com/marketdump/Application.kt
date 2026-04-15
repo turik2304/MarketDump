@@ -2,6 +2,7 @@ package com.marketdump
 
 import com.marketdump.app.AnalysisCycleWorker
 import com.marketdump.app.MarketEventPersistenceWorker
+import com.marketdump.app.OutcomeReconciliationWorker
 import com.marketdump.app.PipelineCoordinator
 import com.marketdump.app.appModule
 import com.marketdump.bybit.di.bybitModule
@@ -25,9 +26,11 @@ fun main() = runBlocking {
     val coordinator = app.koin.get<PipelineCoordinator>()
     val persistenceWorker = app.koin.get<MarketEventPersistenceWorker>()
     val analysisCycleWorker = app.koin.get<AnalysisCycleWorker>()
+    val outcomeReconciliationWorker = app.koin.get<OutcomeReconciliationWorker>()
 
     Runtime.getRuntime().addShutdownHook(Thread {
         logger.info { "Shutdown signal received" }
+        outcomeReconciliationWorker.stop()
         analysisCycleWorker.stop()
         persistenceWorker.stop()
         runBlocking { coordinator.stop() }
@@ -39,8 +42,10 @@ fun main() = runBlocking {
         persistenceWorker.start()
         coordinator.start()
         analysisCycleWorker.start()
+        outcomeReconciliationWorker.start()
     } catch (e: Exception) {
         logger.error(e) { "Startup failed" }
+        outcomeReconciliationWorker.stop()
         analysisCycleWorker.stop()
         persistenceWorker.stop()
         coordinator.stop()

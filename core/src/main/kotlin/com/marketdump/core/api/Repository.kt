@@ -15,6 +15,12 @@ interface MarketEventRepository {
     suspend fun save(event: MarketEvent)
     suspend fun saveAll(events: List<MarketEvent>)
     suspend fun findRecent(symbol: String? = null, limit: Int = 100): List<MarketEvent>
+    suspend fun findBetween(
+        symbol: String,
+        from: Instant,
+        to: Instant,
+        limit: Int = 5000,
+    ): List<MarketEvent>
 }
 
 /**
@@ -33,6 +39,8 @@ interface DecisionRepository {
     suspend fun findById(id: String): TradingDecision?
     suspend fun findOpen(limit: Int = 100): List<TradingDecision>
     suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision?
+    suspend fun markClosed(decisionId: String)
+    suspend fun findLatestCloseForOriginalDecision(originalDecisionId: String): TradingDecision?
 }
 
 /**
@@ -41,6 +49,7 @@ interface DecisionRepository {
 interface DecisionOutcomeRepository {
     suspend fun save(outcome: DecisionOutcome)
     suspend fun findByDecisionId(decisionId: String): DecisionOutcome?
+    suspend fun findSince(since: Instant): List<DecisionOutcome>
 }
 
 /**

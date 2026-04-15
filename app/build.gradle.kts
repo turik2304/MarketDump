@@ -25,4 +25,6 @@ dependencies {
     runtimeOnly(libs.logback.classic)
 
     testImplementation(libs.junit.jupiter)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.12.3")
 }

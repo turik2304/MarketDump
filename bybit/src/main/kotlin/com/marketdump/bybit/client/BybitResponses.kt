@@ -320,3 +320,32 @@ internal data class WsWalletData(
     val totalAvailableBalance: String = "",
     val totalPerpUPL: String = "",
 )
+
+@Serializable
+internal data class BybitClosedPnlResult(
+    val category: String = "",
+    val list: List<BybitClosedPnlItem> = emptyList(),
+    val nextPageCursor: String = "",
+)
+
+@Serializable
+internal data class BybitClosedPnlItem(
+    val symbol: String = "",
+    val orderId: String = "",
+    val side: String = "",
+    val qty: String = "",
+    val orderPrice: String = "",
+    val orderType: String = "",
+    val execType: String = "",
+    val closedSize: String = "",
+    val cumEntryValue: String = "",
+    val avgEntryPrice: String = "",
+    val cumExitValue: String = "",
+    val avgExitPrice: String = "",
+    val closedPnl: String = "",
+    val fillCount: String = "",
+    val leverage: String = "",
+    val createdTime: String = "",
+    val updatedTime: String = "",
+    val orderLinkId: String = "",
+)

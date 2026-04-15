@@ -37,6 +37,8 @@ class DecisionEngineImplPositionAwareTest {
         override suspend fun findById(id: String): TradingDecision? = null
         override suspend fun findOpen(limit: Int): List<TradingDecision> = emptyList()
         override suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision? = null
+        override suspend fun markClosed(decisionId: String) = Unit
+        override suspend fun findLatestCloseForOriginalDecision(originalDecisionId: String): TradingDecision? = null
     }
 
     private class FakeRiskManager(
@@ -55,6 +57,7 @@ class DecisionEngineImplPositionAwareTest {
             recommendedPositionSizePercent = 5.0,
         )
         override suspend fun recordOutcome(outcome: DecisionOutcome) = Unit
+        override suspend fun recomputeLossFallbacks() = Unit
         override suspend fun isTradingAllowed(symbol: String, action: TradeAction): Boolean = when (action) {
             TradeAction.OPEN -> openAllowed
             TradeAction.CLOSE -> closeAllowed

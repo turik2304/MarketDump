@@ -27,7 +27,7 @@ val strategyModule = module {
 
     single<RiskManager> {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        RiskManagerImpl(config, get(), get(), get())
+        RiskManagerImpl(config, get(), get(), get(), get())
     }
 
     single {

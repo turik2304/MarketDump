@@ -6,6 +6,11 @@ import kotlinx.serialization.Serializable
 
 /**
  * Real or simulated outcome of a trading decision.
+ *
+ * [closedAt] is the exchange close time — bucket timestamp for rolling-window
+ * daily/weekly loss triggers. [portfolioEquityAtClose] lets the risk manager
+ * normalize [pnlAbsolute] into portfolio-percent loss (ADR-001 §9.3 halts are
+ * portfolio-based, not trade-return-based).
  */
 @Serializable
 data class DecisionOutcome(
@@ -21,6 +26,8 @@ data class DecisionOutcome(
     val maxProfit: Double,
     val exitReason: ExitReason,
     val marketConditions: String,
+    val closedAt: Instant,
+    val portfolioEquityAtClose: Double,
     val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
     val riskAdjustedScore: Double? = null,
     val benchmarkReturnPercent: Double? = null,

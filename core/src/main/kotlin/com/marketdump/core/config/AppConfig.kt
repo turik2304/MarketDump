@@ -3,6 +3,7 @@ package com.marketdump.core.config
 import com.marketdump.core.model.BybitMode
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
+import kotlin.time.Instant
 
 private const val DEFAULT_PORTFOLIO_INITIAL_USD = 10_000.0
 
@@ -51,6 +52,13 @@ data class AppConfig(
     val reversalConfirmationCycles: Int = 1,
     val reversalEnabled: Boolean = true,
     val reversalShadowMode: Boolean = true,
+
+    // --- Outcome reconciliation (Phase 2a) ---
+    val outcomeReconciliationEnabled: Boolean = true,
+    val outcomeReconciliationIntervalMinutes: Long = 2,
+    val outcomeLookbackMinutesSlack: Long = 1,
+    val outcomeOrphanHours: Double = 6.0,
+    val reconcileDecisionsAfter: Instant? = null,
 
     // --- Asset universe (ADR-001 §9.5) ---
     val primarySymbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),

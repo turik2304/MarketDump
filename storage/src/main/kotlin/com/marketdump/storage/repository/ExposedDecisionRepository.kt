@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.core.*
 
 private val json = Json { ignoreUnknownKeys = true }
@@ -26,6 +27,11 @@ internal class ExposedDecisionRepository : DecisionRepository {
             it[isOpen] = when (decision) {
                 is TradingDecision.OpenLong, is TradingDecision.OpenShort -> true
                 is TradingDecision.CloseLong, is TradingDecision.CloseShort, is TradingDecision.Hold -> false
+            }
+            it[originalDecisionId] = when (decision) {
+                is TradingDecision.CloseLong -> decision.originalDecisionId.takeIf { s -> s.isNotBlank() }
+                is TradingDecision.CloseShort -> decision.originalDecisionId.takeIf { s -> s.isNotBlank() }
+                else -> null
             }
             it[payload] = json.encodeToString(decision)
         }
@@ -50,6 +56,24 @@ internal class ExposedDecisionRepository : DecisionRepository {
     override suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision? = dbQuery {
         DecisionsTable.selectAll()
             .where { (DecisionsTable.isOpen eq true) and (DecisionsTable.symbol eq symbol) }
+            .orderBy(DecisionsTable.timestamp, SortOrder.DESC)
+            .limit(1)
+            .map { json.decodeFromString<TradingDecision>(it[DecisionsTable.payload]) }
+            .singleOrNull()
+    }
+
+    override suspend fun markClosed(decisionId: String): Unit = dbQuery {
+        DecisionsTable.update({ DecisionsTable.id eq decisionId }) {
+            it[isOpen] = false
+        }
+        Unit
+    }
+
+    override suspend fun findLatestCloseForOriginalDecision(
+        originalDecisionId: String,
+    ): TradingDecision? = dbQuery {
+        DecisionsTable.selectAll()
+            .where { DecisionsTable.originalDecisionId eq originalDecisionId }
             .orderBy(DecisionsTable.timestamp, SortOrder.DESC)
             .limit(1)
             .map { json.decodeFromString<TradingDecision>(it[DecisionsTable.payload]) }

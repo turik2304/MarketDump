@@ -7,6 +7,8 @@ import com.marketdump.storage.table.DecisionOutcomesTable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
+import kotlin.time.Instant
+import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.*
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -24,6 +26,8 @@ internal class ExposedDecisionOutcomeRepository : DecisionOutcomeRepository {
             it[durationSeconds] = outcome.duration.inWholeSeconds
             it[currentRegime] = outcome.currentRegime.name
             it[createdAt] = Clock.System.now()
+            it[closedAt] = outcome.closedAt
+            it[portfolioEquityAtClose] = outcome.portfolioEquityAtClose
             it[payload] = json.encodeToString(outcome)
         }
         Unit
@@ -34,5 +38,12 @@ internal class ExposedDecisionOutcomeRepository : DecisionOutcomeRepository {
             .where { DecisionOutcomesTable.decisionId eq decisionId }
             .map { json.decodeFromString<DecisionOutcome>(it[DecisionOutcomesTable.payload]) }
             .singleOrNull()
+    }
+
+    override suspend fun findSince(since: Instant): List<DecisionOutcome> = dbQuery {
+        DecisionOutcomesTable.selectAll()
+            .where { DecisionOutcomesTable.closedAt greaterEq since }
+            .orderBy(DecisionOutcomesTable.closedAt, SortOrder.DESC)
+            .map { json.decodeFromString<DecisionOutcome>(it[DecisionOutcomesTable.payload]) }
     }
 }
