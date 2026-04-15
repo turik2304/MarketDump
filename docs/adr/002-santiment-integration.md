@@ -1,5 +1,5 @@
 ---
-status: draft
+status: accepted
 date: 2026-04-04
 authors: Artur Sibagatullin
 deciders: Artur Sibagatullin

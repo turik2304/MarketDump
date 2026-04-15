@@ -1,5 +1,5 @@
 ---
-status: draft
+status: accepted
 date: 2026-04-14
 authors: Artur Sibagatullin
 deciders: Artur Sibagatullin
@@ -292,7 +292,21 @@ sequenceDiagram
 
 ---
 
-## 6. Open Questions
+## 6. Implementation Status
+
+| Component | Status |
+|-----------|--------|
+| `DecisionEngineImpl` position-aware branch (Phase 1a) | ✅ Implemented (commit `3703878`) |
+| `ReversalGuard` (Phase 1b) | ✅ Implemented (commit `88a2c9b`) |
+| Directional fallback policy §4.7 in `RiskManagerImpl` | ✅ Implemented (Phase 1b) |
+| Outcome capture for §4.4 baseline replay (Phase 2a) | ✅ Implemented (commit `abe29e0` — `OutcomeReconciliationWorker`) |
+| Auto-disable triggers §4.4 (5 triggers + `reversalChurnLimitPerWeek`) | 🔲 Phase 1c |
+| Multi-cycle confirmation (`reversalConfirmationCycles > 1`) | 🔲 Phase 1c |
+| Shadow → Active paper promotion (§4.6) | 🔲 Pending: 14 days + 20 hypothetical closes across 3 symbols |
+
+---
+
+## 7. Open Questions
 
 | # | Question | Status |
 |---|----------|--------|

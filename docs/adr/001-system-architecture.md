@@ -1,5 +1,5 @@
 ---
-status: draft
+status: accepted
 date: 2026-03-27
 authors: Artur Sibagatullin
 deciders: Artur Sibagatullin
@@ -195,9 +195,9 @@ ORM: **Exposed 1.0** (Kotlin-native, DSL-based, type-safe).
 ### 7.1 Multi-Model Architecture
 
 ```
-                    +--> [OpenAI GPT-5.2]     --+
-[MarketEvent] ---> [AI Router] --+--> [Claude Opus 4.6]  --+--> [Aggregator] ---> [AnalysisResult]
-                    +--> [Gemini 2.5 Pro] --+
+                    +--> [OpenAI Provider]    --+
+[MarketEvent] ---> [AI Router] --+--> [Anthropic Provider] --+--> [Aggregator] ---> [AnalysisResult]
+                    +--> [Google Provider]    --+
 ```
 
 ### 7.2 Provider Interface
@@ -211,26 +211,23 @@ interface AiAnalysisProvider {
 }
 ```
 
-### 7.3 Model Strategy
+### 7.3 Provider Strategy
 
-| Provider | Model | Role | When |
-|----------|-------|------|------|
-| OpenAI | GPT-5.2 | Primary workhorse | Frequent analysis, news filtering |
-| Anthropic | Claude Opus 4.6 | Deep reasoning | Critical decisions, risk assessment |
-| Google | Gemini 2.5 Pro | Backup + comparison | Cost-effective baseline |
+| Provider | Role | When |
+|----------|------|------|
+| OpenAI | Primary workhorse | Frequent analysis, news filtering |
+| Anthropic | Deep reasoning | Critical decisions, risk assessment |
+| Google | Cost-effective baseline | Backup + comparison |
+
+**Note on model IDs:** Specific model identifiers are configured per `AiAnalysisProvider` implementation, not pinned in this ADR — they evolve with provider releases and would otherwise create constant doc drift. See current selections in the active provider /spec and `AppConfig`.
 
 **Security note:** Sending portfolio context to third-party LLMs may expose positions and strategy. Minimize sensitive data in prompts. Never include API keys or account identifiers.
 
-### 7.4 Analysis Types
+### 7.4 Per-Cycle Consensus Contract
 
-| Type | Frequency | Models |
-|------|-----------|--------|
-| Market Overview | Every 4h | GPT-5.2 |
-| Signal Detection | On event batch | GPT-5.2 |
-| Deep Analysis | On significant signal | All 3 |
-| Risk Assessment | Before each trade | Claude + GPT-5.2 |
-| News Interpretation | On each news event | GPT-5.2 + Gemini |
-| Portfolio Review | Daily | Claude Opus 4.6 |
+For each symbol that enters analysis in a cycle (cooldown / event-freshness gates may skip symbols upstream — see `AnalysisCycleWorker.kt:113-136`), every configured `AiAnalysisProvider` instance receives the full `AnalysisContext` and produces an `AnalysisResult` independently. `AnalysisCycleWorker` (`app/.../AnalysisCycleWorker.kt:163-182`) fans out to all providers via async; failed providers are dropped from the cycle but trigger `AI_PROVIDERS_UNAVAILABLE` only when *all* providers fail across all symbols (`AnalysisCycleWorker.kt:152-157`). `DecisionEngineImpl` (`strategy/.../DecisionEngineImpl.kt:44-126`) deduplicates to the latest result per `modelId`, derives one directional vote per provider, requires ≥2 providers and ≥`minConsensusRatio` directional agreement, plus ≥`minAverageConfidence` average across the agreeing votes.
+
+Per-task model routing (e.g., "use only OpenAI for news filtering, all three for deep analysis") was the original design but was not implemented; the simpler all-providers-per-eligible-symbol contract proved sufficient and avoids accidental single-model dependence. Pinned by `DecisionEngineConsensusTest` and `AnalysisCycleWorkerTest`.
 
 **Note on correlated model failure:** 2/3 consensus is not true independence if models rely on similar reasoning patterns. Mitigate by using diverse prompting strategies and monitoring model agreement rates — if models agree >90% of the time, the consensus adds no value.
 
@@ -481,7 +478,7 @@ At ~50 embeddings/day, model cost is irrelevant (<$1/month for any provider). Op
 | 5 | `ai-openai` | `AiAnalysisProvider` + `EmbeddingProvider` | 🔲 Planned |
 | 6 | `ai-claude` | `AiAnalysisProvider` | 🔲 Planned |
 | 7 | `ai-gemini` | `AiAnalysisProvider` | 🔲 Planned |
-| 8 | `ai-engine` | Analysis orchestration | 🔲 Planned |
+| 8 | `ai-engine` | Analysis orchestration | ✅ Implemented (collapsed into `app` for MVP — see `AnalysisCycleWorker`) |
 | 9 | `storage` | Repository implementations | ✅ Implemented |
 | 10 | `strategy` | `DecisionEngine`, `RiskManager` | ✅ Implemented |
 | 11 | `pipeline` | `EventBus`, orchestration | ✅ Implemented (collapsed into `app` for MVP) |
@@ -561,7 +558,7 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | Deliverable | Status |
 |-------------|--------|
 | AI providers (OpenAI, Claude, Gemini) | 🔲 Planned |
-| AI orchestration + consensus | 🔲 Planned |
+| AI orchestration + consensus | ✅ Done (orchestration in `AnalysisCycleWorker`, consensus in `DecisionEngineImpl`) |
 | Decision engine + risk manager | ✅ Done |
 | Paper trading execution | ✅ Done (BybitTradeExecutorImpl, demo mode) |
 | Telegram collector | 🔲 Planned |
@@ -573,7 +570,7 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | Deliverable | Status |
 |-------------|--------|
 | Hybrid retrieval (SQL + pgvector) | 🔲 Planned |
-| Outcome tracking + feedback loop | 🔲 Planned |
+| Outcome tracking + feedback loop | ✅ Foundation shipped (`abe29e0` — `OutcomeReconciliationWorker` writes `DecisionOutcome`, portfolio-normalized rolling-loss triggers active). Calibration / trust evolution / retrieval still Planned. |
 | Signal weight calibration | 🔲 Planned |
 | Model trust evolution | 🔲 Planned |
 | Backtesting framework | 🔲 Planned |

@@ -97,7 +97,7 @@ internal class AnalysisCycleWorker(
     }
 
     @OptIn(ExperimentalUuidApi::class)
-    private suspend fun runCycle() {
+    internal suspend fun runCycle() {
         val cycleDuration = measureTime {
             val balance = tradeExecutor.getBalance()
             if (balance.totalEquityUsd <= 0) {
