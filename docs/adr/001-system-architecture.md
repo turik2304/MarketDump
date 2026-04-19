@@ -422,21 +422,90 @@ At ~50 embeddings/day, model cost is irrelevant (<$1/month for any provider). Op
 
 ### 11.5 Self-Calibration Mechanisms
 
-1. **Signal weight calibration** — Track empirical hit rate per signal type. Adjust confidence thresholds. Bounded: max ±0.15 from default per cycle to prevent runaway drift.
+Phase 3a ships the self-calibration worker. This section is its durable contract.
+Follow-up specs may tune coefficients without amending this ADR; the shape of the
+contract is what's fixed here.
 
-2. **Model trust evolution** — Per-model accuracy tracking. Consensus weighting shifts based on which model predicts correctly most often.
+#### 11.5.1 Inputs and Gating
 
-3. **Embedding lifecycle:**
-   - Generate on outcome recording (case cards only, not every event)
-   - Score by outcome quality (risk-adjusted returns, not raw PnL — prevents rewarding lucky trades)
-   - Decay old embeddings (recent experience weighted higher)
-   - Prune embeddings that consistently correlated with bad decisions
+Eligible outcomes:
 
-4. **Frozen-policy mode** — When sample size <50 outcomes, system uses defaults only. Self-teaching and retrieval activate once sufficient data accumulates.
+- `DecisionOutcome.closedAt >= AppConfig.calibrationDecisionsAfter` (when set — otherwise no cutoff). Operators set this to the ship-time of Phase 2b real providers to exclude stub-era outcomes from learning.
+- `DecisionOutcome.closedAt >= now() - AppConfig.calibrationWindowDays` (rolling window, default 90 days).
+- `DecisionOutcome.tradingMode ∈ {PAPER, LIVE}`.
 
-5. **Cold-start mitigation** — Seed knowledge base with backtested decisions before paper trading phase.
+**Frozen-policy gate (reader-side):** the worker MAY persist snapshots below `AppConfig.minOutcomesForSelfTeaching` for auditability and trajectory visibility, but READERS must ignore adaptive fields until `sampleCount >= minOutcomesForSelfTeaching`:
 
-6. **Retrieval evaluation** — Before using retrieved context in live decisions, run offline evaluation: measure whether retrieved cases actually improve decision quality vs no-retrieval baseline. Add BM25/full-text search only if evaluation shows token-sensitive retrieval misses.
+- `CompositeSignalDetector.resolveConfidence` already enforces this for signal calibration (entries below threshold fall back to `baseConfidence`).
+- `DecisionEngine` applies the same rule to `trustWeight`: below-threshold snapshots are treated as `1.0` (uniform), so consensus reduces to the pre-calibration path.
+
+Empty eligible-outcome sets must be short-circuited **before** any averaging — no division by zero, no `NaN` snapshots persisted.
+
+#### 11.5.2 Model Trust Evolution — Initial Formula
+
+For each distinct `modelId` with eligible outcomes, compute:
+
+```
+sampleFactor   = min(1.0, sampleCount / minOutcomesForSelfTeaching)
+hitComponent   = 2.0 * (hitRate - 0.5)                          // [-1, +1]
+pnlComponent   = clamp(averagePnlPercent / 5.0, -1.0, +1.0)     // ±5% saturation
+rawDelta       = 0.7 * hitComponent + 0.3 * pnlComponent
+trustWeight    = clamp(
+                   1.0 + sampleFactor * rawDelta * (maxCalibrationDriftPercent / 100.0),
+                   1.0 - maxCalibrationDriftPercent / 100.0,
+                   1.0 + maxCalibrationDriftPercent / 100.0
+                 )
+```
+
+Per-run movement from the prior snapshot is bounded by `AppConfig.maxCalibrationAdjustmentPerCycle`. All coefficients (`0.7`/`0.3` hit-vs-pnl split; `±5%` pnl saturation) are **initial** — chosen to match expected paper-trade ranges and retunable by follow-up spec without amending this section.
+
+**Per-model correctness** is derived from `AnalysisResult.signals[].direction` at decision time compared with `DecisionOutcome.pnl` sign. `DecisionOutcome.modelOutcomes` is the preferred carrier if the reconciler populates it; Phase 3a may alternatively derive correctness at read-time by joining `analysis_results` ↔ `decision_outcomes` — this ADR does not pick between routes.
+
+**DecisionEngine consumption — weighted consensus.** For each model's latest directional vote (`LONG` / `SHORT` / `NEUTRAL`), multiply by its `trustWeight`. Let:
+
+```
+weightedLong    = Σ trustWeight over models voting LONG
+weightedShort   = Σ trustWeight over models voting SHORT
+weightedNeutral = Σ trustWeight over models voting NEUTRAL
+totalWeight     = weightedLong + weightedShort + weightedNeutral
+```
+
+Direction `X` triggers a trade iff `max(weightedX) / totalWeight >= AppConfig.minConsensusRatio`. Neutrals remain in the denominator — matching the unweighted semantics already at `DecisionEngineImpl` vote aggregation — so a single strong weighted vote cannot pass `2/3` when two other models abstained. Ties (`weightedLong == weightedShort`) or sub-threshold max resolve to `NoAction`. When `trustWeight = 1.0` for all models, this reduces exactly to the current unweighted behavior.
+
+#### 11.5.3 Signal Weight Calibration
+
+For each distinct `signalType` with eligible outcomes carrying that signal:
+
+```
+sampleFactor       = min(1.0, sampleCount / minOutcomesForSelfTeaching)
+empiricalHitRate   = correctSignals / totalSignals        // over eligible outcomes
+target             = baseConfidence
+                     + sampleFactor * (empiricalHitRate - 0.5) * (maxCalibrationDriftPercent / 100.0)
+adjustedConfidence = clamp(target, 0.0, 1.0) subject to:
+  - |adjustedConfidence - prior|            <= maxCalibrationAdjustmentPerCycle  (per-run step)
+  - |adjustedConfidence - baseConfidence|   <= maxCalibrationDriftPercent / 100  (absolute cap)
+```
+
+`CompositeSignalDetector` already reads `SignalCalibrationEntry` and gates by `sampleCount` — no reader change is needed.
+
+#### 11.5.4 Worker Cadence + Interaction with OutcomeReconciliation
+
+- `OutcomeReconciliationWorker` (shipped in Phase 2a, `abe29e0`): runs every 2 minutes, **writes facts** (`DecisionOutcome` rows).
+- `SelfCalibrationWorker` (Phase 3a, new): runs **once per UTC day**, **reads settled outcomes** and **writes snapshots** (`ModelPerformanceSnapshot`, `SignalCalibrationEntry`). Idempotent — last-write-wins on re-run.
+- Separation of concerns: the reconciler produces facts; calibration aggregates them. Decoupled cadences so a flapping reconciler can't thrash calibration.
+- Clock: the calibration cutoff is `DecisionOutcome.closedAt` (close-time), not decision creation time — matching the reconciler's mental model and avoiding "in-flight" trades polluting learning signals.
+
+#### 11.5.5 Embedding Lifecycle (Phase 3b+ — deferred past Phase 3a)
+
+- Generate on outcome recording (case cards only, not every event)
+- Score by outcome quality (risk-adjusted returns, not raw PnL — prevents rewarding lucky trades)
+- Decay old embeddings (recent experience weighted higher)
+- Prune embeddings that consistently correlated with bad decisions
+
+#### 11.5.6 Cold-Start and Retrieval Evaluation
+
+- **Cold-start mitigation** — Seed knowledge base with backtested decisions before paper trading phase.
+- **Retrieval evaluation** — Before using retrieved context in live decisions, run offline evaluation: measure whether retrieved cases actually improve decision quality vs no-retrieval baseline. Add BM25/full-text search only if evaluation shows token-sensitive retrieval misses.
 
 ---
 
@@ -572,8 +641,8 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 |-------------|--------|
 | Hybrid retrieval (SQL + pgvector) | 🔲 Planned |
 | Outcome tracking + feedback loop | ✅ Foundation shipped (`abe29e0` — `OutcomeReconciliationWorker` writes `DecisionOutcome`, portfolio-normalized rolling-loss triggers active). Calibration / trust evolution / retrieval still Planned. `AppConfig.calibrationDecisionsAfter` reserves the bootstrap cutoff — set this to the ship-time of Phase 2b real providers so calibration ignores stub-era outcomes. |
-| Signal weight calibration | 🔲 Planned |
-| Model trust evolution | 🔲 Planned |
+| Signal weight calibration | 🔲 Planned — durable contract in §11.5 (specifically §11.5.1 gating and §11.5.3 formula). Phase 3a worker spec TBD. |
+| Model trust evolution | 🔲 Planned — durable contract in §11.5 (specifically §11.5.2 formula and weighted-consensus semantics). Phase 3a worker spec TBD. |
 | Backtesting framework | 🔲 Planned |
 
 **Milestone:** System learns from past decisions and improves over time.
