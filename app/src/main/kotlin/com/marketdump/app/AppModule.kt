@@ -54,4 +54,15 @@ val appModule = module {
             riskManager = get(),
         )
     }
+
+    single {
+        SelfCalibrationWorker(
+            config = get(),
+            outcomeRepo = get(),
+            decisionRepo = get(),
+            analysisResultRepo = get(),
+            modelPerformanceRepo = get(),
+            signalCalibrationRepo = get(),
+        )
+    }
 }

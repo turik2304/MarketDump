@@ -31,6 +31,11 @@ class RiskManagerImplOutcomeTest {
             rows.firstOrNull { it.decisionId == decisionId }
         override suspend fun findSince(since: Instant): List<DecisionOutcome> =
             rows.filter { it.closedAt >= since }
+        override suspend fun findEligibleForCalibration(
+            windowStart: Instant,
+            windowEnd: Instant,
+            cutoff: Instant?,
+        ): List<DecisionOutcome> = emptyList()
     }
 
     private fun riskManager(

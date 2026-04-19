@@ -21,6 +21,7 @@ data class AnalysisResult(
     val timeHorizon: TimeHorizon,
     val retrievedContextRefs: List<String> = emptyList(),
     val modelWeight: Double = 1.0,
+    val cycleId: String? = null,
 )
 
 /**

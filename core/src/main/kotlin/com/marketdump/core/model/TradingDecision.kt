@@ -41,6 +41,7 @@ sealed interface TradingDecision {
         val stopLossPrice: Double,
         val positionSizePercent: Double,
         val timeHorizon: TimeHorizon,
+        val sourceCycleId: String? = null,
     ) : TradingDecision
 
     @Serializable
@@ -59,6 +60,7 @@ sealed interface TradingDecision {
         val stopLossPrice: Double,
         val positionSizePercent: Double,
         val timeHorizon: TimeHorizon,
+        val sourceCycleId: String? = null,
     ) : TradingDecision
 
     @Serializable
@@ -139,6 +141,7 @@ data class DecisionContext(
     val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
     val activeFallbacks: List<FallbackState> = emptyList(),
     val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
+    val cycleId: String? = null,
 )
 
 /**

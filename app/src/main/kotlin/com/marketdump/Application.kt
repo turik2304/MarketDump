@@ -3,6 +3,7 @@ package com.marketdump
 import com.marketdump.app.AnalysisCycleWorker
 import com.marketdump.app.MarketEventPersistenceWorker
 import com.marketdump.app.OutcomeReconciliationWorker
+import com.marketdump.app.SelfCalibrationWorker
 import com.marketdump.aianthropic.di.anthropicModule
 import com.marketdump.aigoogle.di.geminiModule
 import com.marketdump.aiopenai.di.openAiModule
@@ -39,9 +40,11 @@ fun main() = runBlocking {
     val persistenceWorker = app.koin.get<MarketEventPersistenceWorker>()
     val analysisCycleWorker = app.koin.get<AnalysisCycleWorker>()
     val outcomeReconciliationWorker = app.koin.get<OutcomeReconciliationWorker>()
+    val selfCalibrationWorker = app.koin.get<SelfCalibrationWorker>()
 
     Runtime.getRuntime().addShutdownHook(Thread {
         logger.info { "Shutdown signal received" }
+        selfCalibrationWorker.stop()
         outcomeReconciliationWorker.stop()
         analysisCycleWorker.stop()
         persistenceWorker.stop()
@@ -55,8 +58,10 @@ fun main() = runBlocking {
         coordinator.start()
         analysisCycleWorker.start()
         outcomeReconciliationWorker.start()
+        selfCalibrationWorker.start()
     } catch (e: Exception) {
         logger.error(e) { "Startup failed" }
+        selfCalibrationWorker.stop()
         outcomeReconciliationWorker.stop()
         analysisCycleWorker.stop()
         persistenceWorker.stop()

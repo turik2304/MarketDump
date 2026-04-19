@@ -18,6 +18,6 @@ internal object ModelPerformanceTable : Table("model_performance") {
     override val primaryKey = PrimaryKey(id)
 
     init {
-        index(false, modelId, measuredAt)
+        uniqueIndex("ux_model_performance_model_measured", modelId, measuredAt)
     }
 }

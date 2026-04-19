@@ -162,6 +162,7 @@ internal class AnalysisCycleWorker(
                     openPositions = openPositions,
                     autonomyPhase = config.operatingPhase,
                     activeFallbacks = fallbacks,
+                    cycleId = cycleId,
                 )
 
                 val outcome = decisionEngine.evaluate(decisionContext)
@@ -198,9 +199,13 @@ internal class AnalysisCycleWorker(
             cycleId = cycleId,
         )
 
-        val results = scope.async { providers.map { provider -> scope.async { runProvider(provider, context) } }.awaitAll() }
+        val rawResults = scope.async { providers.map { provider -> scope.async { runProvider(provider, context) } }.awaitAll() }
             .await()
             .filterNotNull()
+        // Stamp the worker's cycleId onto every result so Phase 3a calibration can
+        // join decision_outcomes → decisions.source_cycle_id → analysis_results.cycle_id.
+        // Providers don't need to know about cycles.
+        val results = rawResults.map { it.copy(cycleId = cycleId) }
 
         // Persist each result
         for (result in results) {

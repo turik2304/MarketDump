@@ -37,6 +37,6 @@ val strategyModule = module {
 
     single<DecisionEngine> {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        DecisionEngineImpl(get(), get(), config)
+        DecisionEngineImpl(get(), get(), config, get())
     }
 }

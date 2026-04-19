@@ -31,6 +31,12 @@ interface MarketEventRepository {
 interface AnalysisResultRepository {
     suspend fun save(result: AnalysisResult)
     suspend fun findRecent(symbol: String? = null, limit: Int = 50): List<AnalysisResult>
+
+    /**
+     * Return all results stamped with [cycleId]. Phase 3a calibration joins
+     * `DecisionOutcome → Decision.sourceCycleId → AnalysisResult[]` by this key.
+     */
+    suspend fun findByCycleId(cycleId: String): List<AnalysisResult>
 }
 
 /**
@@ -52,6 +58,18 @@ interface DecisionOutcomeRepository {
     suspend fun save(outcome: DecisionOutcome)
     suspend fun findByDecisionId(decisionId: String): DecisionOutcome?
     suspend fun findSince(since: Instant): List<DecisionOutcome>
+
+    /**
+     * Return outcomes in `[windowStart, windowEnd)` with `closedAt >= cutoff`
+     * (when provided) and `tradingMode ∈ {PAPER, LIVE}`. Exclusive upper bound
+     * supports byte-identical reruns of [com.marketdump.app.SelfCalibrationWorker]
+     * for a fixed `asOf = windowEnd` (ADR-001 §11.5.1).
+     */
+    suspend fun findEligibleForCalibration(
+        windowStart: Instant,
+        windowEnd: Instant,
+        cutoff: Instant?,
+    ): List<DecisionOutcome>
 }
 
 /**
@@ -81,8 +99,15 @@ interface EmbeddingRepository {
  * Persistence boundary for per-model performance tracking (ADR-001 §11.5).
  */
 interface ModelPerformanceRepository {
+    /** Upsert by `(modelId, measuredAt)` — idempotent on re-run for a fixed `asOf` bucket. */
     suspend fun save(snapshot: ModelPerformanceSnapshot)
     suspend fun findRecent(modelId: String, since: Instant): List<ModelPerformanceSnapshot>
+
+    /**
+     * Latest snapshot per distinct `modelId`. Consumed by
+     * [com.marketdump.strategy.DecisionEngineImpl] to weight consensus votes.
+     */
+    suspend fun findLatestAll(): List<ModelPerformanceSnapshot>
 }
 
 /**

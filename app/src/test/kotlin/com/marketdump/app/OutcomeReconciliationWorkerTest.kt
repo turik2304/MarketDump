@@ -92,6 +92,11 @@ class OutcomeReconciliationWorkerTest {
             preExisting[decisionId] ?: saved.firstOrNull { it.decisionId == decisionId }
         override suspend fun findSince(since: Instant): List<DecisionOutcome> =
             saved.filter { it.closedAt >= since }
+        override suspend fun findEligibleForCalibration(
+            windowStart: Instant,
+            windowEnd: Instant,
+            cutoff: Instant?,
+        ): List<DecisionOutcome> = emptyList()
     }
 
     private class FakeMarketEventRepo(

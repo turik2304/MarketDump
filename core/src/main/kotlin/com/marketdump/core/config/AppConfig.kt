@@ -42,6 +42,7 @@ data class AppConfig(
     val maxCalibrationDriftPercent: Double = 30.0,
     val maxCalibrationAdjustmentPerCycle: Double = 0.15,
     val calibrationWindowDays: Int = 90,
+    val selfCalibrationEnabled: Boolean = true,
 
     // --- Analysis cycle (ADR-001 §7.4) ---
     val analysisCycleIntervalMinutes: Long = 240,

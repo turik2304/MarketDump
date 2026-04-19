@@ -136,6 +136,8 @@ class AnalysisCycleWorkerSpendCapTest {
             saved.add(result)
         }
         override suspend fun findRecent(symbol: String?, limit: Int): List<AnalysisResult> = saved
+        override suspend fun findByCycleId(cycleId: String): List<AnalysisResult> =
+            saved.filter { it.cycleId == cycleId }
     }
 
     private class FakeAuditRepo(private val totalCost: Double) : AiCallAuditRepository {

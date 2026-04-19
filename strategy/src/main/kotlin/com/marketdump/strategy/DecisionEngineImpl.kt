@@ -2,6 +2,8 @@ package com.marketdump.strategy
 
 import com.marketdump.core.api.DecisionEngine
 import com.marketdump.core.api.DecisionEngineResult
+import com.marketdump.core.api.ModelPerformanceRepository
+import com.marketdump.core.api.ModelPerformanceSnapshot
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.DecisionContext
@@ -30,7 +32,21 @@ internal class DecisionEngineImpl(
     private val riskManager: RiskManager,
     private val reversalGuard: ReversalGuard,
     private val config: AppConfig,
+    private val modelPerformanceRepo: ModelPerformanceRepository,
 ) : DecisionEngine {
+
+    /**
+     * Reader-side frozen-policy gate (ADR-001 §11.5.1): below
+     * [AppConfig.minOutcomesForSelfTeaching] samples the snapshot is treated as
+     * neutral (weight = 1.0), so consensus reduces to the pre-calibration path.
+     * Mirrors [com.marketdump.santiment.signal.CompositeSignalDetector]'s
+     * `resolveConfidence` gate for signals.
+     */
+    private fun ModelPerformanceSnapshot?.effectiveTrust(): Double {
+        if (this == null) return 1.0
+        if (sampleCount < config.minOutcomesForSelfTeaching) return 1.0
+        return trustWeight
+    }
 
     @OptIn(ExperimentalUuidApi::class)
     override suspend fun evaluate(context: DecisionContext): DecisionEngineResult {
@@ -58,22 +74,29 @@ internal class DecisionEngineImpl(
             )
         }
 
-        // Consensus check: one vote per model
-        data class ProviderVote(val modelId: String, val direction: SignalDirection, val avgSignalConfidence: Double)
+        // Load latest trust snapshot per model (ADR-001 §11.5). Empty map → unweighted path.
+        val trustByModel = try {
+            modelPerformanceRepo.findLatestAll().associateBy { it.modelId }
+        } catch (e: Exception) {
+            logger.warn(e) { "Failed to load model performance snapshots; falling back to unweighted consensus" }
+            emptyMap()
+        }
+
+        // Consensus check: one vote per model, weighted by per-model trust (ADR-001 §11.5.2)
+        data class ProviderVote(
+            val modelId: String,
+            val direction: SignalDirection,
+            val avgSignalConfidence: Double,
+            val trustWeight: Double,
+        )
 
         val providerVotes = latestPerModel.mapNotNull { latest ->
-                val providerSignals = latest.signals.filter { it.symbol == symbol }
-                if (providerSignals.isEmpty()) return@mapNotNull null
-                val longCount = providerSignals.count { it.direction == SignalDirection.LONG }
-                val shortCount = providerSignals.count { it.direction == SignalDirection.SHORT }
-                val direction = when {
-                    longCount > shortCount -> SignalDirection.LONG
-                    shortCount > longCount -> SignalDirection.SHORT
-                    else -> SignalDirection.NEUTRAL
-                }
-                val avgConf = providerSignals.filter { it.direction == direction }.map { it.confidence }.average()
-                ProviderVote(latest.modelId, direction, avgConf)
-            }
+            val direction = ProviderVoteResolver.resolveVote(latest, symbol) ?: return@mapNotNull null
+            val providerSignals = latest.signals.filter { it.symbol == symbol }
+            val avgConf = providerSignals.filter { it.direction == direction }.map { it.confidence }.average()
+            val trust = trustByModel[latest.modelId].effectiveTrust()
+            ProviderVote(latest.modelId, direction, avgConf, trust)
+        }
 
         val totalProviders = providerVotes.size
 
@@ -86,27 +109,35 @@ internal class DecisionEngineImpl(
             )
         }
 
-        val longVotes = providerVotes.count { it.direction == SignalDirection.LONG }
-        val shortVotes = providerVotes.count { it.direction == SignalDirection.SHORT }
-        val consensusDirection: SignalDirection
-        val consensusCount: Int
+        // Weighted consensus: neutrals remain in the denominator, so a single strong
+        // weighted vote can't pass minConsensusRatio when two models abstained.
+        // When all trust = 1.0 this reduces exactly to the legacy unweighted counts.
+        val weightedLong = providerVotes.filter { it.direction == SignalDirection.LONG }.sumOf { it.trustWeight }
+        val weightedShort = providerVotes.filter { it.direction == SignalDirection.SHORT }.sumOf { it.trustWeight }
+        val weightedNeutral = providerVotes.filter { it.direction == SignalDirection.NEUTRAL }.sumOf { it.trustWeight }
+        val totalWeight = weightedLong + weightedShort + weightedNeutral
 
-        if (longVotes > shortVotes) {
+        val consensusDirection: SignalDirection
+        val consensusWeight: Double
+
+        if (weightedLong > weightedShort) {
             consensusDirection = SignalDirection.LONG
-            consensusCount = longVotes
-        } else if (shortVotes > longVotes) {
+            consensusWeight = weightedLong
+        } else if (weightedShort > weightedLong) {
             consensusDirection = SignalDirection.SHORT
-            consensusCount = shortVotes
+            consensusWeight = weightedShort
         } else {
+            val longVotes = providerVotes.count { it.direction == SignalDirection.LONG }
+            val shortVotes = providerVotes.count { it.direction == SignalDirection.SHORT }
             return DecisionEngineResult.NoAction(
                 symbol = symbol,
-                reason = "No directional consensus (tied: $longVotes long, $shortVotes short from $totalProviders providers)",
+                reason = "No directional consensus (tied weighted: long=${"%.2f".format(weightedLong)}, short=${"%.2f".format(weightedShort)} from $totalProviders providers [${longVotes}L/${shortVotes}S])",
                 signalConfidence = symbolSignals.map { it.confidence }.average(),
                 consideredDirection = SignalDirection.NEUTRAL,
             )
         }
 
-        val consensusRatio = consensusCount.toDouble() / totalProviders
+        val consensusRatio = if (totalWeight > 0.0) consensusWeight / totalWeight else 0.0
         if (consensusRatio < config.minConsensusRatio) {
             return DecisionEngineResult.NoAction(
                 symbol = symbol,
@@ -116,12 +147,15 @@ internal class DecisionEngineImpl(
             )
         }
 
-        // Confidence check: average signal-level confidence per agreeing provider
-        val avgConfidence = providerVotes
-            .filter { it.direction == consensusDirection }
-            .map { it.avgSignalConfidence }
-            .average()
-            .takeIf { !it.isNaN() } ?: 0.0
+        // Trust-weighted confidence across agreeing providers. When all trust = 1.0,
+        // Σ(w·c) / Σ(w) == mean(c) — identical to the legacy uniform average.
+        val agreeing = providerVotes.filter { it.direction == consensusDirection }
+        val agreeingWeight = agreeing.sumOf { it.trustWeight }
+        val avgConfidence = if (agreeingWeight > 0.0) {
+            agreeing.sumOf { it.trustWeight * it.avgSignalConfidence } / agreeingWeight
+        } else {
+            0.0
+        }
 
         if (avgConfidence < config.minAverageConfidence) {
             return DecisionEngineResult.NoAction(
@@ -256,6 +290,7 @@ internal class DecisionEngineImpl(
                 stopLossPrice = proposed.stopLossPrice,
                 positionSizePercent = positionSize,
                 timeHorizon = proposed.timeHorizon,
+                sourceCycleId = context.cycleId,
             )
             SignalDirection.SHORT -> TradingDecision.OpenShort(
                 id = decisionId,
@@ -272,6 +307,7 @@ internal class DecisionEngineImpl(
                 stopLossPrice = proposed.stopLossPrice,
                 positionSizePercent = positionSize,
                 timeHorizon = proposed.timeHorizon,
+                sourceCycleId = context.cycleId,
             )
             SignalDirection.NEUTRAL -> return DecisionEngineResult.NoAction(
                 symbol = symbol,

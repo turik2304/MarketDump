@@ -24,6 +24,7 @@ internal class ExposedAnalysisResultRepository : AnalysisResultRepository {
             it[primarySymbol] = result.signals.firstOrNull()?.symbol
             it[confidenceScore] = result.confidenceScore
             it[timeHorizon] = result.timeHorizon.name
+            it[cycleId] = result.cycleId
             it[payload] = json.encodeToString(result)
         }
         Unit
@@ -36,6 +37,13 @@ internal class ExposedAnalysisResultRepository : AnalysisResultRepository {
         }
         query.orderBy(AnalysisResultsTable.timestamp, SortOrder.DESC)
             .limit(limit)
+            .map { json.decodeFromString<AnalysisResult>(it[AnalysisResultsTable.payload]) }
+    }
+
+    override suspend fun findByCycleId(cycleId: String): List<AnalysisResult> = dbQuery {
+        AnalysisResultsTable.selectAll()
+            .where { AnalysisResultsTable.cycleId eq cycleId }
+            .orderBy(AnalysisResultsTable.timestamp, SortOrder.ASC)
             .map { json.decodeFromString<AnalysisResult>(it[AnalysisResultsTable.payload]) }
     }
 }

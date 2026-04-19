@@ -12,6 +12,7 @@ internal object AnalysisResultsTable : Table("analysis_results") {
     val primarySymbol = varchar("primary_symbol", 32).nullable()
     val confidenceScore = double("confidence_score")
     val timeHorizon = varchar("time_horizon", 16)
+    val cycleId = varchar("cycle_id", 64).nullable()
     val payload = jsonb("payload", { it }, { it })
 
     override val primaryKey = PrimaryKey(analysisId)
@@ -19,5 +20,6 @@ internal object AnalysisResultsTable : Table("analysis_results") {
     init {
         index(false, timestamp)
         index(false, primarySymbol, timestamp)
+        index(false, cycleId)
     }
 }

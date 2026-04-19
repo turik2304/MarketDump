@@ -33,6 +33,11 @@ internal class ExposedDecisionRepository : DecisionRepository {
                 is TradingDecision.CloseShort -> decision.originalDecisionId.takeIf { s -> s.isNotBlank() }
                 else -> null
             }
+            it[sourceCycleId] = when (decision) {
+                is TradingDecision.OpenLong -> decision.sourceCycleId
+                is TradingDecision.OpenShort -> decision.sourceCycleId
+                else -> null
+            }
             it[payload] = json.encodeToString(decision)
         }
         Unit

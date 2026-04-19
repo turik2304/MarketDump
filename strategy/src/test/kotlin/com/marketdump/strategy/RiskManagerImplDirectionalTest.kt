@@ -17,6 +17,11 @@ class RiskManagerImplDirectionalTest {
         override suspend fun save(outcome: DecisionOutcome) = Unit
         override suspend fun findByDecisionId(decisionId: String): DecisionOutcome? = null
         override suspend fun findSince(since: Instant): List<DecisionOutcome> = emptyList()
+        override suspend fun findEligibleForCalibration(
+            windowStart: Instant,
+            windowEnd: Instant,
+            cutoff: Instant?,
+        ): List<DecisionOutcome> = emptyList()
     }
 
     private fun buildManager(): RiskManagerImpl {

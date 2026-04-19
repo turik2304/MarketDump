@@ -2,6 +2,7 @@ package com.marketdump.storage.repository
 
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.TradingMode
 import com.marketdump.storage.dbQuery
 import com.marketdump.storage.table.DecisionOutcomesTable
 import kotlinx.serialization.encodeToString
@@ -44,6 +45,23 @@ internal class ExposedDecisionOutcomeRepository : DecisionOutcomeRepository {
         DecisionOutcomesTable.selectAll()
             .where { DecisionOutcomesTable.closedAt greaterEq since }
             .orderBy(DecisionOutcomesTable.closedAt, SortOrder.DESC)
+            .map { json.decodeFromString<DecisionOutcome>(it[DecisionOutcomesTable.payload]) }
+    }
+
+    override suspend fun findEligibleForCalibration(
+        windowStart: Instant,
+        windowEnd: Instant,
+        cutoff: Instant?,
+    ): List<DecisionOutcome> = dbQuery {
+        val effectiveStart = if (cutoff != null && cutoff > windowStart) cutoff else windowStart
+        val eligibleModes = listOf(TradingMode.PAPER.name, TradingMode.LIVE.name)
+        DecisionOutcomesTable.selectAll()
+            .where {
+                (DecisionOutcomesTable.closedAt greaterEq effectiveStart) and
+                    (DecisionOutcomesTable.closedAt less windowEnd) and
+                    (DecisionOutcomesTable.tradingMode inList eligibleModes)
+            }
+            .orderBy(DecisionOutcomesTable.closedAt, SortOrder.ASC)
             .map { json.decodeFromString<DecisionOutcome>(it[DecisionOutcomesTable.payload]) }
     }
 }

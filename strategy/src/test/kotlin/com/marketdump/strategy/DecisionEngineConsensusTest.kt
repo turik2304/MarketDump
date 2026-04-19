@@ -2,6 +2,8 @@ package com.marketdump.strategy
 
 import com.marketdump.core.api.DecisionEngineResult
 import com.marketdump.core.api.DecisionRepository
+import com.marketdump.core.api.ModelPerformanceRepository
+import com.marketdump.core.api.ModelPerformanceSnapshot
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.AnalysisResult
@@ -75,8 +77,20 @@ class DecisionEngineConsensusTest {
         override suspend fun setCooldown(symbol: String) = Unit
     }
 
-    private fun engine(config: AppConfig = AppConfig.DEFAULT) =
-        DecisionEngineImpl(permissiveRisk, ReversalGuard(config, fakeDecisionRepo), config)
+    /**
+     * Fake [ModelPerformanceRepository]. Tests that override snapshots pass a map;
+     * the default empty map drives the "no snapshots → unweighted path" regression.
+     */
+    private class FakeTrustRepo(private val snapshots: List<ModelPerformanceSnapshot> = emptyList()) : ModelPerformanceRepository {
+        override suspend fun save(snapshot: ModelPerformanceSnapshot) = Unit
+        override suspend fun findRecent(modelId: String, since: Instant): List<ModelPerformanceSnapshot> = emptyList()
+        override suspend fun findLatestAll(): List<ModelPerformanceSnapshot> = snapshots
+    }
+
+    private fun engine(
+        config: AppConfig = AppConfig.DEFAULT,
+        trust: ModelPerformanceRepository = FakeTrustRepo(),
+    ) = DecisionEngineImpl(permissiveRisk, ReversalGuard(config, fakeDecisionRepo), config, trust)
 
     private fun signal(direction: SignalDirection, confidence: Double) = TradingSignal(
         symbol = symbol,
@@ -210,6 +224,110 @@ class DecisionEngineConsensusTest {
                 analysis("m2", SignalDirection.LONG, 0.5),
             )),
         )
+        val noAction = result as? DecisionEngineResult.NoAction ?: fail("expected NoAction, got $result")
+        assertEquals(SignalDirection.LONG, noAction.consideredDirection)
+    }
+
+    // --- Phase 3a weighted-consensus regression + math (ADR-001 §11.5.2) ---
+
+    private fun snap(modelId: String, trustWeight: Double, sampleCount: Int) = ModelPerformanceSnapshot(
+        modelId = modelId,
+        provider = modelId,
+        hitRate = 0.55,
+        averagePnlPercent = 0.5,
+        measuredAt = Clock.System.now(),
+        trustWeight = trustWeight,
+        sampleCount = sampleCount,
+    )
+
+    @Test
+    fun `regression — empty trust repo preserves unweighted behavior`() = runTest {
+        // Same 3 providers 2 LONG 1 SHORT case; empty repo must still emit Trade OpenLong.
+        val eng = engine(trust = FakeTrustRepo(emptyList()))
+        val result = eng.evaluate(
+            context(listOf(
+                analysis("m1", SignalDirection.LONG, 0.7),
+                analysis("m2", SignalDirection.LONG, 0.7),
+                analysis("m3", SignalDirection.SHORT, 0.7),
+            )),
+        )
+        val trade = result as? DecisionEngineResult.Trade ?: fail("expected Trade, got $result")
+        assertTrue(trade.decision is TradingDecision.OpenLong)
+    }
+
+    @Test
+    fun `regression — all trust 1 point 0 above threshold preserves unweighted behavior`() = runTest {
+        val min = AppConfig.DEFAULT.minOutcomesForSelfTeaching
+        val eng = engine(trust = FakeTrustRepo(listOf(
+            snap("m1", trustWeight = 1.0, sampleCount = min + 10),
+            snap("m2", trustWeight = 1.0, sampleCount = min + 10),
+            snap("m3", trustWeight = 1.0, sampleCount = min + 10),
+        )))
+        val result = eng.evaluate(
+            context(listOf(
+                analysis("m1", SignalDirection.LONG, 0.7),
+                analysis("m2", SignalDirection.LONG, 0.7),
+                analysis("m3", SignalDirection.SHORT, 0.7),
+            )),
+        )
+        val trade = result as? DecisionEngineResult.Trade ?: fail("expected Trade, got $result")
+        assertTrue(trade.decision is TradingDecision.OpenLong)
+    }
+
+    @Test
+    fun `frozen-policy gate — snapshots below min sample count are ignored`() = runTest {
+        // Below-threshold snapshots would drag LONG votes down, but must be treated as 1.0
+        // so the result matches the unweighted 2-of-3 LONG consensus.
+        val eng = engine(trust = FakeTrustRepo(listOf(
+            snap("m1", trustWeight = 0.7, sampleCount = 1),  // below threshold → ignored
+            snap("m2", trustWeight = 0.7, sampleCount = 1),  // below threshold → ignored
+        )))
+        val result = eng.evaluate(
+            context(listOf(
+                analysis("m1", SignalDirection.LONG, 0.7),
+                analysis("m2", SignalDirection.LONG, 0.7),
+                analysis("m3", SignalDirection.SHORT, 0.7),
+            )),
+        )
+        val trade = result as? DecisionEngineResult.Trade ?: fail("expected Trade, got $result")
+        assertTrue(trade.decision is TradingDecision.OpenLong)
+    }
+
+    @Test
+    fun `weighted consensus — two LONG at 1 point 2 vs one SHORT at 0 point 8 emits Trade OpenLong`() = runTest {
+        val min = AppConfig.DEFAULT.minOutcomesForSelfTeaching
+        val eng = engine(trust = FakeTrustRepo(listOf(
+            snap("m1", trustWeight = 1.2, sampleCount = min + 10),
+            snap("m2", trustWeight = 1.2, sampleCount = min + 10),
+            snap("m3", trustWeight = 0.8, sampleCount = min + 10),
+        )))
+        val result = eng.evaluate(
+            context(listOf(
+                analysis("m1", SignalDirection.LONG, 0.7),
+                analysis("m2", SignalDirection.LONG, 0.7),
+                analysis("m3", SignalDirection.SHORT, 0.7),
+            )),
+        )
+        // weightedLong=2.4, weightedShort=0.8, total=3.2 → ratio=0.75 ≥ 2/3 → Trade LONG
+        val trade = result as? DecisionEngineResult.Trade ?: fail("expected Trade, got $result")
+        assertTrue(trade.decision is TradingDecision.OpenLong)
+    }
+
+    @Test
+    fun `neutrals in denominator — 1 LONG 1 NEUTRAL at equal trust emits NoAction`() = runTest {
+        // Matches the unweighted 1-of-2 case: not enough consensus.
+        val min = AppConfig.DEFAULT.minOutcomesForSelfTeaching
+        val eng = engine(trust = FakeTrustRepo(listOf(
+            snap("m1", trustWeight = 1.2, sampleCount = min + 10),
+            snap("m2", trustWeight = 1.2, sampleCount = min + 10),
+        )))
+        val result = eng.evaluate(
+            context(listOf(
+                analysis("m1", SignalDirection.LONG, 0.7),
+                analysis("m2", SignalDirection.NEUTRAL, 0.7),
+            )),
+        )
+        // weightedLong=1.2, weightedShort=0, weightedNeutral=1.2, total=2.4 → ratio=0.5 < 2/3 → NoAction
         val noAction = result as? DecisionEngineResult.NoAction ?: fail("expected NoAction, got $result")
         assertEquals(SignalDirection.LONG, noAction.consideredDirection)
     }

@@ -2,6 +2,8 @@ package com.marketdump.strategy
 
 import com.marketdump.core.api.DecisionEngineResult
 import com.marketdump.core.api.DecisionRepository
+import com.marketdump.core.api.ModelPerformanceRepository
+import com.marketdump.core.api.ModelPerformanceSnapshot
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.AnalysisResult
@@ -29,8 +31,15 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import kotlin.time.Clock
+import kotlin.time.Instant
 
 class DecisionEngineImplPositionAwareTest {
+
+    private val emptyTrustRepo = object : ModelPerformanceRepository {
+        override suspend fun save(snapshot: ModelPerformanceSnapshot) = Unit
+        override suspend fun findRecent(modelId: String, since: Instant): List<ModelPerformanceSnapshot> = emptyList()
+        override suspend fun findLatestAll(): List<ModelPerformanceSnapshot> = emptyList()
+    }
 
     private val fakeDecisionRepo = object : DecisionRepository {
         override suspend fun save(decision: TradingDecision) = Unit
@@ -130,7 +139,7 @@ class DecisionEngineImplPositionAwareTest {
         config: AppConfig,
         risk: RiskManager,
         guard: ReversalGuard,
-    ) = DecisionEngineImpl(risk, guard, config)
+    ) = DecisionEngineImpl(risk, guard, config, emptyTrustRepo)
 
     private fun heldLong(symbol: String = "BTCUSDT") = Position(
         symbol = symbol,
