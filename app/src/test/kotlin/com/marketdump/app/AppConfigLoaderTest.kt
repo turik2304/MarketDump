@@ -1,0 +1,133 @@
+package com.marketdump.app
+
+import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.OperatingPhase
+import com.marketdump.core.model.TradingMode
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import kotlin.time.Instant
+
+class AppConfigLoaderTest {
+
+    @Test
+    fun `no overrides returns default`() {
+        val cfg = AppConfigLoader.load(env = emptyMap(), sysProps = emptyMap())
+        assertEquals(AppConfig.DEFAULT.aiDailySpendCapUsd, cfg.aiDailySpendCapUsd)
+        assertEquals(AppConfig.DEFAULT.healthPort, cfg.healthPort)
+        assertEquals(AppConfig.DEFAULT.healthBindHost, cfg.healthBindHost)
+    }
+
+    @Test
+    fun `env var takes precedence over sysprop`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "25"),
+            sysProps = mapOf("marketdump.aiDailySpendCapUsd" to "99"),
+        )
+        assertEquals(25.0, cfg.aiDailySpendCapUsd)
+    }
+
+    @Test
+    fun `sysprop used when env var absent`() {
+        val cfg = AppConfigLoader.load(
+            env = emptyMap(),
+            sysProps = mapOf("marketdump.aiDailySpendCapUsd" to "7.5"),
+        )
+        assertEquals(7.5, cfg.aiDailySpendCapUsd)
+    }
+
+    @Test
+    fun `malformed double falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "not-a-number"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.aiDailySpendCapUsd, cfg.aiDailySpendCapUsd)
+    }
+
+    @Test
+    fun `malformed int falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_HEALTH_PORT" to "NaN"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.healthPort, cfg.healthPort)
+    }
+
+    @Test
+    fun `malformed boolean falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_ANALYSIS_ENABLED" to "maybe"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.analysisEnabled, cfg.analysisEnabled)
+    }
+
+    @Test
+    fun `unknown enum falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_OPERATING_PHASE" to "INVALID"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.operatingPhase, cfg.operatingPhase)
+    }
+
+    @Test
+    fun `valid enum override is applied`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_OPERATING_PHASE" to "SUPERVISED_LIVE",
+                "MARKETDUMP_TRADING_MODE" to "LIVE",
+            ),
+            sysProps = emptyMap(),
+        )
+        assertEquals(OperatingPhase.SUPERVISED_LIVE, cfg.operatingPhase)
+        assertEquals(TradingMode.LIVE, cfg.tradingMode)
+    }
+
+    @Test
+    fun `ISO-8601 instant override parses correctly`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_CALIBRATION_DECISIONS_AFTER" to "2026-04-19T00:00:00Z"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(Instant.parse("2026-04-19T00:00:00Z"), cfg.calibrationDecisionsAfter)
+    }
+
+    @Test
+    fun `malformed instant falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_CALIBRATION_DECISIONS_AFTER" to "yesterday"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.calibrationDecisionsAfter, cfg.calibrationDecisionsAfter)
+    }
+
+    @Test
+    fun `boolean accepts common truthy and falsy values`() {
+        val trueValues = listOf("true", "TRUE", "1", "yes", "on")
+        val falseValues = listOf("false", "FALSE", "0", "no", "off")
+        for (v in trueValues) {
+            val cfg = AppConfigLoader.load(
+                env = mapOf("MARKETDUMP_ANALYSIS_ENABLED" to v),
+                sysProps = emptyMap(),
+            )
+            assertEquals(true, cfg.analysisEnabled, "value '$v' should parse true")
+        }
+        for (v in falseValues) {
+            val cfg = AppConfigLoader.load(
+                env = mapOf("MARKETDUMP_ANALYSIS_ENABLED" to v),
+                sysProps = emptyMap(),
+            )
+            assertEquals(false, cfg.analysisEnabled, "value '$v' should parse false")
+        }
+    }
+
+    @Test
+    fun `bind host override accepts any string`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_HEALTH_BIND_HOST" to "0.0.0.0"),
+            sysProps = emptyMap(),
+        )
+        assertEquals("0.0.0.0", cfg.healthBindHost)
+    }
+}

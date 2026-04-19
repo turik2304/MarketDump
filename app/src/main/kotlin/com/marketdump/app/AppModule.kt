@@ -3,6 +3,7 @@ package com.marketdump.app
 import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
+import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
 import io.ktor.client.HttpClient
@@ -11,9 +12,21 @@ import org.koin.dsl.module
 
 val appModule = module {
 
-    single { AppConfig.DEFAULT }
+    single { AppConfigLoader.load() }
 
     single<EventBus> { InMemoryEventBus() }
+
+    single { WorkerHeartbeatRegistry() }
+    single { RuntimeSnapshot() }
+
+    single {
+        HealthHttpServer(
+            config = get<AppConfig>(),
+            heartbeat = get(),
+            riskManager = get<RiskManager>(),
+            runtimeSnapshot = get(),
+        )
+    }
 
     single {
         val collectors = listOf(
@@ -27,7 +40,7 @@ val appModule = module {
         PipelineCoordinator(collectors, get(), httpClients)
     }
 
-    single { MarketEventPersistenceWorker(get(), get()) }
+    single { MarketEventPersistenceWorker(get(), get(), get()) }
 
     single {
         AnalysisCycleWorker(
@@ -41,6 +54,8 @@ val appModule = module {
             decisionRepo = get(),
             nonActionRepo = get(),
             aiCallAuditRepo = get(),
+            heartbeat = get(),
+            runtimeSnapshot = get(),
         )
     }
 
@@ -52,6 +67,7 @@ val appModule = module {
             decisionOutcomeRepo = get(),
             marketEventRepo = get(),
             riskManager = get(),
+            heartbeat = get(),
         )
     }
 
@@ -63,6 +79,7 @@ val appModule = module {
             analysisResultRepo = get(),
             modelPerformanceRepo = get(),
             signalCalibrationRepo = get(),
+            heartbeat = get(),
         )
     }
 }

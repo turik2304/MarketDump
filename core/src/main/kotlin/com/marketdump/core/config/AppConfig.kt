@@ -75,6 +75,10 @@ data class AppConfig(
     val maxRankByMarketCap: Int = 30,
     val minListingAgeDays: Int = 90,
     val minVenueDepthUsd: Double = 500_000.0,
+
+    // --- Ops / runtime hardening (Phase 3b-ops) ---
+    val healthPort: Int = 8081,
+    val healthBindHost: String = "127.0.0.1",
 ) {
     companion object {
         val DEFAULT = AppConfig()

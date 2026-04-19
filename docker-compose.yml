@@ -17,5 +17,33 @@ services:
       timeout: 5s
       retries: 5
 
+  app:
+    build: .
+    container_name: marketdump-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # JVM inside the container binds to 0.0.0.0 so the published host port reaches it.
+      # Host-side, only 127.0.0.1 can hit 8081 (see ports below).
+      MARKETDUMP_HEALTH_BIND_HOST: "0.0.0.0"
+      MARKETDUMP_HEALTH_PORT: "8081"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: marketdump
+      DB_USER: marketdump
+      DB_PASSWORD: marketdump
+    env_file:
+      - .env.paper
+    ports:
+      - "127.0.0.1:8081:8081"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
 volumes:
   pgdata:

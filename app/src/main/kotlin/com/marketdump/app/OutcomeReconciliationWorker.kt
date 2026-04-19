@@ -61,6 +61,7 @@ internal class OutcomeReconciliationWorker(
     private val decisionOutcomeRepo: DecisionOutcomeRepository,
     private val marketEventRepo: MarketEventRepository,
     private val riskManager: RiskManager,
+    private val heartbeat: WorkerHeartbeatRegistry? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -89,9 +90,12 @@ internal class OutcomeReconciliationWorker(
     }
 
     internal suspend fun runCycleSafe() {
+        heartbeat?.recordAttempt(HealthWorkerNames.OUTCOME_RECONCILIATION)
         try {
             runCycle()
+            heartbeat?.recordSuccess(HealthWorkerNames.OUTCOME_RECONCILIATION)
         } catch (e: Exception) {
+            heartbeat?.recordFailure(HealthWorkerNames.OUTCOME_RECONCILIATION, e)
             logger.error(e) { "Outcome reconciliation cycle failed" }
         }
     }

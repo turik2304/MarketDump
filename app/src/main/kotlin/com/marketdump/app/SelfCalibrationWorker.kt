@@ -79,6 +79,7 @@ internal class SelfCalibrationWorker(
     private val analysisResultRepo: AnalysisResultRepository,
     private val modelPerformanceRepo: ModelPerformanceRepository,
     private val signalCalibrationRepo: SignalCalibrationRepository,
+    private val heartbeat: WorkerHeartbeatRegistry? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -109,9 +110,12 @@ internal class SelfCalibrationWorker(
     }
 
     internal suspend fun runCycleSafe(asOf: Instant = currentUtcMidnight()) {
+        heartbeat?.recordAttempt(HealthWorkerNames.SELF_CALIBRATION)
         try {
             runCycle(asOf)
+            heartbeat?.recordSuccess(HealthWorkerNames.SELF_CALIBRATION)
         } catch (e: Exception) {
+            heartbeat?.recordFailure(HealthWorkerNames.SELF_CALIBRATION, e)
             logger.error(e) { "Self-calibration cycle failed at asOf=$asOf" }
         }
     }

@@ -26,6 +26,7 @@ private val logger = KotlinLogging.logger {}
 internal class MarketEventPersistenceWorker(
     private val eventBus: EventBus,
     private val repository: MarketEventRepository,
+    private val heartbeat: WorkerHeartbeatRegistry? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -51,6 +52,7 @@ internal class MarketEventPersistenceWorker(
                     batch.add(next)
                 }
 
+                heartbeat?.recordAttempt(HealthWorkerNames.MARKET_EVENT_PERSISTENCE)
                 var saved = false
                 for (attempt in 1..3) {
                     try {
@@ -62,7 +64,13 @@ internal class MarketEventPersistenceWorker(
                         if (attempt < 3) delay(1000L * attempt)
                     }
                 }
-                if (!saved) {
+                if (saved) {
+                    heartbeat?.recordSuccess(HealthWorkerNames.MARKET_EVENT_PERSISTENCE)
+                } else {
+                    heartbeat?.recordFailure(
+                        HealthWorkerNames.MARKET_EVENT_PERSISTENCE,
+                        RuntimeException("drop after 3 attempts (${batch.size} events)"),
+                    )
                     logger.error { "Dropping ${batch.size} events after 3 failed attempts" }
                 }
                 batch.clear()

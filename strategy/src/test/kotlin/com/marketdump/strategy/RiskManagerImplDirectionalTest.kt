@@ -29,7 +29,7 @@ class RiskManagerImplDirectionalTest {
         return RiskManagerImpl(
             config,
             PositionSizer(config),
-            FallbackStateRegistry(),
+            FallbackStateRegistry(InMemoryFallbackStateRepository),
             AssetEligibilityService(config),
             emptyOutcomeRepo,
         )

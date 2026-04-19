@@ -4,6 +4,8 @@ import com.marketdump.core.model.AiCallAudit
 import com.marketdump.core.model.AiCallStatus
 import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.FallbackState
+import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.MarketEvent
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.TradingDecision
@@ -117,6 +119,30 @@ interface SignalCalibrationRepository {
     suspend fun save(entry: SignalCalibrationEntry)
     suspend fun findBySignalType(signalType: String): SignalCalibrationEntry?
     suspend fun findAll(): List<SignalCalibrationEntry>
+}
+
+/**
+ * Persistence boundary for fallback-state durability (Phase 3b-ops).
+ *
+ * Fallbacks used to live only in-memory. DB-backed persistence lets a
+ * `TRADING_HALTED` (or any other) state survive a restart so a process
+ * bounce doesn't silently clear a live halt.
+ */
+interface FallbackStateRepository {
+    /** Upsert by [FallbackState.trigger] primary key. */
+    suspend fun upsert(state: FallbackState)
+
+    suspend fun delete(trigger: FallbackTrigger)
+
+    /**
+     * Rows whose `expiresAt IS NULL OR expiresAt > now`. Expired rows are
+     * filtered server-side, not mutated. Callers run [deleteExpired] if
+     * they want to keep the table tidy.
+     */
+    suspend fun findAllActive(now: Instant): List<FallbackState>
+
+    /** Delete rows with `expiresAt <= now`. Returns rows removed (for logging). */
+    suspend fun deleteExpired(now: Instant): Int
 }
 
 /**

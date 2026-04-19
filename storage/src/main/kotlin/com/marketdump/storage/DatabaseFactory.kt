@@ -6,6 +6,7 @@ import com.marketdump.storage.table.AnalysisResultsTable
 import com.marketdump.storage.table.DecisionOutcomesTable
 import com.marketdump.storage.table.DecisionsTable
 import com.marketdump.storage.table.EmbeddingsTable
+import com.marketdump.storage.table.FallbackStatesTable
 import com.marketdump.storage.table.MarketEventsTable
 import com.marketdump.storage.table.ModelPerformanceTable
 import com.marketdump.storage.table.NonActionsTable
@@ -48,6 +49,7 @@ internal class DatabaseFactory {
                 SignalCalibrationsTable,
                 NonActionsTable,
                 AiCallAuditsTable,
+                FallbackStatesTable,
             )
         }
 

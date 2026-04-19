@@ -45,7 +45,7 @@ class RiskManagerImplOutcomeTest {
             maxWeeklyLossPercent = 7.0,
         ),
     ): Pair<RiskManagerImpl, FallbackStateRegistry> {
-        val registry = FallbackStateRegistry()
+        val registry = FallbackStateRegistry(InMemoryFallbackStateRepository)
         val impl = RiskManagerImpl(
             config = config,
             positionSizer = PositionSizer(config),

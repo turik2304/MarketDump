@@ -18,7 +18,7 @@ val strategyModule = module {
         PositionSizer(config)
     }
 
-    single { FallbackStateRegistry() }
+    single { FallbackStateRegistry(get()) }
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT

@@ -1,0 +1,13 @@
+.gradle/
+**/build/
+.idea/
+*.iml
+.git/
+.gitignore
+docs/
+.claude/
+.env.paper
+.env.paper.*
+!/.env.paper.example
+*.log
+.DS_Store

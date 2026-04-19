@@ -5,6 +5,7 @@ import com.marketdump.core.api.AnalysisResultRepository
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.api.DecisionRepository
 import com.marketdump.core.api.EmbeddingRepository
+import com.marketdump.core.api.FallbackStateRepository
 import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.ModelPerformanceRepository
 import com.marketdump.core.api.NonActionRepository
@@ -15,6 +16,7 @@ import com.marketdump.storage.repository.ExposedAnalysisResultRepository
 import com.marketdump.storage.repository.ExposedDecisionOutcomeRepository
 import com.marketdump.storage.repository.ExposedDecisionRepository
 import com.marketdump.storage.repository.ExposedEmbeddingRepository
+import com.marketdump.storage.repository.ExposedFallbackStateRepository
 import com.marketdump.storage.repository.ExposedMarketEventRepository
 import com.marketdump.storage.repository.ExposedModelPerformanceRepository
 import com.marketdump.storage.repository.ExposedNonActionRepository
@@ -34,4 +36,5 @@ val storageModule = module {
     single<SignalCalibrationRepository> { ExposedSignalCalibrationRepository() }
     single<NonActionRepository> { ExposedNonActionRepository() }
     single<AiCallAuditRepository> { ExposedAiCallAuditRepository() }
+    single<FallbackStateRepository> { ExposedFallbackStateRepository() }
 }

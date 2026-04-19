@@ -60,6 +60,8 @@ internal class AnalysisCycleWorker(
     private val decisionRepo: DecisionRepository,
     private val nonActionRepo: NonActionRepository,
     private val aiCallAuditRepo: AiCallAuditRepository,
+    private val heartbeat: WorkerHeartbeatRegistry? = null,
+    private val runtimeSnapshot: RuntimeSnapshot? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -95,9 +97,12 @@ internal class AnalysisCycleWorker(
     }
 
     private suspend fun runCycleSafe() {
+        heartbeat?.recordAttempt(HealthWorkerNames.ANALYSIS_CYCLE)
         try {
             runCycle()
+            heartbeat?.recordSuccess(HealthWorkerNames.ANALYSIS_CYCLE)
         } catch (e: Exception) {
+            heartbeat?.recordFailure(HealthWorkerNames.ANALYSIS_CYCLE, e)
             logger.error(e) { "Analysis cycle failed" }
         }
     }
@@ -106,6 +111,7 @@ internal class AnalysisCycleWorker(
     internal suspend fun runCycle() {
         val cycleDuration = measureTime {
             val balance = tradeExecutor.getBalance()
+            runtimeSnapshot?.updatePortfolio(balance, Clock.System.now())
             if (balance.totalEquityUsd <= 0) {
                 logger.error { "Skipping cycle — portfolio equity is zero (balance unavailable or empty)" }
                 return
