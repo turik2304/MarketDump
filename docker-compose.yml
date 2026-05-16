@@ -28,6 +28,8 @@ services:
       # Host-side, only 127.0.0.1 can hit 8081 (see ports below).
       MARKETDUMP_HEALTH_BIND_HOST: "0.0.0.0"
       MARKETDUMP_HEALTH_PORT: "8081"
+      # Phase 3c-telemetry: Logback reads LOG_DIR directly from env (no Koin).
+      LOG_DIR: /var/log/marketdump
       DB_HOST: postgres
       DB_PORT: "5432"
       DB_NAME: marketdump
@@ -37,6 +39,11 @@ services:
       - .env.paper
     ports:
       - "127.0.0.1:8081:8081"
+    volumes:
+      # Host-side bind mounts so JSON logs and watchdog reports survive container
+      # rebuilds + give the operator direct file access for grep/jq.
+      - ./logs:/var/log/marketdump
+      - ./reports:/app/reports
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8081/healthz"]

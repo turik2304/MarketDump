@@ -112,6 +112,27 @@ object AppConfigLoader {
             ?.let { parseBoolean("selfCalibrationEnabled", it, base.selfCalibrationEnabled) }
             ?: base.selfCalibrationEnabled
 
+        // --- Telemetry (Phase 3c-telemetry) ---
+        val structuredLoggingEnabled = parsed("MARKETDUMP_STRUCTURED_LOGGING_ENABLED", "marketdump.structuredLoggingEnabled")
+            ?.let { parseBoolean("structuredLoggingEnabled", it, base.structuredLoggingEnabled) }
+            ?: base.structuredLoggingEnabled
+
+        val telemetryDbEnabled = parsed("MARKETDUMP_TELEMETRY_DB_ENABLED", "marketdump.telemetryDbEnabled")
+            ?.let { parseBoolean("telemetryDbEnabled", it, base.telemetryDbEnabled) }
+            ?: base.telemetryDbEnabled
+
+        val telemetryRetentionInfoDays = parsed("MARKETDUMP_TELEMETRY_RETENTION_INFO_DAYS", "marketdump.telemetryRetentionInfoDays")
+            ?.let { parseInt("telemetryRetentionInfoDays", it, base.telemetryRetentionInfoDays) }
+            ?: base.telemetryRetentionInfoDays
+
+        val telemetryRetentionWarnErrorDays = parsed("MARKETDUMP_TELEMETRY_RETENTION_WARN_ERROR_DAYS", "marketdump.telemetryRetentionWarnErrorDays")
+            ?.let { parseInt("telemetryRetentionWarnErrorDays", it, base.telemetryRetentionWarnErrorDays) }
+            ?: base.telemetryRetentionWarnErrorDays
+
+        val telemetryAggregationFlushEvery = parsed("MARKETDUMP_TELEMETRY_AGGREGATION_FLUSH_EVERY", "marketdump.telemetryAggregationFlushEvery")
+            ?.let { parseInt("telemetryAggregationFlushEvery", it, base.telemetryAggregationFlushEvery) }
+            ?: base.telemetryAggregationFlushEvery
+
         val resolved = base.copy(
             aiDailySpendCapUsd = aiDailySpend,
             calibrationDecisionsAfter = calibrationCutoff,
@@ -121,6 +142,11 @@ object AppConfigLoader {
             healthBindHost = healthBindHost,
             analysisEnabled = analysisEnabled,
             selfCalibrationEnabled = selfCalibrationEnabled,
+            structuredLoggingEnabled = structuredLoggingEnabled,
+            telemetryDbEnabled = telemetryDbEnabled,
+            telemetryRetentionInfoDays = telemetryRetentionInfoDays,
+            telemetryRetentionWarnErrorDays = telemetryRetentionWarnErrorDays,
+            telemetryAggregationFlushEvery = telemetryAggregationFlushEvery,
         )
 
         logger.info {
@@ -128,7 +154,10 @@ object AppConfigLoader {
                 "aiDailySpendCapUsd=${resolved.aiDailySpendCapUsd}, healthPort=${resolved.healthPort}, " +
                 "healthBindHost=${resolved.healthBindHost}, analysisEnabled=${resolved.analysisEnabled}, " +
                 "selfCalibrationEnabled=${resolved.selfCalibrationEnabled}, " +
-                "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}"
+                "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
+                "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
+                "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +
+                "telemetryAggregationFlushEvery=${resolved.telemetryAggregationFlushEvery}"
         }
         return resolved
     }

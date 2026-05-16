@@ -9,6 +9,8 @@ import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.MarketEvent
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.TradingDecision
+import com.marketdump.core.model.telemetry.Severity
+import com.marketdump.core.model.telemetry.TelemetryEvent
 import kotlin.time.Duration
 import kotlin.time.Instant
 
@@ -171,6 +173,39 @@ interface AiCallAuditRepository {
     suspend fun totalCostSince(since: Instant): Double
 
     suspend fun findRecent(provider: String? = null, limit: Int = 50): List<AiCallAudit>
+}
+
+/**
+ * Persistence boundary for structured telemetry events (Phase 3c-telemetry).
+ *
+ * Scope rule: high-signal events only (worker lifecycle, errors, fallbacks,
+ * trade execution outcomes). Per-decision facts already live in dedicated
+ * tables; verbose DEBUG stays in log files only. Hot-loop events are
+ * aggregated into one row per N flushes with [TelemetryEvent.sampleRate] = N.
+ *
+ * The Phase 3d watchdog reads this table to summarize the last 24h of
+ * runtime behavior. Anti-loop note: watchdog's own rows are filtered out
+ * via `worker_name != 'watchdog'`.
+ */
+interface TelemetryEventRepository {
+    suspend fun save(event: TelemetryEvent)
+
+    suspend fun findRecent(
+        since: Instant,
+        severity: Severity? = null,
+        worker: String? = null,
+        eventType: String? = null,
+        limit: Int = 1000,
+    ): List<TelemetryEvent>
+
+    /**
+     * Tiered retention sweep. When [severityAtMost] is non-null, only rows
+     * with `severity <= severityAtMost` (ordinal) are eligible — lets the
+     * caller delete INFO at 30d but keep WARN/ERROR until 90d.
+     *
+     * Returns the number of rows deleted.
+     */
+    suspend fun deleteOlderThan(cutoff: Instant, severityAtMost: Severity? = null): Int
 }
 
 /**

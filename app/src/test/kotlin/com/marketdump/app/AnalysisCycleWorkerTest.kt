@@ -33,12 +33,27 @@ import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.TimeHorizon
 import com.marketdump.core.model.TradeAction
 import com.marketdump.core.model.TradingDecision
+import com.marketdump.app.logging.RecentEventRingBuffer
+import com.marketdump.app.logging.TelemetryEventLogger
+import com.marketdump.core.api.TelemetryEventRepository
+import com.marketdump.core.model.telemetry.EventType
+import com.marketdump.core.model.telemetry.Severity
+import com.marketdump.core.model.telemetry.TelemetryEvent
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.slf4j.MDC
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -267,5 +282,150 @@ class AnalysisCycleWorkerTest {
             risk.deactivated.contains(FallbackTrigger.AI_PROVIDERS_UNAVAILABLE),
             "AI_PROVIDERS_UNAVAILABLE must deactivate when ≥2 providers succeed",
         )
+    }
+
+    // --- Phase 3c-telemetry regression tests (codex Bug 1 + Bug 2) ---
+
+    private class CapturingTelemetryRepo : TelemetryEventRepository {
+        val saved = CopyOnWriteArrayList<TelemetryEvent>()
+        override suspend fun save(event: TelemetryEvent) {
+            saved += event
+        }
+        override suspend fun findRecent(
+            since: Instant,
+            severity: Severity?,
+            worker: String?,
+            eventType: String?,
+            limit: Int,
+        ): List<TelemetryEvent> = emptyList()
+        override suspend fun deleteOlderThan(cutoff: Instant, severityAtMost: Severity?): Int = 0
+    }
+
+    private class MdcCapturingProvider(
+        override val name: String,
+        override val modelId: String,
+        private val captureCycleId: AtomicReference<String?>,
+        private val captureSymbol: AtomicReference<String?>,
+    ) : AiAnalysisProvider {
+        override suspend fun analyzeMarketData(context: AnalysisContext): AnalysisResult {
+            captureCycleId.set(MDC.get("cycleId"))
+            captureSymbol.set(MDC.get("symbol"))
+            return AnalysisResult(
+                analysisId = "$modelId-${Clock.System.now().toEpochMilliseconds()}",
+                provider = name,
+                modelId = modelId,
+                timestamp = Clock.System.now(),
+                marketSentiment = Sentiment.NEUTRAL,
+                confidenceScore = 0.6,
+                keyInsights = emptyList(),
+                signals = emptyList(),
+                reasoning = "test",
+                riskFactors = emptyList(),
+                timeHorizon = TimeHorizon.MEDIUM,
+            )
+        }
+        override suspend fun assessRisk(decision: ProposedDecision): RiskAssessment =
+            RiskAssessment(approved = true, riskScore = 0.0, level = RiskLevel.LOW)
+    }
+
+    private class ZeroEquityExecutor : TradeExecutor {
+        override suspend fun openPosition(decision: TradingDecision): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun closePosition(positionId: String, reason: String): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun setStopLoss(symbol: String, price: Double): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun setTakeProfit(symbol: String, price: Double): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun getOpenPositions(): List<Position> = emptyList()
+        override suspend fun getBalance(): PortfolioBalance =
+            PortfolioBalance(totalEquityUsd = 0.0, availableBalanceUsd = 0.0)
+    }
+
+    @Test
+    fun `Bug 2 fix - cycleId MDC propagates into provider fanout via coroutineScope + MDCContext`() = runTest {
+        val captureCycleId = AtomicReference<String?>(null)
+        val captureSymbol = AtomicReference<String?>(null)
+        val provider = MdcCapturingProvider("p1", "m1", captureCycleId, captureSymbol)
+
+        val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("test-telemetry"))
+        try {
+            val telemetry = TelemetryEventLogger(
+                repo = CapturingTelemetryRepo(),
+                telemetryScope = telemetryScope,
+                recentBuffer = RecentEventRingBuffer(),
+                module = "test",
+            )
+            val risk = RecordingRiskManager()
+            val analysis = CountingAnalysisRepo()
+            val worker = AnalysisCycleWorker(
+                config = config(),
+                providers = listOf(provider),
+                decisionEngine = NoActionDecisionEngine(),
+                tradeExecutor = FakeTradeExecutor(),
+                riskManager = risk,
+                marketEventRepo = StaticEventsRepo(listOf(priceEvent())),
+                analysisResultRepo = analysis,
+                decisionRepo = noopDecisionRepo,
+                nonActionRepo = noopNonActionRepo,
+                aiCallAuditRepo = zeroSpendAuditRepo,
+                telemetry = telemetry,
+            )
+            worker.runCycle()
+
+            // Before the Bug 2 fix, provider was invoked from scope.async on the
+            // long-lived worker scope — MDC was empty in the provider call. The fix
+            // uses coroutineScope + async(MDCContext()), which captures the calling
+            // coroutine's MDC at construction time.
+            assertNotNull(captureCycleId.get(), "cycleId MDC must propagate into provider fanout")
+            assertEquals(symbol, captureSymbol.get(), "symbol MDC must propagate into provider fanout")
+        } finally {
+            telemetryScope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun `Bug 1 fix - zero-equity cycle emits CYCLE_SKIPPED_ZERO_EQUITY with cycleId in MDC`() = runTest {
+        val capturingRepo = CapturingTelemetryRepo()
+        val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("test-telemetry"))
+        try {
+            val telemetry = TelemetryEventLogger(
+                repo = capturingRepo,
+                telemetryScope = telemetryScope,
+                recentBuffer = RecentEventRingBuffer(),
+                module = "test",
+            )
+            val worker = AnalysisCycleWorker(
+                config = config(),
+                providers = listOf(
+                    CountingProvider("p1", "m1", CountingProvider.Mode.SUCCEED),
+                ),
+                decisionEngine = NoActionDecisionEngine(),
+                tradeExecutor = ZeroEquityExecutor(),   // forces zero-equity skip
+                riskManager = RecordingRiskManager(),
+                marketEventRepo = StaticEventsRepo(emptyList()),
+                analysisResultRepo = CountingAnalysisRepo(),
+                decisionRepo = noopDecisionRepo,
+                nonActionRepo = noopNonActionRepo,
+                aiCallAuditRepo = zeroSpendAuditRepo,
+                telemetry = telemetry,
+            )
+            worker.runCycle()
+            // Wait for fire-and-forget DB writes to land.
+            val deadline = System.currentTimeMillis() + 1000
+            while (System.currentTimeMillis() < deadline) {
+                if (capturingRepo.saved.any { it.eventType == EventType.CYCLE_SKIPPED_ZERO_EQUITY }) break
+                Thread.sleep(20)
+            }
+
+            val skipEvent = capturingRepo.saved.firstOrNull { it.eventType == EventType.CYCLE_SKIPPED_ZERO_EQUITY }
+            assertNotNull(skipEvent, "CYCLE_SKIPPED_ZERO_EQUITY must be emitted on zero-equity short-circuit")
+            // Before the Bug 1 fix, cycleId was generated AFTER the balance check, so
+            // skipped-cycle telemetry was untraceable. The fix moves cycleId to the
+            // first line of runCycle() so even skips carry the correlation key.
+            assertNotNull(skipEvent!!.cycleId, "skipped-cycle telemetry must carry cycleId (Bug 1 regression)")
+        } finally {
+            telemetryScope.coroutineContext[Job]?.cancel()
+        }
     }
 }

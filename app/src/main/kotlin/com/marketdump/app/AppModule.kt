@@ -1,12 +1,19 @@
 package com.marketdump.app
 
+import com.marketdump.app.logging.RecentEventRingBuffer
+import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
 import com.marketdump.core.api.RiskManager
+import com.marketdump.core.api.TelemetryEventRepository
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
@@ -19,12 +26,29 @@ val appModule = module {
     single { WorkerHeartbeatRegistry() }
     single { RuntimeSnapshot() }
 
+    // --- Telemetry (Phase 3c-telemetry) ---
+    // App-owned scope so shutdown drains inflight DB writes (codex review fix #5).
+    single(named("telemetryScope")) {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("telemetry"))
+    }
+    single { RecentEventRingBuffer() }
+    single {
+        TelemetryEventLogger(
+            repo = get<TelemetryEventRepository>(),
+            telemetryScope = get(named("telemetryScope")),
+            recentBuffer = get(),
+            module = "app",
+        )
+    }
+    single { TelemetryRetentionWorker(config = get(), repo = get<TelemetryEventRepository>(), heartbeat = get()) }
+
     single {
         HealthHttpServer(
             config = get<AppConfig>(),
             heartbeat = get(),
             riskManager = get<RiskManager>(),
             runtimeSnapshot = get(),
+            recentEvents = get(),
         )
     }
 
@@ -40,7 +64,7 @@ val appModule = module {
         PipelineCoordinator(collectors, get(), httpClients)
     }
 
-    single { MarketEventPersistenceWorker(get(), get(), get()) }
+    single { MarketEventPersistenceWorker(get(), get(), get(), telemetry = get(), config = get()) }
 
     single {
         AnalysisCycleWorker(
@@ -56,6 +80,7 @@ val appModule = module {
             aiCallAuditRepo = get(),
             heartbeat = get(),
             runtimeSnapshot = get(),
+            telemetry = get(),
         )
     }
 
@@ -68,6 +93,7 @@ val appModule = module {
             marketEventRepo = get(),
             riskManager = get(),
             heartbeat = get(),
+            telemetry = get(),
         )
     }
 
@@ -80,6 +106,7 @@ val appModule = module {
             modelPerformanceRepo = get(),
             signalCalibrationRepo = get(),
             heartbeat = get(),
+            telemetry = get(),
         )
     }
 }

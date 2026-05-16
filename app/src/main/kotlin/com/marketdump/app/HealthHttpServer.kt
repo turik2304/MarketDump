@@ -1,5 +1,6 @@
 package com.marketdump.app
 
+import com.marketdump.app.logging.RecentEventRingBuffer
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.FallbackMode
@@ -26,6 +27,7 @@ object HealthWorkerNames {
     const val OUTCOME_RECONCILIATION = "outcome-reconciliation"
     const val SELF_CALIBRATION = "self-calibration"
     const val MARKET_EVENT_PERSISTENCE = "market-event-persistence"
+    const val TELEMETRY_RETENTION = "telemetry-retention"
 }
 
 /**
@@ -46,6 +48,7 @@ class HealthHttpServer(
     private val heartbeat: WorkerHeartbeatRegistry,
     private val riskManager: RiskManager,
     private val runtimeSnapshot: RuntimeSnapshot,
+    private val recentEvents: RecentEventRingBuffer,
     private val now: () -> kotlin.time.Instant = { Clock.System.now() },
 ) {
 
@@ -173,11 +176,25 @@ class HealthHttpServer(
             """"healthPort":${config.healthPort},""" +
             """"healthBindHost":${jsonString(config.healthBindHost)}}"""
 
+        // Read from in-memory ring buffer — NEVER the DB. Health surfaces must not
+        // do I/O exactly when an oncall needs visibility most (codex review fix #3).
+        val recentTelemetryJson = recentEvents.snapshot()
+            .joinToString(",") { e ->
+                """{"timestamp":${jsonString(e.timestamp.toString())},""" +
+                    """"severity":${jsonString(e.severity.name)},""" +
+                    """"eventType":${jsonString(e.eventType)},""" +
+                    """"workerName":${jsonNullable(e.workerName)},""" +
+                    """"cycleId":${jsonNullable(e.cycleId)},""" +
+                    """"symbol":${jsonNullable(e.symbol)},""" +
+                    """"message":${jsonString(e.message)}}"""
+            }
+
         return """{"timestamp":${jsonString(at.toString())},""" +
             """"workers":{$workersJson},""" +
             """"fallbacks":[$fallbacksJson],""" +
             """"config":$configJson,""" +
-            """"portfolio":$portfolioJson}"""
+            """"portfolio":$portfolioJson,""" +
+            """"recentTelemetryEvents":[$recentTelemetryJson]}"""
     }
 
     // --- Plumbing ---
@@ -206,6 +223,7 @@ class HealthHttpServer(
             HealthWorkerNames.OUTCOME_RECONCILIATION to 6.minutes,
             HealthWorkerNames.SELF_CALIBRATION to 36.hours,
             HealthWorkerNames.MARKET_EVENT_PERSISTENCE to 5.minutes,
+            HealthWorkerNames.TELEMETRY_RETENTION to 36.hours,
         )
     }
 }

@@ -10,6 +10,7 @@ import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.ModelPerformanceRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.SignalCalibrationRepository
+import com.marketdump.core.api.TelemetryEventRepository
 import com.marketdump.storage.DatabaseFactory
 import com.marketdump.storage.repository.ExposedAiCallAuditRepository
 import com.marketdump.storage.repository.ExposedAnalysisResultRepository
@@ -21,6 +22,7 @@ import com.marketdump.storage.repository.ExposedMarketEventRepository
 import com.marketdump.storage.repository.ExposedModelPerformanceRepository
 import com.marketdump.storage.repository.ExposedNonActionRepository
 import com.marketdump.storage.repository.ExposedSignalCalibrationRepository
+import com.marketdump.storage.repository.ExposedTelemetryEventRepository
 import org.koin.dsl.module
 
 val storageModule = module {
@@ -37,4 +39,5 @@ val storageModule = module {
     single<NonActionRepository> { ExposedNonActionRepository() }
     single<AiCallAuditRepository> { ExposedAiCallAuditRepository() }
     single<FallbackStateRepository> { ExposedFallbackStateRepository() }
+    single<TelemetryEventRepository> { ExposedTelemetryEventRepository() }
 }

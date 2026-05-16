@@ -27,6 +27,7 @@ dependencies {
     implementation(libs.slf4j.api)
     implementation(libs.koin.core)
     implementation(libs.ktor.client.core)
+    implementation(libs.logstash.logback.encoder)
     runtimeOnly(libs.logback.classic)
 
     testImplementation(libs.junit.jupiter)

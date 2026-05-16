@@ -1,11 +1,13 @@
 package com.marketdump.app
 
+import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.api.DecisionRepository
 import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.ClosedTrade
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.ExitReason
@@ -14,6 +16,8 @@ import com.marketdump.core.model.MarketRegime
 import com.marketdump.core.model.Position
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.TradingDecision
+import com.marketdump.core.model.telemetry.EventType
+import com.marketdump.core.model.telemetry.Severity
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +66,7 @@ internal class OutcomeReconciliationWorker(
     private val marketEventRepo: MarketEventRepository,
     private val riskManager: RiskManager,
     private val heartbeat: WorkerHeartbeatRegistry? = null,
+    private val telemetry: TelemetryEventLogger? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -92,7 +97,9 @@ internal class OutcomeReconciliationWorker(
     internal suspend fun runCycleSafe() {
         heartbeat?.recordAttempt(HealthWorkerNames.OUTCOME_RECONCILIATION)
         try {
-            runCycle()
+            LoggingContext.withContext(LoggingContext.WORKER to HealthWorkerNames.OUTCOME_RECONCILIATION) {
+                runCycle()
+            }
             heartbeat?.recordSuccess(HealthWorkerNames.OUTCOME_RECONCILIATION)
         } catch (e: Exception) {
             heartbeat?.recordFailure(HealthWorkerNames.OUTCOME_RECONCILIATION, e)
@@ -203,6 +210,18 @@ internal class OutcomeReconciliationWorker(
         decisionOutcomeRepo.save(outcome)
         decisionRepo.markClosed(decision.id)
         riskManager.recordOutcome(outcome)
+        telemetry?.event(
+            eventType = EventType.OUTCOME_RECONCILED,
+            severity = Severity.INFO,
+            message = "Decision outcome reconciled",
+            attrs = mapOf(
+                "decisionId" to decision.id,
+                "symbol" to decision.symbol,
+                "pnlPercent" to "%.4f".format(pnlPercent),
+                "exitReason" to exitReason.name,
+                "durationSeconds" to duration.inWholeSeconds.toString(),
+            ),
+        )
     }
 
     private suspend fun writeOrphan(
@@ -233,6 +252,16 @@ internal class OutcomeReconciliationWorker(
             "Orphan decision ${decision.id} (${decision.symbol}) — no closed-pnl match after " +
                 "${config.outcomeOrphanHours}h. Writing UNKNOWN outcome."
         }
+        telemetry?.event(
+            eventType = EventType.ORPHAN_CLOSED,
+            severity = Severity.WARN,
+            message = "Orphan decision closed as UNKNOWN — no closed-pnl match within window",
+            attrs = mapOf(
+                "decisionId" to decision.id,
+                "symbol" to decision.symbol,
+                "orphanHours" to config.outcomeOrphanHours.toString(),
+            ),
+        )
         decisionOutcomeRepo.save(outcome)
         decisionRepo.markClosed(decision.id)
         riskManager.recordOutcome(outcome)

@@ -11,3 +11,5 @@ docs/
 !/.env.paper.example
 *.log
 .DS_Store
+logs/
+reports/

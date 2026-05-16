@@ -1,5 +1,6 @@
 package com.marketdump.app
 
+import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.AnalysisResultRepository
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.api.DecisionRepository
@@ -8,9 +9,12 @@ import com.marketdump.core.api.ModelPerformanceSnapshot
 import com.marketdump.core.api.SignalCalibrationEntry
 import com.marketdump.core.api.SignalCalibrationRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.TradingDecision
+import com.marketdump.core.model.telemetry.EventType
+import com.marketdump.core.model.telemetry.Severity
 import com.marketdump.strategy.ProviderVoteResolver
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CoroutineScope
@@ -80,6 +84,7 @@ internal class SelfCalibrationWorker(
     private val modelPerformanceRepo: ModelPerformanceRepository,
     private val signalCalibrationRepo: SignalCalibrationRepository,
     private val heartbeat: WorkerHeartbeatRegistry? = null,
+    private val telemetry: TelemetryEventLogger? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -112,7 +117,9 @@ internal class SelfCalibrationWorker(
     internal suspend fun runCycleSafe(asOf: Instant = currentUtcMidnight()) {
         heartbeat?.recordAttempt(HealthWorkerNames.SELF_CALIBRATION)
         try {
-            runCycle(asOf)
+            LoggingContext.withContext(LoggingContext.WORKER to HealthWorkerNames.SELF_CALIBRATION) {
+                runCycle(asOf)
+            }
             heartbeat?.recordSuccess(HealthWorkerNames.SELF_CALIBRATION)
         } catch (e: Exception) {
             heartbeat?.recordFailure(HealthWorkerNames.SELF_CALIBRATION, e)
@@ -245,6 +252,18 @@ internal class SelfCalibrationWorker(
                 "modelsUpdated=${modelAcc.size}, signalsUpdated=$signalsWritten " +
                 "(signalTypes seen=${signalAcc.size})"
         }
+        telemetry?.event(
+            eventType = EventType.CALIBRATION_SNAPSHOT_WRITTEN,
+            severity = Severity.INFO,
+            message = "Self-calibration snapshot written",
+            attrs = mapOf(
+                "asOf" to asOf.toString(),
+                "outcomesCount" to outcomes.size.toString(),
+                "modelsUpdated" to modelAcc.size.toString(),
+                "signalsUpdated" to signalsWritten.toString(),
+                "signalTypesSeen" to signalAcc.size.toString(),
+            ),
+        )
     }
 
     // --- Math helpers (ADR-001 §11.5.2) ---

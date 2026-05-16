@@ -11,6 +11,7 @@ import com.marketdump.storage.table.MarketEventsTable
 import com.marketdump.storage.table.ModelPerformanceTable
 import com.marketdump.storage.table.NonActionsTable
 import com.marketdump.storage.table.SignalCalibrationsTable
+import com.marketdump.storage.table.TelemetryEventsTable
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -50,6 +51,7 @@ internal class DatabaseFactory {
                 NonActionsTable,
                 AiCallAuditsTable,
                 FallbackStatesTable,
+                TelemetryEventsTable,
             )
         }
 

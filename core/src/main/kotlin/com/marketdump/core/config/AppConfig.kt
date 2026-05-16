@@ -79,6 +79,13 @@ data class AppConfig(
     // --- Ops / runtime hardening (Phase 3b-ops) ---
     val healthPort: Int = 8081,
     val healthBindHost: String = "127.0.0.1",
+
+    // --- Telemetry (Phase 3c-telemetry) ---
+    val structuredLoggingEnabled: Boolean = true,
+    val telemetryDbEnabled: Boolean = true,
+    val telemetryRetentionInfoDays: Int = 30,
+    val telemetryRetentionWarnErrorDays: Int = 90,
+    val telemetryAggregationFlushEvery: Int = 100,
 ) {
     companion object {
         val DEFAULT = AppConfig()

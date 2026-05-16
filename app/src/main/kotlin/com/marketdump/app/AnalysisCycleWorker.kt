@@ -1,5 +1,6 @@
 package com.marketdump.app
 
+import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.api.AiCallAuditRepository
 import com.marketdump.core.api.AnalysisResultRepository
@@ -11,6 +12,7 @@ import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.AnalysisContext
 import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DecisionContext
@@ -20,6 +22,8 @@ import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
 import com.marketdump.core.model.TradingDecision
+import com.marketdump.core.model.telemetry.EventType
+import com.marketdump.core.model.telemetry.Severity
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,9 +31,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.slf4j.MDCContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Clock
@@ -48,6 +54,10 @@ private val logger = KotlinLogging.logger {}
  *
  * Each cycle: recent events → AI providers → consensus decision → trade execution.
  * First cycle runs immediately on start, then repeats at [AppConfig.analysisCycleIntervalMinutes].
+ *
+ * Phase 3c-telemetry: cycle now wraps in [LoggingContext.withContext] so MDC keys
+ * (`cycleId`, `worker`, `symbol`, `provider`, `decisionId`) propagate across the
+ * provider fanout into every log line and [TelemetryEventLogger] call.
  */
 internal class AnalysisCycleWorker(
     private val config: AppConfig,
@@ -62,6 +72,7 @@ internal class AnalysisCycleWorker(
     private val aiCallAuditRepo: AiCallAuditRepository,
     private val heartbeat: WorkerHeartbeatRegistry? = null,
     private val runtimeSnapshot: RuntimeSnapshot? = null,
+    private val telemetry: TelemetryEventLogger? = null,
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -109,11 +120,40 @@ internal class AnalysisCycleWorker(
 
     @OptIn(ExperimentalUuidApi::class)
     internal suspend fun runCycle() {
+        // Bug 1 fix: generate cycleId FIRST so skipped cycles (zero equity, spend-cap)
+        // still carry a correlation ID into telemetry. Previously generated mid-cycle
+        // (after balance + spend checks) so early-return paths wrote logs with no cycleId.
+        val cycleId = Uuid.random().toString()
+        LoggingContext.withContext(
+            LoggingContext.SERVICE to "marketdump",
+            LoggingContext.WORKER to HealthWorkerNames.ANALYSIS_CYCLE,
+            LoggingContext.CYCLE_ID to cycleId,
+            LoggingContext.TRADING_MODE to config.tradingMode.name,
+            LoggingContext.OPERATING_PHASE to config.operatingPhase.name,
+        ) {
+            runCycleWithContext(cycleId)
+        }
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    private suspend fun runCycleWithContext(cycleId: String) {
+        telemetry?.event(
+            eventType = EventType.CYCLE_STARTED,
+            severity = Severity.INFO,
+            message = "Analysis cycle started",
+            attrs = mapOf("intervalMinutes" to config.analysisCycleIntervalMinutes.toString()),
+        )
+        var totalProviderSuccesses = 0
         val cycleDuration = measureTime {
             val balance = tradeExecutor.getBalance()
             runtimeSnapshot?.updatePortfolio(balance, Clock.System.now())
             if (balance.totalEquityUsd <= 0) {
                 logger.error { "Skipping cycle — portfolio equity is zero (balance unavailable or empty)" }
+                telemetry?.event(
+                    eventType = EventType.CYCLE_SKIPPED_ZERO_EQUITY,
+                    severity = Severity.ERROR,
+                    message = "Cycle skipped: portfolio equity is zero",
+                )
                 return
             }
 
@@ -125,6 +165,20 @@ internal class AnalysisCycleWorker(
                     "Daily AI spend cap exceeded ($%.2f ≥ $%.2f USD) — activating AI_PROVIDERS_UNAVAILABLE until UTC midnight"
                         .format(dailySpendUsd, config.aiDailySpendCapUsd)
                 }
+                telemetry?.event(
+                    eventType = EventType.AI_SPEND_CAP_REACHED,
+                    severity = Severity.ERROR,
+                    message = "Daily AI spend cap exceeded — activating AI_PROVIDERS_UNAVAILABLE",
+                    attrs = mapOf(
+                        "dailySpendUsd" to "%.4f".format(dailySpendUsd),
+                        "capUsd" to "%.4f".format(config.aiDailySpendCapUsd),
+                    ),
+                )
+                telemetry?.event(
+                    eventType = EventType.CYCLE_SKIPPED_SPEND_CAP,
+                    severity = Severity.ERROR,
+                    message = "Cycle skipped: daily AI spend cap reached",
+                )
                 riskManager.activateFallback(FallbackTrigger.AI_PROVIDERS_UNAVAILABLE)
                 return
             }
@@ -132,47 +186,47 @@ internal class AnalysisCycleWorker(
             val openPositions = tradeExecutor.getOpenPositions()
             val fallbacks = riskManager.activeFallbackStates()
             val symbols = config.primarySymbols + config.secondarySymbols
-            val cycleId = Uuid.random().toString()
-            var totalProviderSuccesses = 0
 
             for (symbol in symbols) {
-                // Cooldown is an execution gate, not an analysis gate: symbols with
-                // an open position still get analyzed so reversal evidence is captured
-                // (DecisionEngineImpl returns NoAction for them anyway).
-                val hasOpenPosition = openPositions.any { it.symbol == symbol }
-                if (!hasOpenPosition && riskManager.isInCooldown(symbol)) {
-                    logger.debug { "Skipping $symbol — in cooldown (flat symbol)" }
-                    continue
+                LoggingContext.withContext(LoggingContext.SYMBOL to symbol) {
+                    // Cooldown is an execution gate, not an analysis gate: symbols with
+                    // an open position still get analyzed so reversal evidence is captured
+                    // (DecisionEngineImpl returns NoAction for them anyway).
+                    val hasOpenPosition = openPositions.any { it.symbol == symbol }
+                    if (!hasOpenPosition && riskManager.isInCooldown(symbol)) {
+                        logger.debug { "Skipping $symbol — in cooldown (flat symbol)" }
+                        return@withContext
+                    }
+
+                    // Position-stacking guard moved into DecisionEngineImpl (Phase 1a):
+                    // analyze even when a position is open so reversal/regime-shift
+                    // signals are captured in analysis_results and non_actions for
+                    // future PositionManager (ADR-003 §11.2, Phase 1b).
+                    val events = marketEventRepo.findRecent(symbol, limit = 200)
+                    if (events.isEmpty()) {
+                        logger.debug { "Skipping $symbol — no recent events" }
+                        return@withContext
+                    }
+
+                    val (results, successes) = analyzeSymbol(symbol, events, openPositions, balance, fallbacks, cycleId)
+                    totalProviderSuccesses += successes
+
+                    if (results.isEmpty()) return@withContext
+
+                    val decisionContext = DecisionContext(
+                        symbol = symbol,
+                        analysisResults = results,
+                        latestEvents = events,
+                        portfolioBalance = balance,
+                        openPositions = openPositions,
+                        autonomyPhase = config.operatingPhase,
+                        activeFallbacks = fallbacks,
+                        cycleId = cycleId,
+                    )
+
+                    val outcome = decisionEngine.evaluate(decisionContext)
+                    handleDecisionResult(outcome, symbol)
                 }
-
-                // Position-stacking guard moved into DecisionEngineImpl (Phase 1a):
-                // analyze even when a position is open so reversal/regime-shift
-                // signals are captured in analysis_results and non_actions for
-                // future PositionManager (ADR-003 §11.2, Phase 1b).
-                val events = marketEventRepo.findRecent(symbol, limit = 200)
-                if (events.isEmpty()) {
-                    logger.debug { "Skipping $symbol — no recent events" }
-                    continue
-                }
-
-                val (results, successes) = analyzeSymbol(symbol, events, openPositions, balance, fallbacks, cycleId)
-                totalProviderSuccesses += successes
-
-                if (results.isEmpty()) continue
-
-                val decisionContext = DecisionContext(
-                    symbol = symbol,
-                    analysisResults = results,
-                    latestEvents = events,
-                    portfolioBalance = balance,
-                    openPositions = openPositions,
-                    autonomyPhase = config.operatingPhase,
-                    activeFallbacks = fallbacks,
-                    cycleId = cycleId,
-                )
-
-                val outcome = decisionEngine.evaluate(decisionContext)
-                handleDecisionResult(outcome, symbol)
             }
 
             // Fallback recovery: deactivate AI_PROVIDERS_UNAVAILABLE if providers succeeded
@@ -184,6 +238,15 @@ internal class AnalysisCycleWorker(
             }
         }
         logger.info { "Analysis cycle completed in $cycleDuration" }
+        telemetry?.event(
+            eventType = EventType.CYCLE_COMPLETED,
+            severity = Severity.INFO,
+            message = "Analysis cycle completed",
+            attrs = mapOf(
+                "durationMs" to cycleDuration.inWholeMilliseconds.toString(),
+                "providerSuccesses" to totalProviderSuccesses.toString(),
+            ),
+        )
     }
 
     private suspend fun analyzeSymbol(
@@ -205,9 +268,22 @@ internal class AnalysisCycleWorker(
             cycleId = cycleId,
         )
 
-        val rawResults = scope.async { providers.map { provider -> scope.async { runProvider(provider, context) } }.awaitAll() }
-            .await()
-            .filterNotNull()
+        // Bug 2 fix: was `scope.async { providers.map { scope.async { ... } } }`.
+        // The outer scope.async launched from the long-lived worker scope, dropping
+        // MDC (cycleId, symbol) set by the surrounding LoggingContext.withContext.
+        // Switch to a local coroutineScope so children inherit the calling
+        // coroutine's context, with explicit MDCContext() to capture the current MDC
+        // map at the boundary into each async sibling.
+        val rawResults = coroutineScope {
+            providers.map { provider ->
+                async(MDCContext()) {
+                    LoggingContext.withContext(
+                        LoggingContext.PROVIDER to provider.name,
+                        LoggingContext.MODEL_ID to provider.modelId,
+                    ) { runProvider(provider, context) }
+                }
+            }.awaitAll()
+        }.filterNotNull()
         // Stamp the worker's cycleId onto every result so Phase 3a calibration can
         // join decision_outcomes → decisions.source_cycle_id → analysis_results.cycle_id.
         // Providers don't need to know about cycles.
@@ -231,9 +307,22 @@ internal class AnalysisCycleWorker(
             val result: AnalysisResult
             val duration = measureTime { result = provider.analyzeMarketData(context) }
             logger.debug { "Provider ${provider.name} analyzed ${context.symbol} in $duration" }
+            telemetry?.event(
+                eventType = EventType.AI_CALL_LATENCY,
+                severity = Severity.INFO,
+                message = "AI provider call succeeded",
+                attrs = mapOf("latencyMs" to duration.inWholeMilliseconds.toString()),
+            )
             result
         } catch (e: Exception) {
             logger.warn(e) { "Provider ${provider.name} failed for ${context.symbol}" }
+            telemetry?.event(
+                eventType = EventType.PROVIDER_FAILED,
+                severity = Severity.WARN,
+                message = "AI provider call failed",
+                attrs = mapOf("exceptionClass" to (e::class.simpleName ?: "Exception")),
+                throwable = e,
+            )
             null
         }
     }
@@ -250,31 +339,8 @@ internal class AnalysisCycleWorker(
                     logger.error(e) { "Failed to persist decision for $symbol — aborting execution" }
                     return
                 }
-                // Then execute
-                try {
-                    val execResult = tradeExecutor.openPosition(decision)
-                    val msg = execResult.message.orEmpty()
-                    when {
-                        execResult.status == ExecutionStatus.REJECTED && msg.startsWith("late_close") -> {
-                            logger.info { "late_close $symbol: position already closed by exchange (decision ${decision.id} saved)" }
-                        }
-                        execResult.status == ExecutionStatus.ACCEPTED || execResult.status == ExecutionStatus.FILLED -> {
-                            logger.info { "Executed ${decisionDirection(decision)} $symbol: ${execResult.status} (order: ${execResult.orderId})" }
-                        }
-                        else -> {
-                            logger.warn { "Execution unexpected for $symbol: ${execResult.status} $msg" }
-                            // Failed Open never created a position; flip isOpen now so the outcome
-                            // reconciler doesn't wait `outcomeOrphanHours` before writing UNKNOWN.
-                            if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
-                                runCatching { decisionRepo.markClosed(decision.id) }
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    logger.error(e) { "Trade execution failed for $symbol (decision ${decision.id} saved)" }
-                    if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
-                        runCatching { decisionRepo.markClosed(decision.id) }
-                    }
+                LoggingContext.withContext(LoggingContext.DECISION_ID to decision.id) {
+                    executeTrade(decision, symbol)
                 }
                 // Set cooldown regardless of execution outcome
                 riskManager.setCooldown(symbol)
@@ -314,6 +380,71 @@ internal class AnalysisCycleWorker(
 
             is DecisionEngineResult.BlockedByFallback -> {
                 logger.info { "Decision for $symbol blocked by fallback: ${result.trigger}" }
+            }
+        }
+    }
+
+    private suspend fun executeTrade(decision: TradingDecision, symbol: String) {
+        try {
+            val execResult = tradeExecutor.openPosition(decision)
+            val msg = execResult.message.orEmpty()
+            val direction = decisionDirection(decision)
+            when {
+                execResult.status == ExecutionStatus.REJECTED && msg.startsWith("late_close") -> {
+                    logger.info { "late_close $symbol: position already closed by exchange (decision ${decision.id} saved)" }
+                    telemetry?.event(
+                        eventType = EventType.LATE_CLOSE_DETECTED,
+                        severity = Severity.INFO,
+                        message = "Position already closed by exchange",
+                        attrs = mapOf("direction" to direction, "executionStatus" to execResult.status.name),
+                    )
+                }
+                execResult.status == ExecutionStatus.ACCEPTED || execResult.status == ExecutionStatus.FILLED -> {
+                    logger.info { "Executed $direction $symbol: ${execResult.status} (order: ${execResult.orderId})" }
+                    telemetry?.event(
+                        eventType = EventType.TRADE_EXECUTED,
+                        severity = Severity.INFO,
+                        message = "Trade executed",
+                        attrs = mapOf(
+                            "direction" to direction,
+                            "orderId" to (execResult.orderId ?: ""),
+                            "executionStatus" to execResult.status.name,
+                        ),
+                    )
+                }
+                else -> {
+                    logger.warn { "Execution unexpected for $symbol: ${execResult.status} $msg" }
+                    telemetry?.event(
+                        eventType = EventType.TRADE_REJECTED,
+                        severity = Severity.WARN,
+                        message = "Trade execution unexpected status",
+                        attrs = mapOf(
+                            "direction" to direction,
+                            "executionStatus" to execResult.status.name,
+                            "executionMessage" to msg,
+                        ),
+                    )
+                    // Failed Open never created a position; flip isOpen now so the outcome
+                    // reconciler doesn't wait `outcomeOrphanHours` before writing UNKNOWN.
+                    if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
+                        runCatching { decisionRepo.markClosed(decision.id) }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            logger.error(e) { "Trade execution failed for $symbol (decision ${decision.id} saved)" }
+            telemetry?.event(
+                eventType = EventType.TRADE_REJECTED,
+                severity = Severity.ERROR,
+                message = "Trade execution threw exception",
+                attrs = mapOf(
+                    "direction" to decisionDirection(decision),
+                    "exceptionClass" to (e::class.simpleName ?: "Exception"),
+                ),
+                throwable = e,
+            )
+            if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
+                runCatching { decisionRepo.markClosed(decision.id) }
             }
         }
     }

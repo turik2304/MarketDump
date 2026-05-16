@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
+    <!--
+      Phase 3c-telemetry: two appenders always attached.
+        - CONSOLE: human-readable, includes %mdc so cycleId/worker/symbol show locally
+        - JSON_FILE: logstash-encoder structured JSON for the watchdog (Phase 3d)
+                     and external log shipping
+      LOG_DIR defaults to ./build/logs for local dev; Docker compose overrides to
+      /var/log/marketdump via env (Logback reads it directly — no Koin involvement).
+    -->
+    <property name="LOG_DIR" value="${LOG_DIR:-./build/logs}" />
+
     <property
         name="CONSOLE_PATTERN"
-        value="%d{HH:mm:ss.SSS} | %-5level | %logger{24} | %msg%n%ex{full}"
+        value="%d{HH:mm:ss.SSS} | %-5level | %logger{24} | %mdc | %msg%n%ex{full}"
     />
 
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
@@ -11,7 +21,37 @@
         </encoder>
     </appender>
 
+    <appender name="JSON_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+        <file>${LOG_DIR}/app.jsonl</file>
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+            <fileNamePattern>${LOG_DIR}/app-%d{yyyy-MM-dd}.%i.jsonl.gz</fileNamePattern>
+            <maxHistory>30</maxHistory>
+            <maxFileSize>100MB</maxFileSize>
+            <totalSizeCap>2GB</totalSizeCap>
+        </rollingPolicy>
+        <encoder class="net.logstash.logback.encoder.LogstashEncoder">
+            <includeMdcKeyName>service</includeMdcKeyName>
+            <includeMdcKeyName>env</includeMdcKeyName>
+            <includeMdcKeyName>worker</includeMdcKeyName>
+            <includeMdcKeyName>cycleId</includeMdcKeyName>
+            <includeMdcKeyName>symbol</includeMdcKeyName>
+            <includeMdcKeyName>decisionId</includeMdcKeyName>
+            <includeMdcKeyName>provider</includeMdcKeyName>
+            <includeMdcKeyName>modelId</includeMdcKeyName>
+            <includeMdcKeyName>aiCallId</includeMdcKeyName>
+            <includeMdcKeyName>fallbackTrigger</includeMdcKeyName>
+            <includeMdcKeyName>fallbackMode</includeMdcKeyName>
+            <includeMdcKeyName>orderId</includeMdcKeyName>
+            <includeMdcKeyName>orderLinkId</includeMdcKeyName>
+            <includeMdcKeyName>dataSource</includeMdcKeyName>
+            <includeMdcKeyName>eventType</includeMdcKeyName>
+            <includeMdcKeyName>tradingMode</includeMdcKeyName>
+            <includeMdcKeyName>operatingPhase</includeMdcKeyName>
+        </encoder>
+    </appender>
+
     <root level="INFO">
         <appender-ref ref="CONSOLE" />
+        <appender-ref ref="JSON_FILE" />
     </root>
 </configuration>

@@ -3,6 +3,7 @@ package com.marketdump.strategy.di
 import com.marketdump.core.api.DecisionEngine
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.strategy.AssetEligibilityService
 import com.marketdump.strategy.DecisionEngineImpl
 import com.marketdump.strategy.FallbackStateRegistry
@@ -18,7 +19,7 @@ val strategyModule = module {
         PositionSizer(config)
     }
 
-    single { FallbackStateRegistry(get()) }
+    single { FallbackStateRegistry(get(), getOrNull<TelemetryEmitter>()) }
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT

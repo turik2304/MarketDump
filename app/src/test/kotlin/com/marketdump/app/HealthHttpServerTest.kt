@@ -81,6 +81,7 @@ class HealthHttpServerTest {
             heartbeat = heartbeat,
             riskManager = risk,
             runtimeSnapshot = snapshot,
+            recentEvents = com.marketdump.app.logging.RecentEventRingBuffer(),
             now = { clockNow },
         )
         server.start()

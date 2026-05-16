@@ -1,0 +1,58 @@
+package com.marketdump.core.model.telemetry
+
+/**
+ * Canonical catalog of telemetry event types (Phase 3c-telemetry §3c.5).
+ *
+ * Stored as a free-form `varchar` in `telemetry_events.event_type` rather than an
+ * enum so the watchdog (Phase 3d) can scan new types without schema migration.
+ * This object exists so call sites have a compile-time-checked reference instead
+ * of stringly-typed literals.
+ */
+object EventType {
+    // --- AnalysisCycleWorker ---
+    const val CYCLE_STARTED = "CYCLE_STARTED"
+    const val CYCLE_COMPLETED = "CYCLE_COMPLETED"
+    const val CYCLE_SKIPPED_ZERO_EQUITY = "CYCLE_SKIPPED_ZERO_EQUITY"
+    const val CYCLE_SKIPPED_SPEND_CAP = "CYCLE_SKIPPED_SPEND_CAP"
+    const val PROVIDER_FAILED = "PROVIDER_FAILED"
+    const val AI_SPEND_CAP_REACHED = "AI_SPEND_CAP_REACHED"
+    const val AI_CALL_LATENCY = "AI_CALL_LATENCY"
+    const val TRADE_EXECUTED = "TRADE_EXECUTED"
+    const val TRADE_REJECTED = "TRADE_REJECTED"
+    const val LATE_CLOSE_DETECTED = "LATE_CLOSE_DETECTED"
+
+    // --- OutcomeReconciliationWorker ---
+    const val OUTCOME_RECONCILED = "OUTCOME_RECONCILED"
+    const val ORPHAN_CLOSED = "ORPHAN_CLOSED"
+
+    // --- SelfCalibrationWorker ---
+    const val CALIBRATION_SNAPSHOT_WRITTEN = "CALIBRATION_SNAPSHOT_WRITTEN"
+
+    // --- FallbackStateRegistry ---
+    const val FALLBACK_ACTIVATED = "FALLBACK_ACTIVATED"
+    const val FALLBACK_DEACTIVATED = "FALLBACK_DEACTIVATED"
+
+    // --- MarketEventPersistenceWorker (hot path) ---
+    const val PERSISTENCE_FLUSH = "PERSISTENCE_FLUSH"
+    const val PERSISTENCE_RETRY_EXHAUSTED = "PERSISTENCE_RETRY_EXHAUSTED"
+
+    // --- PipelineCoordinator ---
+    const val COLLECTOR_STARTED = "COLLECTOR_STARTED"
+    const val COLLECTOR_STOPPED = "COLLECTOR_STOPPED"
+    const val COLLECTOR_RESTARTED = "COLLECTOR_RESTARTED"
+
+    // --- BybitWsClient ---
+    const val WS_DISCONNECTED = "WS_DISCONNECTED"
+    const val WS_RECONNECTED = "WS_RECONNECTED"
+
+    // --- SantimentGraphQlClient ---
+    const val SANTIMENT_RATE_LIMITED = "SANTIMENT_RATE_LIMITED"
+    const val SANTIMENT_CIRCUIT_OPEN = "SANTIMENT_CIRCUIT_OPEN"
+
+    // --- HealthHttpServer ---
+    const val READYZ_TRANSITION = "READYZ_TRANSITION"
+
+    // --- Application lifecycle ---
+    const val APP_STARTED = "APP_STARTED"
+    const val APP_SHUTDOWN_REQUESTED = "APP_SHUTDOWN_REQUESTED"
+}

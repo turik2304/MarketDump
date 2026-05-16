@@ -1,9 +1,11 @@
 package com.marketdump.strategy
 
 import com.marketdump.core.api.FallbackStateRepository
+import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.core.model.FallbackMode
 import com.marketdump.core.model.FallbackState
 import com.marketdump.core.model.FallbackTrigger
+import com.marketdump.core.model.telemetry.Severity
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,6 +26,7 @@ private val logger = KotlinLogging.logger {}
  */
 class FallbackStateRegistry(
     private val repo: FallbackStateRepository,
+    private val telemetry: TelemetryEmitter? = null,
 ) {
 
     private val mutex = Mutex()
@@ -49,7 +52,7 @@ class FallbackStateRegistry(
         }
     }
 
-    suspend fun activate(trigger: FallbackTrigger, durationMs: Long? = null) = mutex.withLock {
+    suspend fun activate(trigger: FallbackTrigger, durationMs: Long? = null): Unit = mutex.withLock {
         val now = Clock.System.now()
         val expiresAt = durationMs?.let { now + it.milliseconds }
         val mode = triggerToMode(trigger)
@@ -63,12 +66,29 @@ class FallbackStateRegistry(
         states[trigger] = state
         repo.upsert(state)
         logger.warn { "Fallback activated: $trigger → $mode (expires: ${expiresAt ?: "manual"})" }
+        telemetry?.event(
+            eventType = "FALLBACK_ACTIVATED",
+            severity = Severity.WARN,
+            message = "Fallback activated: $trigger → $mode",
+            attrs = buildMap {
+                put("trigger", trigger.name)
+                put("mode", mode.name)
+                expiresAt?.let { put("expiresAt", it.toString()) }
+                durationMs?.let { put("durationMs", it.toString()) }
+            },
+        )
     }
 
-    suspend fun deactivate(trigger: FallbackTrigger) = mutex.withLock {
+    suspend fun deactivate(trigger: FallbackTrigger): Unit = mutex.withLock {
         states.remove(trigger)
         repo.delete(trigger)
         logger.info { "Fallback deactivated: $trigger" }
+        telemetry?.event(
+            eventType = "FALLBACK_DEACTIVATED",
+            severity = Severity.INFO,
+            message = "Fallback deactivated: $trigger",
+            attrs = mapOf("trigger" to trigger.name),
+        )
     }
 
     suspend fun activeStates(): List<FallbackState> = mutex.withLock {
