@@ -17,6 +17,5 @@
 .cxx
 local.properties
 /.firebender/plans
-core/src/main/kotlin/com/marketdump/core/config/ApiKeys.kt
 .env.paper
 .env.paper.local
