@@ -33,7 +33,7 @@ val openAiModule = module {
     single<AiAnalysisProvider>(named("openai")) {
         OpenAiAnalysisProvider(
             name = "openai",
-            modelId = "gpt-5.4",
+            modelId = "gpt-5.5",
             client = get(),
             auditRepo = get(),
             config = get(),

@@ -33,7 +33,7 @@ val anthropicModule = module {
     single<AiAnalysisProvider>(named("anthropic")) {
         AnthropicAnalysisProvider(
             name = "anthropic",
-            modelId = "claude-opus-4-6",
+            modelId = "claude-opus-4-7",
             client = get(),
             auditRepo = get(),
             config = get(),
