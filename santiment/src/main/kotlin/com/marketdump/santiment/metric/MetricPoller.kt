@@ -106,6 +106,10 @@ internal class MetricPoller(
                         val key = "${data.metric}_${data.slug}_${data.interval}"
                         cache.put(key, data, data.interval)
                         fetchedData.add(data)
+                    } catch (e: SantimentRateLimitException) {
+                        // Quota errors must bubble up to the outer cycle-abort
+                        // handler — never get swallowed as an asset-local failure.
+                        throw e
                     } catch (e: Exception) {
                         logger.warn { "Custom query failed for ${metric.name}/${asset.slug}, using cache: ${e.message}" }
                         val cacheKey = "${metric.name}_${asset.slug}_${metric.interval}"

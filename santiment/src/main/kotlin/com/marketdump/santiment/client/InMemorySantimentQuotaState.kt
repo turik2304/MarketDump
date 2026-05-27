@@ -157,10 +157,13 @@ internal class InMemorySantimentQuotaState(
         if (was429) {
             // Dedup to ≤1 ERROR row per UTC month — otherwise every poll/asset can
             // persist another row and the alert channel becomes useless during an
-            // outage. Reset on month rollover so a fresh month re-arms the alert.
-            val lastExhausted = lastExhaustedMonth.get()
-            if (lastExhausted != currentMonth) {
-                lastExhaustedMonth.set(currentMonth)
+            // outage. compareAndSet is required because update() is called from
+            // multiple PollingFrequency jobs concurrently — two simultaneous 429s
+            // would both pass a get-then-set check.
+            val prevExhausted = lastExhaustedMonth.get()
+            val wonRace = prevExhausted != currentMonth &&
+                lastExhaustedMonth.compareAndSet(prevExhausted, currentMonth)
+            if (wonRace) {
                 telemetry?.event(
                     eventType = EventType.SANTIMENT_QUOTA_EXHAUSTED,
                     severity = Severity.ERROR,
