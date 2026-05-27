@@ -58,12 +58,11 @@ internal object MetricRegistry {
         // Valuation
         add(MetricDefinition("mvrv_usd", MetricCategory.VALUATION, "1d", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("mvrv_usd_intraday", MetricCategory.VALUATION, "1h", PollingFrequency.HOURLY))
-        add(MetricDefinition("nvt_ratio", MetricCategory.VALUATION, "1d", PollingFrequency.FOUR_HOURLY))
 
         // Supply & Profitability
         add(MetricDefinition("percent_of_total_supply_on_exchanges", MetricCategory.SUPPLY_PROFITABILITY, "1d", PollingFrequency.FOUR_HOURLY))
-        add(MetricDefinition("supply_in_profit", MetricCategory.SUPPLY_PROFITABILITY, "1d", PollingFrequency.FOUR_HOURLY))
-        add(MetricDefinition("network_realized_profit_loss", MetricCategory.SUPPLY_PROFITABILITY, "1d", PollingFrequency.FOUR_HOURLY, isTailRisk = true))
+        add(MetricDefinition("total_supply_in_profit", MetricCategory.SUPPLY_PROFITABILITY, "1d", PollingFrequency.FOUR_HOURLY))
+        add(MetricDefinition("network_profit_loss", MetricCategory.SUPPLY_PROFITABILITY, "1d", PollingFrequency.FOUR_HOURLY, isTailRisk = true))
 
         // Token Age & Dormancy (daily, tail-risk)
         add(MetricDefinition("age_consumed", MetricCategory.TOKEN_AGE, "1d", PollingFrequency.DAILY, isTailRisk = true))
@@ -76,8 +75,8 @@ internal object MetricRegistry {
         add(MetricDefinition("social_dominance_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
         add(MetricDefinition("sentiment_volume_consumed_total", MetricCategory.SOCIAL, "1h", PollingFrequency.HOURLY, isSocial = true))
         add(MetricDefinition("sentiment_volume_consumed_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
-        add(MetricDefinition("weighted_sentiment_total", MetricCategory.SOCIAL, "1h", PollingFrequency.HOURLY, isSocial = true))
-        add(MetricDefinition("weighted_sentiment_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
+        add(MetricDefinition("sentiment_weighted_total", MetricCategory.SOCIAL, "1h", PollingFrequency.HOURLY, isSocial = true))
+        add(MetricDefinition("sentiment_weighted_total", MetricCategory.SOCIAL, "1d", PollingFrequency.FOUR_HOURLY, isSocial = true))
 
         // Development (daily + weekly)
         add(MetricDefinition("dev_activity", MetricCategory.DEVELOPMENT, "1d", PollingFrequency.DAILY))
@@ -109,8 +108,8 @@ internal object MetricRegistry {
     val signalRuleDependencies: Map<String, Set<String>> = mapOf(
         "WHALE_ACCUMULATION" to setOf("exchange_outflow", "whale_transaction_count_100k_usd_to_inf", "exchange_balance"),
         "DISTRIBUTION_EXIT" to setOf("exchange_inflow", "age_consumed", "mvrv_usd"),
-        "FOMO_TOP" to setOf("social_volume_total", "weighted_sentiment_total", "funding_rate_busd", "mvrv_usd"),
-        "CAPITULATION_BOTTOM" to setOf("network_realized_profit_loss", "supply_in_profit", "weighted_sentiment_total", "exchange_outflow"),
+        "FOMO_TOP" to setOf("social_volume_total", "sentiment_weighted_total", "funding_rate_busd", "mvrv_usd"),
+        "CAPITULATION_BOTTOM" to setOf("network_profit_loss", "total_supply_in_profit", "sentiment_weighted_total", "exchange_outflow"),
         "DERIVATIVE_SQUEEZE" to setOf("funding_rate_busd", "open_interest", "exchange_balance"),
         "HEALTHY_TREND" to setOf("daily_active_addresses", "dev_activity", "mvrv_usd", "exchange_balance"),
     )

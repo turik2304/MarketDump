@@ -111,7 +111,7 @@ internal class CompositeSignalDetector(
         if (isDeduplicated(SignalTypes.FOMO_TOP, slug, now)) return null
 
         val social = metrics["social_volume_total_$slug"] ?: return null
-        val sentiment = metrics["weighted_sentiment_total_$slug"] ?: return null
+        val sentiment = metrics["sentiment_weighted_total_$slug"] ?: return null
         val funding = metrics["funding_rate_busd_$slug"] ?: return null
         val mvrv = metrics["mvrv_usd_$slug"] ?: return null
 
@@ -136,9 +136,9 @@ internal class CompositeSignalDetector(
         if (!hasRequiredMetrics(SignalTypes.CAPITULATION_BOTTOM, available, slug)) return null
         if (isDeduplicated(SignalTypes.CAPITULATION_BOTTOM, slug, now)) return null
 
-        val nrpl = metrics["network_realized_profit_loss_$slug"] ?: return null
-        val supplyProfit = metrics["supply_in_profit_$slug"] ?: return null
-        val sentiment = metrics["weighted_sentiment_total_$slug"] ?: return null
+        val nrpl = metrics["network_profit_loss_$slug"] ?: return null
+        val supplyProfit = metrics["total_supply_in_profit_$slug"] ?: return null
+        val sentiment = metrics["sentiment_weighted_total_$slug"] ?: return null
         val outflow = metrics["exchange_outflow_$slug"] ?: return null
 
         val nrplStats = statsCalculator.calculate(nrpl.dataPoints, nrpl.dataPoints.lastOrNull()?.value ?: return null) ?: return null

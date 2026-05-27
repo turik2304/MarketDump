@@ -48,10 +48,7 @@ internal class BybitRestClient(
             append("category=$category")
             if (symbol != null) append("&symbol=$symbol")
         }
-        val body = publicGet("/v5/market/instruments-info?$params")
-        val response = json.decodeFromString<BybitResponse<BybitInstrumentResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(publicGet("/v5/market/instruments-info?$params"))
     }
 
     suspend fun getTickers(category: String = "linear", symbol: String? = null): BybitTickerResult {
@@ -59,26 +56,17 @@ internal class BybitRestClient(
             append("category=$category")
             if (symbol != null) append("&symbol=$symbol")
         }
-        val body = publicGet("/v5/market/tickers?$params")
-        val response = json.decodeFromString<BybitResponse<BybitTickerResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(publicGet("/v5/market/tickers?$params"))
     }
 
     suspend fun getKlines(category: String = "linear", symbol: String, interval: String, limit: Int = 200): BybitKlineResult {
-        val body = publicGet("/v5/market/kline?category=$category&symbol=$symbol&interval=$interval&limit=$limit")
-        val response = json.decodeFromString<BybitResponse<BybitKlineResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(publicGet("/v5/market/kline?category=$category&symbol=$symbol&interval=$interval&limit=$limit"))
     }
 
     // --- Private endpoints (signed) ---
 
     suspend fun createOrder(requestBody: String): BybitOrderResult {
-        val body = privatePost("/v5/order/create", requestBody)
-        val response = json.decodeFromString<BybitResponse<BybitOrderResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(privatePost("/v5/order/create", requestBody))
     }
 
     suspend fun cancelOrder(category: String, symbol: String, orderId: String) {
@@ -106,10 +94,7 @@ internal class BybitRestClient(
             if (symbol != null) append("&symbol=$symbol")
             append("&settleCoin=USDT")
         }
-        val body = privateGet("/v5/position/list?$params")
-        val response = json.decodeFromString<BybitResponse<BybitPositionResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(privateGet("/v5/position/list?$params"))
     }
 
     suspend fun setLeverage(category: String = "linear", symbol: String, buyLeverage: String, sellLeverage: String) {
@@ -150,10 +135,7 @@ internal class BybitRestClient(
     }
 
     suspend fun getWalletBalance(accountType: String = "UNIFIED"): BybitWalletResult {
-        val body = privateGet("/v5/account/wallet-balance?accountType=$accountType")
-        val response = json.decodeFromString<BybitResponse<BybitWalletResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(privateGet("/v5/account/wallet-balance?accountType=$accountType"))
     }
 
     suspend fun getOpenOrders(category: String = "linear", symbol: String? = null): BybitOpenOrderResult {
@@ -161,10 +143,7 @@ internal class BybitRestClient(
             append("category=$category")
             if (symbol != null) append("&symbol=$symbol")
         }
-        val body = privateGet("/v5/order/realtime?$params")
-        val response = json.decodeFromString<BybitResponse<BybitOpenOrderResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(privateGet("/v5/order/realtime?$params"))
     }
 
     suspend fun getClosedPnl(
@@ -181,10 +160,7 @@ internal class BybitRestClient(
             if (endTime != null) append("&endTime=$endTime")
             append("&limit=$limit")
         }
-        val body = privateGet("/v5/position/closed-pnl?$params")
-        val response = json.decodeFromString<BybitResponse<BybitClosedPnlResult>>(body)
-        checkResponse(response)
-        return response.result
+        return decodeResponse(privateGet("/v5/position/closed-pnl?$params"))
     }
 
     // --- HTTP helpers ---
@@ -241,10 +217,25 @@ internal class BybitRestClient(
         throw lastException ?: RuntimeException("Exhausted retries")
     }
 
-    private fun checkResponse(response: BybitResponse<*>) {
-        if (response.retCode != 0) {
-            throw BybitApiException(response.retCode, response.retMsg)
+    /**
+     * Decode a Bybit response that carries a typed [result] payload.
+     *
+     * Bybit returns `retCode != 0` with `result: {}` on every error (auth, IP allowlist,
+     * permissions, account-type mismatches, etc.). Naively decoding `BybitResponse<T>`
+     * crashes on the empty `result` before the caller can inspect `retCode`, masking the
+     * real error as a kotlinx.serialization stacktrace.
+     *
+     * This helper checks `retCode` first via the field-light [BybitAckResponse], throws
+     * [BybitApiException] with the raw body snippet on error, and only deserializes the
+     * typed result once `retCode == 0`.
+     */
+    private inline fun <reified T> decodeResponse(body: String): T {
+        val ack = json.decodeFromString<BybitAckResponse>(body)
+        if (ack.retCode != 0) {
+            logger.warn { "Bybit API error ${ack.retCode}: ${ack.retMsg} (body: ${body.take(500)})" }
+            throw BybitApiException(ack.retCode, ack.retMsg)
         }
+        return json.decodeFromString<BybitResponse<T>>(body).result
     }
 
     private fun checkAckResponse(body: String) {
