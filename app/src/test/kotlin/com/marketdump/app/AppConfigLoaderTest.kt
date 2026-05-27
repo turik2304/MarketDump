@@ -5,6 +5,8 @@ import com.marketdump.core.model.BybitMode
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import kotlin.time.Instant
 
@@ -107,6 +109,52 @@ class AppConfigLoaderTest {
             sysProps = emptyMap(),
         )
         assertEquals(AppConfig.DEFAULT.bybitMode, cfg.bybitMode)
+    }
+
+    @Test
+    fun `PAPER tradingMode with PRODUCTION bybitMode is rejected at load`() {
+        val ex = assertThrows(IllegalArgumentException::class.java) {
+            AppConfigLoader.load(
+                env = mapOf(
+                    "MARKETDUMP_TRADING_MODE" to "PAPER",
+                    "MARKETDUMP_BYBIT_MODE" to "PRODUCTION",
+                ),
+                sysProps = emptyMap(),
+            )
+        }
+        val msg = ex.message.orEmpty()
+        assertTrue(msg.contains("PAPER"), "expected message to mention PAPER, got: $msg")
+        assertTrue(msg.contains("PRODUCTION"), "expected message to mention PRODUCTION, got: $msg")
+        assertTrue(
+            msg.contains("MARKETDUMP_BYBIT_MODE") || msg.contains("MARKETDUMP_TRADING_MODE"),
+            "expected message to name at least one env var, got: $msg",
+        )
+    }
+
+    @Test
+    fun `PAPER tradingMode with DEMO bybitMode loads cleanly`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_TRADING_MODE" to "PAPER",
+                "MARKETDUMP_BYBIT_MODE" to "DEMO",
+            ),
+            sysProps = emptyMap(),
+        )
+        assertEquals(TradingMode.PAPER, cfg.tradingMode)
+        assertEquals(BybitMode.DEMO, cfg.bybitMode)
+    }
+
+    @Test
+    fun `LIVE tradingMode with PRODUCTION bybitMode loads cleanly`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_TRADING_MODE" to "LIVE",
+                "MARKETDUMP_BYBIT_MODE" to "PRODUCTION",
+            ),
+            sysProps = emptyMap(),
+        )
+        assertEquals(TradingMode.LIVE, cfg.tradingMode)
+        assertEquals(BybitMode.PRODUCTION, cfg.bybitMode)
     }
 
     @Test

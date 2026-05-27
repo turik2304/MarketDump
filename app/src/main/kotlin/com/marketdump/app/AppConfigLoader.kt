@@ -161,6 +161,8 @@ object AppConfigLoader {
             santimentQuotaPressureThreshold,
         )
 
+        validateTradingModeConsistency(tradingMode, bybitMode)
+
         val resolved = base.copy(
             aiDailySpendCapUsd = aiDailySpend,
             calibrationDecisionsAfter = calibrationCutoff,
@@ -198,6 +200,14 @@ object AppConfigLoader {
                 "pressureAt:${resolved.santimentQuotaPressureThreshold}"
         }
         return resolved
+    }
+
+    private fun validateTradingModeConsistency(tradingMode: TradingMode, bybitMode: BybitMode) {
+        require(!(tradingMode == TradingMode.PAPER && bybitMode == BybitMode.PRODUCTION)) {
+            "Invalid config: tradingMode=PAPER with bybitMode=PRODUCTION would route paper-labeled " +
+                "orders to the real exchange. Either set MARKETDUMP_BYBIT_MODE=DEMO (and use a Bybit " +
+                "demo API key), or set MARKETDUMP_TRADING_MODE=LIVE if you intend to trade real money."
+        }
     }
 
     private fun validateSantimentQuotaConfig(
