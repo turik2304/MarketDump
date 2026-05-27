@@ -9,7 +9,9 @@ import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.core.api.TelemetryEventRepository
 import com.marketdump.core.api.TradeExecutor
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.config.StaticTradingUniverse
 import com.marketdump.core.logging.TelemetryEmitter
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineName
@@ -22,6 +24,11 @@ import org.koin.dsl.module
 val appModule = module {
 
     single { AppConfigLoader.load() }
+
+    // Centralized asset universe (replaces AppConfig.primarySymbols/secondarySymbols).
+    // StaticTradingUniverse hardcodes BTC + ETH for the Phase 3 paper run; a future
+    // engine-driven implementation can replace this binding without touching consumers.
+    single<TradingUniverse> { StaticTradingUniverse }
 
     single<EventBus> { InMemoryEventBus() }
 
@@ -66,6 +73,7 @@ val appModule = module {
             runtimeSnapshot = get(),
             recentEvents = get(),
             santimentQuotaState = getOrNull<SantimentQuotaState>(),
+            tradingUniverse = getOrNull<TradingUniverse>(),
         )
     }
 
@@ -86,6 +94,7 @@ val appModule = module {
     single {
         AnalysisCycleWorker(
             config = get(),
+            tradingUniverse = get(),
             providers = getAll<AiAnalysisProvider>(),
             decisionEngine = get(),
             tradeExecutor = get<TradeExecutor>(named("bybit")),

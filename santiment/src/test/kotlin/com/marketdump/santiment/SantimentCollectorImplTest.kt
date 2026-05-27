@@ -1,8 +1,11 @@
 package com.marketdump.santiment
 
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.config.StaticTradingUniverse
 import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.TrackedAsset
 import com.marketdump.core.model.telemetry.EventType
 import com.marketdump.core.model.telemetry.Severity
 import com.marketdump.santiment.client.SantimentDataPoint
@@ -23,13 +26,20 @@ import kotlin.time.Duration.Companion.minutes
 
 class SantimentCollectorImplTest {
 
-    private fun collector(telemetry: TelemetryEmitter? = null): SantimentCollectorImpl {
+    private class FakeTradingUniverse(private val assets: List<TrackedAsset>) : TradingUniverse {
+        override fun activeAssets(): List<TrackedAsset> = assets
+    }
+
+    private fun collector(
+        telemetry: TelemetryEmitter? = null,
+        universe: TradingUniverse = StaticTradingUniverse,
+    ): SantimentCollectorImpl {
         val detector = CompositeSignalDetector(
             statsCalculator = StatisticsCalculator(),
             calibrationRepo = null,
             config = AppConfig.DEFAULT,
         )
-        return SantimentCollectorImpl(detector, telemetry)
+        return SantimentCollectorImpl(detector, universe, telemetry)
     }
 
     private fun metricData(metric: String, slug: String, value: Double): SantimentMetricData =

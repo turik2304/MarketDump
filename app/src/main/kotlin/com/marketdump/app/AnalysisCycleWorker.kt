@@ -11,6 +11,7 @@ import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.AnalysisContext
@@ -61,6 +62,7 @@ private val logger = KotlinLogging.logger {}
  */
 internal class AnalysisCycleWorker(
     private val config: AppConfig,
+    private val tradingUniverse: TradingUniverse,
     private val providers: List<AiAnalysisProvider>,
     private val decisionEngine: DecisionEngine,
     private val tradeExecutor: TradeExecutor,
@@ -185,7 +187,7 @@ internal class AnalysisCycleWorker(
 
             val openPositions = tradeExecutor.getOpenPositions()
             val fallbacks = riskManager.activeFallbackStates()
-            val symbols = config.primarySymbols + config.secondarySymbols
+            val symbols = tradingUniverse.tradingSymbols()
 
             for (symbol in symbols) {
                 LoggingContext.withContext(LoggingContext.SYMBOL to symbol) {

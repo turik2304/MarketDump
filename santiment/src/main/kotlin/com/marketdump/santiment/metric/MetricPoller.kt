@@ -1,6 +1,8 @@
 package com.marketdump.santiment.metric
 
 import com.marketdump.core.api.SantimentQuotaState
+import com.marketdump.core.api.TradingUniverse
+import com.marketdump.core.model.AssetTier
 import com.marketdump.santiment.client.CircuitOpenException
 import com.marketdump.santiment.client.MetricQuery
 import com.marketdump.santiment.client.SantimentGraphQlClient
@@ -18,6 +20,7 @@ private val logger = KotlinLogging.logger {}
 internal class MetricPoller(
     private val client: SantimentGraphQlClient,
     private val cache: MetricCache,
+    private val tradingUniverse: TradingUniverse,
     private val quotaState: SantimentQuotaState? = null,
     private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>, isStale: Boolean) -> Unit,
 ) {
@@ -63,7 +66,7 @@ internal class MetricPoller(
     private suspend fun pollOnce(frequency: PollingFrequency) {
         val metrics = MetricRegistry.metricsByFrequency(frequency)
 
-        for (asset in MetricRegistry.assets) {
+        for (asset in tradingUniverse.activeAssets()) {
             val assetMetrics = metrics.filter { !(it.tier2Excluded && asset.tier == AssetTier.TIER_2) }
             if (assetMetrics.isEmpty()) continue
 
@@ -78,7 +81,7 @@ internal class MetricPoller(
                     val queries = standardMetrics.map { metric ->
                         MetricQuery(
                             metric = metric.name,
-                            slug = asset.slug,
+                            slug = asset.santimentSlug,
                             from = fromForInterval(metric.interval),
                             to = "utc_now",
                             interval = metric.interval,
@@ -97,7 +100,7 @@ internal class MetricPoller(
                     try {
                         val data = when (metric.name) {
                             "topHoldersPercentOfTotalSupply" -> client.fetchTopHolders(
-                                slug = asset.slug,
+                                slug = asset.santimentSlug,
                                 from = fromForInterval(metric.interval),
                                 to = "utc_now",
                             )
@@ -111,8 +114,8 @@ internal class MetricPoller(
                         // handler — never get swallowed as an asset-local failure.
                         throw e
                     } catch (e: Exception) {
-                        logger.warn { "Custom query failed for ${metric.name}/${asset.slug}, using cache: ${e.message}" }
-                        val cacheKey = "${metric.name}_${asset.slug}_${metric.interval}"
+                        logger.warn { "Custom query failed for ${metric.name}/${asset.santimentSlug}, using cache: ${e.message}" }
+                        val cacheKey = "${metric.name}_${asset.santimentSlug}_${metric.interval}"
                         val cached = cache.get(cacheKey)
                         if (cached.freshness != CacheFreshness.MISSING && cached.data != null) {
                             staleCustomData.add(cached.data)
@@ -121,25 +124,25 @@ internal class MetricPoller(
                 }
 
                 if (fetchedData.isNotEmpty()) {
-                    onMetricsReceived(asset.slug, fetchedData, false)
+                    onMetricsReceived(asset.santimentSlug, fetchedData, false)
                 }
                 if (staleCustomData.isNotEmpty()) {
-                    onMetricsReceived(asset.slug, staleCustomData, true)
+                    onMetricsReceived(asset.santimentSlug, staleCustomData, true)
                 }
             } catch (e: SantimentRateLimitException) {
                 // 429 is a global quota signal — burning the remaining assets in
                 // this cycle would just push more requests Santiment will reject.
                 // Emit stale for this asset, abort the rest of the cycle.
                 logger.warn { "Santiment quota exhausted; aborting $frequency poll cycle for remaining assets" }
-                emitStaleData(asset.slug, assetMetrics)
+                emitStaleData(asset.santimentSlug, assetMetrics)
                 cache.evictExpired()
                 return
             } catch (e: CircuitOpenException) {
-                logger.warn { "Circuit open for ${asset.slug}, using cached data: ${e.message}" }
-                emitStaleData(asset.slug, assetMetrics)
+                logger.warn { "Circuit open for ${asset.santimentSlug}, using cached data: ${e.message}" }
+                emitStaleData(asset.santimentSlug, assetMetrics)
             } catch (e: Exception) {
-                logger.error(e) { "Failed to poll metrics for ${asset.slug} at frequency $frequency, falling back to cache" }
-                emitStaleData(asset.slug, assetMetrics)
+                logger.error(e) { "Failed to poll metrics for ${asset.santimentSlug} at frequency $frequency, falling back to cache" }
+                emitStaleData(asset.santimentSlug, assetMetrics)
             }
         }
 

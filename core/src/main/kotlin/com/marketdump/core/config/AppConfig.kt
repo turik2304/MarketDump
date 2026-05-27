@@ -70,8 +70,8 @@ data class AppConfig(
     val aiCallTimeoutSeconds: Long = 120,
 
     // --- Asset universe (ADR-001 §9.5) ---
-    val primarySymbols: List<String> = listOf("BTCUSDT", "ETHUSDT"),
-    val secondarySymbols: List<String> = listOf("SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT"),
+    // Active symbol list is supplied by TradingUniverse (centralized core port).
+    // These fields scope the future engine-driven universe implementation.
     val maxRankByMarketCap: Int = 30,
     val minListingAgeDays: Int = 90,
     val minVenueDepthUsd: Double = 500_000.0,

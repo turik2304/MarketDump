@@ -2,6 +2,7 @@ package com.marketdump.strategy
 
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.config.StaticTradingUniverse
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.ExitReason
 import com.marketdump.core.model.FallbackMode
@@ -50,7 +51,7 @@ class RiskManagerImplOutcomeTest {
             config = config,
             positionSizer = PositionSizer(config),
             fallbackRegistry = registry,
-            assetEligibility = AssetEligibilityService(config),
+            assetEligibility = AssetEligibilityService(StaticTradingUniverse),
             outcomeRepo = outcomeRepo,
         )
         return impl to registry

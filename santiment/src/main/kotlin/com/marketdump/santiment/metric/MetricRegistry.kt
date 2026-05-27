@@ -1,12 +1,7 @@
 package com.marketdump.santiment.metric
 
-internal enum class AssetTier { TIER_1, TIER_2 }
-
-internal data class TrackedAsset(
-    val slug: String,
-    val ticker: String,
-    val tier: AssetTier,
-)
+import com.marketdump.core.model.AssetTier
+import com.marketdump.core.model.TrackedAsset
 
 internal enum class MetricCategory {
     ON_CHAIN_ACTIVITY,
@@ -39,17 +34,6 @@ internal data class MetricDefinition(
 )
 
 internal object MetricRegistry {
-
-    val assets: List<TrackedAsset> = listOf(
-        TrackedAsset("bitcoin", "BTC", AssetTier.TIER_1),
-        TrackedAsset("ethereum", "ETH", AssetTier.TIER_1),
-        TrackedAsset("solana", "SOL", AssetTier.TIER_2),
-        TrackedAsset("binancecoin", "BNB", AssetTier.TIER_2),
-        TrackedAsset("ripple", "XRP", AssetTier.TIER_2),
-        TrackedAsset("cardano", "ADA", AssetTier.TIER_2),
-        TrackedAsset("avalanche", "AVAX", AssetTier.TIER_2),
-        TrackedAsset("chainlink", "LINK", AssetTier.TIER_2),
-    )
 
     val metrics: List<MetricDefinition> = buildList {
         // On-Chain Activity (daily)

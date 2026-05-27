@@ -10,8 +10,11 @@ import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.AiCallAudit
+import com.marketdump.core.model.AssetTier
+import com.marketdump.core.model.TrackedAsset
 import com.marketdump.core.model.AnalysisContext
 import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DataSource
@@ -171,6 +174,11 @@ class AnalysisCycleWorkerSpendCapTest {
         changePercent24h = 0.0,
     )
 
+    private val testUniverse: TradingUniverse = object : TradingUniverse {
+        private val assets = listOf(TrackedAsset(symbol, "bitcoin", "BTC", AssetTier.TIER_1))
+        override fun activeAssets(): List<TrackedAsset> = assets
+    }
+
     private fun worker(
         providers: List<AiAnalysisProvider>,
         risk: RecordingRiskManager,
@@ -180,11 +188,10 @@ class AnalysisCycleWorkerSpendCapTest {
         spendCap: Double = 10.0,
     ) = AnalysisCycleWorker(
         config = AppConfig(
-            primarySymbols = listOf(symbol),
-            secondarySymbols = emptyList(),
             analysisCycleIntervalMinutes = 1,
             aiDailySpendCapUsd = spendCap,
         ),
+        tradingUniverse = testUniverse,
         providers = providers,
         decisionEngine = NoActionDecisionEngine(),
         tradeExecutor = FakeTradeExecutor(),

@@ -2,6 +2,7 @@ package com.marketdump.santiment.metric
 
 import com.marketdump.core.api.SantimentQuotaSnapshot
 import com.marketdump.core.api.SantimentQuotaState
+import com.marketdump.core.config.StaticTradingUniverse
 import com.marketdump.santiment.client.CircuitBreaker
 import com.marketdump.santiment.client.SantimentGraphQlClient
 import io.ktor.client.HttpClient
@@ -29,6 +30,7 @@ class MetricPollerSoftDegradeTest {
         return MetricPoller(
             client = client,
             cache = MetricCache(),
+            tradingUniverse = StaticTradingUniverse,
             quotaState = quota,
         ) { _, _, _ -> /* no-op */ }
     }

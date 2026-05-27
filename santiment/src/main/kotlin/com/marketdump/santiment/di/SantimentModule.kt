@@ -3,8 +3,10 @@ package com.marketdump.santiment.di
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.core.api.SignalCalibrationRepository
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.ApiKeys
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.config.StaticTradingUniverse
 import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.santiment.SantimentCollectorImpl
 import com.marketdump.santiment.client.CircuitBreaker
@@ -64,6 +66,7 @@ val santimentModule = module {
     single {
         SantimentCollectorImpl(
             signalDetector = get(),
+            tradingUniverse = getOrNull<TradingUniverse>() ?: StaticTradingUniverse,
             telemetry = getOrNull<TelemetryEmitter>(named("santimentTelemetry")),
         )
     }
@@ -73,6 +76,7 @@ val santimentModule = module {
         MetricPoller(
             client = get(),
             cache = get(),
+            tradingUniverse = getOrNull<TradingUniverse>() ?: StaticTradingUniverse,
             quotaState = get<SantimentQuotaState>(),
         ) { slug, metrics, isStale ->
             collector.onMetricsReceived(slug, metrics, isStale)

@@ -10,8 +10,10 @@ import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.bybit.market.SubscriptionPlan
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.TradeExecutor
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.ApiKeys
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.config.StaticTradingUniverse
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -58,8 +60,7 @@ val bybitModule = module {
     single { PositionReconciler(get(), get(), get()) }
 
     single {
-        val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        SubscriptionPlan(config)
+        SubscriptionPlan(getOrNull<TradingUniverse>() ?: StaticTradingUniverse)
     }
 
     single { BybitCollectorImpl(get(), get(), get(), get(), get()) }

@@ -2,6 +2,7 @@ package com.marketdump.strategy
 
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.config.StaticTradingUniverse
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.TradeAction
@@ -30,7 +31,7 @@ class RiskManagerImplDirectionalTest {
             config,
             PositionSizer(config),
             FallbackStateRegistry(InMemoryFallbackStateRepository),
-            AssetEligibilityService(config),
+            AssetEligibilityService(StaticTradingUniverse),
             emptyOutcomeRepo,
         )
     }

@@ -10,8 +10,11 @@ import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.model.AiCallAudit
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.AssetTier
+import com.marketdump.core.model.TrackedAsset
 import com.marketdump.core.model.AnalysisContext
 import com.marketdump.core.model.AnalysisResult
 import com.marketdump.core.model.DataSource
@@ -195,11 +198,12 @@ class AnalysisCycleWorkerTest {
         changePercent24h = 0.0,
     )
 
-    private fun config() = AppConfig(
-        primarySymbols = listOf(symbol),
-        secondarySymbols = emptyList(),
-        analysisCycleIntervalMinutes = 1,
-    )
+    private fun config() = AppConfig(analysisCycleIntervalMinutes = 1)
+
+    private val testUniverse: TradingUniverse = object : TradingUniverse {
+        private val assets = listOf(TrackedAsset(symbol, "bitcoin", "BTC", AssetTier.TIER_1))
+        override fun activeAssets(): List<TrackedAsset> = assets
+    }
 
     private fun worker(
         providers: List<AiAnalysisProvider>,
@@ -208,6 +212,7 @@ class AnalysisCycleWorkerTest {
         analysis: CountingAnalysisRepo,
     ) = AnalysisCycleWorker(
         config = config(),
+        tradingUniverse = testUniverse,
         providers = providers,
         decisionEngine = NoActionDecisionEngine(),
         tradeExecutor = FakeTradeExecutor(),
@@ -360,6 +365,7 @@ class AnalysisCycleWorkerTest {
             val analysis = CountingAnalysisRepo()
             val worker = AnalysisCycleWorker(
                 config = config(),
+                tradingUniverse = testUniverse,
                 providers = listOf(provider),
                 decisionEngine = NoActionDecisionEngine(),
                 tradeExecutor = FakeTradeExecutor(),
@@ -397,6 +403,7 @@ class AnalysisCycleWorkerTest {
             )
             val worker = AnalysisCycleWorker(
                 config = config(),
+                tradingUniverse = testUniverse,
                 providers = listOf(
                     CountingProvider("p1", "m1", CountingProvider.Mode.SUCCEED),
                 ),

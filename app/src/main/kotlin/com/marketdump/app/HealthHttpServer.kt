@@ -3,6 +3,7 @@ package com.marketdump.app
 import com.marketdump.app.logging.RecentEventRingBuffer
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.SantimentQuotaState
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.FallbackMode
 import com.marketdump.core.model.FallbackTrigger
@@ -51,6 +52,7 @@ class HealthHttpServer(
     private val runtimeSnapshot: RuntimeSnapshot,
     private val recentEvents: RecentEventRingBuffer,
     private val santimentQuotaState: SantimentQuotaState? = null,
+    private val tradingUniverse: TradingUniverse? = null,
     private val now: () -> kotlin.time.Instant = { Clock.System.now() },
 ) {
 
@@ -201,13 +203,23 @@ class HealthHttpServer(
                 """"updatedAt":${jsonNullable(q.updatedAt?.toString())}}"""
         } ?: "null"
 
+        // Snapshot once so the JSON stays consistent if a future engine-backed
+        // universe updates between iterations.
+        val tradingUniverseJson = tradingUniverse?.activeAssets()?.joinToString(",") { asset ->
+            """{"tradingSymbol":${jsonString(asset.tradingSymbol)},""" +
+                """"santimentSlug":${jsonString(asset.santimentSlug)},""" +
+                """"ticker":${jsonString(asset.ticker)},""" +
+                """"tier":${jsonString(asset.tier.name)}}"""
+        }?.let { "[$it]" } ?: "null"
+
         return """{"timestamp":${jsonString(at.toString())},""" +
             """"workers":{$workersJson},""" +
             """"fallbacks":[$fallbacksJson],""" +
             """"config":$configJson,""" +
             """"portfolio":$portfolioJson,""" +
             """"recentTelemetryEvents":[$recentTelemetryJson],""" +
-            """"santimentQuota":$santimentQuotaJson}"""
+            """"santimentQuota":$santimentQuotaJson,""" +
+            """"tradingUniverse":$tradingUniverseJson}"""
     }
 
     // --- Plumbing ---

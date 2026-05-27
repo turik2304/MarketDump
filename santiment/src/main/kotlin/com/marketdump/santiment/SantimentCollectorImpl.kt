@@ -1,7 +1,7 @@
 package com.marketdump.santiment
 
 import com.marketdump.core.api.DataCollector
-import com.marketdump.core.config.SymbolSlugMap
+import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.core.model.DataSource
 import com.marketdump.core.model.MarketEvent
@@ -29,6 +29,7 @@ private val UNMAPPED_DEDUP_WINDOW = 1.hours
 
 internal class SantimentCollectorImpl(
     private val signalDetector: CompositeSignalDetector,
+    private val tradingUniverse: TradingUniverse,
     private val telemetry: TelemetryEmitter? = null,
 ) : DataCollector {
 
@@ -82,7 +83,7 @@ internal class SantimentCollectorImpl(
     }
 
     private fun resolveTradingSymbol(slug: String): String? {
-        val tradingSymbol = SymbolSlugMap.tradingSymbolForSlug(slug)
+        val tradingSymbol = tradingUniverse.bySantimentSlug(slug)?.tradingSymbol
         if (tradingSymbol == null) {
             emitUnmapped(slug)
         }
@@ -94,7 +95,7 @@ internal class SantimentCollectorImpl(
         val last = lastUnmappedEventAt[slug]
         if (last != null && now - last < UNMAPPED_DEDUP_WINDOW) return
         lastUnmappedEventAt[slug] = now
-        logger.warn { "Santiment slug '$slug' has no SymbolSlugMap entry; dropping events for this slug" }
+        logger.warn { "Santiment slug '$slug' has no TradingUniverse entry; dropping events for this slug" }
         telemetry?.event(
             eventType = EventType.SANTIMENT_SLUG_UNMAPPED,
             severity = Severity.WARN,
