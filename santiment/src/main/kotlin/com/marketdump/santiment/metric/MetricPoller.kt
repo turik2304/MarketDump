@@ -1,11 +1,11 @@
 package com.marketdump.santiment.metric
 
 import com.marketdump.core.api.SantimentQuotaState
+import com.marketdump.santiment.client.CircuitOpenException
 import com.marketdump.santiment.client.MetricQuery
 import com.marketdump.santiment.client.SantimentGraphQlClient
 import com.marketdump.santiment.client.SantimentMetricData
-import com.marketdump.santiment.client.metricSlugKey
-import com.marketdump.santiment.client.CircuitOpenException
+import com.marketdump.santiment.client.SantimentRateLimitException
 import com.marketdump.santiment.client.metricSlugKey
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CoroutineScope
@@ -122,6 +122,14 @@ internal class MetricPoller(
                 if (staleCustomData.isNotEmpty()) {
                     onMetricsReceived(asset.slug, staleCustomData, true)
                 }
+            } catch (e: SantimentRateLimitException) {
+                // 429 is a global quota signal — burning the remaining assets in
+                // this cycle would just push more requests Santiment will reject.
+                // Emit stale for this asset, abort the rest of the cycle.
+                logger.warn { "Santiment quota exhausted; aborting $frequency poll cycle for remaining assets" }
+                emitStaleData(asset.slug, assetMetrics)
+                cache.evictExpired()
+                return
             } catch (e: CircuitOpenException) {
                 logger.warn { "Circuit open for ${asset.slug}, using cached data: ${e.message}" }
                 emitStaleData(asset.slug, assetMetrics)

@@ -134,6 +134,60 @@ class InMemorySantimentQuotaStateTest {
     }
 
     @Test
+    fun `repeated 429s within the same UTC month emit EXHAUSTED only once`() {
+        val state = InMemorySantimentQuotaState(config)
+        val emitter = CapturingEmitter()
+        val headers = headersOf("x-ratelimit-remaining-month" to listOf("0"))
+        val t0 = fixedInstant("2026-05-27T00:00:00Z")
+        state.update(headers, t0, emitter, was429 = true)
+        state.update(headers, t0 + 5.minutes, emitter, was429 = true)
+        state.update(headers, t0 + 1.hours, emitter, was429 = true)
+
+        assertEquals(1, emitter.events.count { it.first == EventType.SANTIMENT_QUOTA_EXHAUSTED })
+    }
+
+    @Test
+    fun `429 in next UTC month re-arms the EXHAUSTED alert`() {
+        val state = InMemorySantimentQuotaState(config)
+        val emitter = CapturingEmitter()
+        val headers = headersOf("x-ratelimit-remaining-month" to listOf("0"))
+        state.update(headers, fixedInstant("2026-05-27T00:00:00Z"), emitter, was429 = true)
+        state.update(headers, fixedInstant("2026-06-01T00:00:00Z"), emitter, was429 = true)
+
+        assertEquals(2, emitter.events.count { it.first == EventType.SANTIMENT_QUOTA_EXHAUSTED })
+    }
+
+    @Test
+    fun `month rollover with persistent pressure latches new month without flicker`() {
+        // Regression for codex P0: shouldActivate + degradeJustDeactivated could
+        // both fire in the same call, clearing the latch we just set.
+        val state = InMemorySantimentQuotaState(config)
+        val emitter = CapturingEmitter()
+
+        // May: latch activates at threshold
+        state.update(quotaHeaders(month = 9_000), fixedInstant("2026-05-20T00:00:00Z"), emitter)
+        assertTrue(state.snapshot().softDegradeActive)
+        assertEquals(1, emitter.events.count { it.first == EventType.SANTIMENT_SOFT_DEGRADE_ACTIVATED })
+
+        // June: first response also crosses threshold (still under pressure).
+        // Latch must move to June without firing DEACTIVATED, and the next response
+        // in June must not flicker back to inactive.
+        state.update(quotaHeaders(month = 8_000), fixedInstant("2026-06-01T00:01:00Z"), emitter)
+        assertTrue(state.snapshot().softDegradeActive, "must stay active when new month also exceeds threshold")
+        assertEquals(0, emitter.events.count { it.first == EventType.SANTIMENT_SOFT_DEGRADE_DEACTIVATED }) {
+            "DEACTIVATED must NOT fire when degrade carries forward into new month"
+        }
+        assertEquals(2, emitter.events.count { it.first == EventType.SANTIMENT_SOFT_DEGRADE_ACTIVATED }) {
+            "Activation in new month is a fresh latch and counts as a new ACTIVATED"
+        }
+
+        // A later June response under threshold must still find the latch held.
+        state.update(quotaHeaders(month = 50_000), fixedInstant("2026-06-15T00:00:00Z"), emitter)
+        assertTrue(state.snapshot().softDegradeActive, "latch must hold for the rest of June")
+        assertEquals(0, emitter.events.count { it.first == EventType.SANTIMENT_SOFT_DEGRADE_DEACTIVATED })
+    }
+
+    @Test
     fun `soft-degrade disabled in config never activates`() {
         val disabled = config.copy(santimentSoftDegradeEnabled = false)
         val state = InMemorySantimentQuotaState(disabled)

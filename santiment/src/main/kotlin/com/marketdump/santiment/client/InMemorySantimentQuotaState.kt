@@ -44,6 +44,7 @@ internal class InMemorySantimentQuotaState(
     private val current = AtomicReference(SantimentQuotaSnapshot.EMPTY)
     private val lastPressureEventAt = AtomicReference<Instant?>(null)
     private val softDegradeMonth = AtomicReference<Int?>(null) // month-of-year when degrade latched on
+    private val lastExhaustedMonth = AtomicReference<Int?>(null) // dedup SANTIMENT_QUOTA_EXHAUSTED to ≤1/UTC month
 
     override fun snapshot(): SantimentQuotaSnapshot = current.get()
 
@@ -92,7 +93,11 @@ internal class InMemorySantimentQuotaState(
             (config.santimentMonthlyQuotaLimit - remainingMonth) >= config.santimentSoftDegradeThreshold
 
         val nextDegradeActive = alreadyActive || shouldActivate
-        val degradeJustDeactivated = previous.softDegradeActive && !latchedThisMonth
+        // Only fire DEACTIVATED on a real month rollover that is NOT immediately
+        // followed by re-activation. Otherwise we'd clear the latch we're about
+        // to set, producing duplicate transitions on the next response.
+        val isMonthRollover = previous.softDegradeActive && !latchedThisMonth
+        val degradeJustDeactivated = isMonthRollover && !shouldActivate
 
         val updated = SantimentQuotaSnapshot(
             remainingMonth = remainingMonth,
@@ -150,16 +155,23 @@ internal class InMemorySantimentQuotaState(
         }
 
         if (was429) {
-            telemetry?.event(
-                eventType = EventType.SANTIMENT_QUOTA_EXHAUSTED,
-                severity = Severity.ERROR,
-                message = "Santiment returned 429; monthly or hourly quota exhausted",
-                attrs = buildMap {
-                    if (remainingMonth != null) put("remainingMonth", remainingMonth.toString())
-                    if (remainingHour != null) put("remainingHour", remainingHour.toString())
-                    if (retryAfter != null) put("retryAfterSeconds", retryAfter.inWholeSeconds.toString())
-                },
-            )
+            // Dedup to ≤1 ERROR row per UTC month — otherwise every poll/asset can
+            // persist another row and the alert channel becomes useless during an
+            // outage. Reset on month rollover so a fresh month re-arms the alert.
+            val lastExhausted = lastExhaustedMonth.get()
+            if (lastExhausted != currentMonth) {
+                lastExhaustedMonth.set(currentMonth)
+                telemetry?.event(
+                    eventType = EventType.SANTIMENT_QUOTA_EXHAUSTED,
+                    severity = Severity.ERROR,
+                    message = "Santiment returned 429; monthly or hourly quota exhausted",
+                    attrs = buildMap {
+                        if (remainingMonth != null) put("remainingMonth", remainingMonth.toString())
+                        if (remainingHour != null) put("remainingHour", remainingHour.toString())
+                        if (retryAfter != null) put("retryAfterSeconds", retryAfter.inWholeSeconds.toString())
+                    },
+                )
+            }
         }
     }
 
