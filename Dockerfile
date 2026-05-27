@@ -12,4 +12,6 @@ WORKDIR /opt/marketdump
 COPY --from=build /src/app/build/install/app /opt/marketdump
 EXPOSE 8081
 VOLUME ["/var/log/marketdump", "/app/reports"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD wget -qO- http://localhost:8081/healthz || exit 1
 ENTRYPOINT ["/opt/marketdump/bin/app"]
