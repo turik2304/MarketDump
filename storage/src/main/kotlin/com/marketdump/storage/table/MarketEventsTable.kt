@@ -5,7 +5,7 @@ import org.jetbrains.exposed.v1.json.jsonb
 import org.jetbrains.exposed.v1.datetime.timestamp
 
 internal object MarketEventsTable : Table("market_events") {
-    val id = varchar("id", 64)
+    val id = varchar("id", 128)
     val eventType = varchar("event_type", 32)
     val dataSource = varchar("source", 32)
     val symbol = varchar("symbol", 32).nullable()

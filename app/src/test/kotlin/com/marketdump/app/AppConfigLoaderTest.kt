@@ -1,6 +1,7 @@
 package com.marketdump.app
 
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.BybitMode
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -82,6 +83,30 @@ class AppConfigLoaderTest {
         )
         assertEquals(OperatingPhase.SUPERVISED_LIVE, cfg.operatingPhase)
         assertEquals(TradingMode.LIVE, cfg.tradingMode)
+    }
+
+    @Test
+    fun `bybitMode defaults when env absent`() {
+        val cfg = AppConfigLoader.load(env = emptyMap(), sysProps = emptyMap())
+        assertEquals(AppConfig.DEFAULT.bybitMode, cfg.bybitMode)
+    }
+
+    @Test
+    fun `bybitMode env override is applied`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_BYBIT_MODE" to "PRODUCTION"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(BybitMode.PRODUCTION, cfg.bybitMode)
+    }
+
+    @Test
+    fun `bybitMode unknown value falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_BYBIT_MODE" to "STAGING"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.bybitMode, cfg.bybitMode)
     }
 
     @Test

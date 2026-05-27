@@ -1,6 +1,7 @@
 package com.marketdump.app
 
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.BybitMode
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -97,6 +98,10 @@ object AppConfigLoader {
             ?.let { parseEnum("tradingMode", it, TradingMode.entries.toTypedArray(), base.tradingMode) }
             ?: base.tradingMode
 
+        val bybitMode = parsed("MARKETDUMP_BYBIT_MODE", "marketdump.bybitMode")
+            ?.let { parseEnum("bybitMode", it, BybitMode.entries.toTypedArray(), base.bybitMode) }
+            ?: base.bybitMode
+
         val healthPort = parsed("MARKETDUMP_HEALTH_PORT", "marketdump.healthPort")
             ?.let { parseInt("healthPort", it, base.healthPort) }
             ?: base.healthPort
@@ -161,6 +166,7 @@ object AppConfigLoader {
             calibrationDecisionsAfter = calibrationCutoff,
             operatingPhase = operatingPhase,
             tradingMode = tradingMode,
+            bybitMode = bybitMode,
             healthPort = healthPort,
             healthBindHost = healthBindHost,
             analysisEnabled = analysisEnabled,
@@ -178,6 +184,7 @@ object AppConfigLoader {
 
         logger.info {
             "AppConfig resolved: operatingPhase=${resolved.operatingPhase}, tradingMode=${resolved.tradingMode}, " +
+                "bybitMode=${resolved.bybitMode}, " +
                 "aiDailySpendCapUsd=${resolved.aiDailySpendCapUsd}, healthPort=${resolved.healthPort}, " +
                 "healthBindHost=${resolved.healthBindHost}, analysisEnabled=${resolved.analysisEnabled}, " +
                 "selfCalibrationEnabled=${resolved.selfCalibrationEnabled}, " +

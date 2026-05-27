@@ -40,6 +40,11 @@ internal class DatabaseFactory {
         Database.connect(dataSource)
 
         transaction {
+            // Idempotent column widenings — SchemaUtils.createMissingTablesAndColumns adds
+            // missing columns but does not ALTER existing ones. IF EXISTS keeps this safe
+            // on fresh boots (SchemaUtils then creates the table at the new size directly).
+            exec("ALTER TABLE IF EXISTS market_events ALTER COLUMN id TYPE VARCHAR(128)")
+
             SchemaUtils.createMissingTablesAndColumns(
                 MarketEventsTable,
                 AnalysisResultsTable,
