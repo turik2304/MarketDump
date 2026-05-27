@@ -4,7 +4,7 @@ COPY . .
 RUN ./gradlew --no-daemon :app:installDist
 
 FROM eclipse-temurin:17-jre-alpine
-RUN apk add --no-cache wget
+RUN apk add --no-cache curl
 # Phase 3c-telemetry: pre-create log + reports directories so first-boot doesn't
 # race the workers. Both are bind-mounted in docker-compose.yml.
 RUN mkdir -p /var/log/marketdump /app/reports
@@ -13,5 +13,5 @@ COPY --from=build /src/app/build/install/app /opt/marketdump
 EXPOSE 8081
 VOLUME ["/var/log/marketdump", "/app/reports"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD wget -qO- http://localhost:8081/healthz || exit 1
+  CMD curl -fsS http://localhost:8081/healthz || exit 1
 ENTRYPOINT ["/opt/marketdump/bin/app"]
