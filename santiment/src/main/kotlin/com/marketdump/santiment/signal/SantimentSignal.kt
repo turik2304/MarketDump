@@ -42,4 +42,5 @@ internal object SignalMetadataKeys {
     const val MARKET_REGIME = "marketRegime"
     const val CALIBRATION_VERSION = "calibrationVersion"
     const val TRIGGERING_METRICS = "triggeringMetrics"
+    const val SANTIMENT_SLUG = "santimentSlug"
 }

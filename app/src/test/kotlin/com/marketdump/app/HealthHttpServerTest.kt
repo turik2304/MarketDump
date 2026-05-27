@@ -168,6 +168,47 @@ class HealthHttpServerTest {
     }
 
     @Test
+    fun `status reports santimentQuota null when no quota state injected`() {
+        val (code, body) = fetch("/status")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"santimentQuota\":null"), body)
+    }
+
+    @Test
+    fun `status reports santimentQuota fields when quota state injected`() {
+        val fakeSnapshot = com.marketdump.core.api.SantimentQuotaSnapshot.EMPTY.copy(
+            remainingMonth = 12_500,
+            remainingHour = 3_800,
+            remainingMinute = 97,
+            softDegradeActive = false,
+            updatedAt = clockNow,
+        )
+        val quota = object : com.marketdump.core.api.SantimentQuotaState {
+            override fun snapshot() = fakeSnapshot
+        }
+        // Replace server with one that has quota wired in
+        server.stop(0)
+        server = HealthHttpServer(
+            config = AppConfig.DEFAULT.copy(healthPort = 0, healthBindHost = "127.0.0.1"),
+            heartbeat = heartbeat,
+            riskManager = risk,
+            runtimeSnapshot = snapshot,
+            recentEvents = com.marketdump.app.logging.RecentEventRingBuffer(),
+            santimentQuotaState = quota,
+            now = { clockNow },
+        )
+        server.start()
+
+        val (code, body) = fetch("/status")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"santimentQuota\":{"), body)
+        assertTrue(body.contains("\"remainingMonth\":12500"), body)
+        assertTrue(body.contains("\"remainingHour\":3800"), body)
+        assertTrue(body.contains("\"remainingMinute\":97"), body)
+        assertTrue(body.contains("\"softDegradeActive\":false"), body)
+    }
+
+    @Test
     fun `unknown path returns 404 via default JDK handler`() {
         val (code, _) = fetch("/does-not-exist")
         // JDK HttpServer returns 404 Not Found for paths without a context

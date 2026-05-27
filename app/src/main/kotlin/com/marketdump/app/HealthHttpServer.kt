@@ -2,6 +2,7 @@ package com.marketdump.app
 
 import com.marketdump.app.logging.RecentEventRingBuffer
 import com.marketdump.core.api.RiskManager
+import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.FallbackMode
 import com.marketdump.core.model.FallbackTrigger
@@ -49,6 +50,7 @@ class HealthHttpServer(
     private val riskManager: RiskManager,
     private val runtimeSnapshot: RuntimeSnapshot,
     private val recentEvents: RecentEventRingBuffer,
+    private val santimentQuotaState: SantimentQuotaState? = null,
     private val now: () -> kotlin.time.Instant = { Clock.System.now() },
 ) {
 
@@ -189,12 +191,23 @@ class HealthHttpServer(
                     """"message":${jsonString(e.message)}}"""
             }
 
+        // Read from in-memory quota snapshot — NEVER from DB. Mirrors the
+        // recentTelemetryEvents pattern: health surfaces must do no I/O.
+        val santimentQuotaJson = santimentQuotaState?.snapshot()?.let { q ->
+            """{"remainingMonth":${q.remainingMonth ?: "null"},""" +
+                """"remainingHour":${q.remainingHour ?: "null"},""" +
+                """"remainingMinute":${q.remainingMinute ?: "null"},""" +
+                """"softDegradeActive":${q.softDegradeActive},""" +
+                """"updatedAt":${jsonNullable(q.updatedAt?.toString())}}"""
+        } ?: "null"
+
         return """{"timestamp":${jsonString(at.toString())},""" +
             """"workers":{$workersJson},""" +
             """"fallbacks":[$fallbacksJson],""" +
             """"config":$configJson,""" +
             """"portfolio":$portfolioJson,""" +
-            """"recentTelemetryEvents":[$recentTelemetryJson]}"""
+            """"recentTelemetryEvents":[$recentTelemetryJson],""" +
+            """"santimentQuota":$santimentQuotaJson}"""
     }
 
     // --- Plumbing ---

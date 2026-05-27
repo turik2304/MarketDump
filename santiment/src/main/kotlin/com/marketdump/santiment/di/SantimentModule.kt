@@ -1,11 +1,14 @@
 package com.marketdump.santiment.di
 
 import com.marketdump.core.api.DataCollector
+import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.core.api.SignalCalibrationRepository
 import com.marketdump.core.config.ApiKeys
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.santiment.SantimentCollectorImpl
 import com.marketdump.santiment.client.CircuitBreaker
+import com.marketdump.santiment.client.InMemorySantimentQuotaState
 import com.marketdump.santiment.client.SantimentGraphQlClient
 import com.marketdump.santiment.metric.MetricCache
 import com.marketdump.santiment.metric.MetricPoller
@@ -31,8 +34,21 @@ val santimentModule = module {
 
     single { CircuitBreaker() }
 
+    // --- Santiment quota state (header-driven, in-memory) ---
     single {
-        SantimentGraphQlClient(get(), get(), ApiKeys.SANTIMENT_API_KEY)
+        val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
+        InMemorySantimentQuotaState(config)
+    }
+    single<SantimentQuotaState> { get<InMemorySantimentQuotaState>() }
+
+    single {
+        SantimentGraphQlClient(
+            httpClient = get(),
+            circuitBreaker = get(),
+            apiKey = ApiKeys.SANTIMENT_API_KEY,
+            quotaState = get<InMemorySantimentQuotaState>(),
+            telemetry = getOrNull<TelemetryEmitter>(named("santimentTelemetry")),
+        )
     }
 
     single { MetricCache() }
@@ -46,12 +62,19 @@ val santimentModule = module {
     }
 
     single {
-        SantimentCollectorImpl(signalDetector = get())
+        SantimentCollectorImpl(
+            signalDetector = get(),
+            telemetry = getOrNull<TelemetryEmitter>(named("santimentTelemetry")),
+        )
     }
 
     single {
         val collector = get<SantimentCollectorImpl>()
-        MetricPoller(get(), get()) { slug, metrics, isStale ->
+        MetricPoller(
+            client = get(),
+            cache = get(),
+            quotaState = get<SantimentQuotaState>(),
+        ) { slug, metrics, isStale ->
             collector.onMetricsReceived(slug, metrics, isStale)
         }
     }

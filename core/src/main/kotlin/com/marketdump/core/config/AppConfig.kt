@@ -86,6 +86,14 @@ data class AppConfig(
     val telemetryRetentionInfoDays: Int = 30,
     val telemetryRetentionWarnErrorDays: Int = 90,
     val telemetryAggregationFlushEvery: Int = 100,
+
+    // --- Santiment quota & soft-degrade ---
+    // Defaults match Sanbase Max ($249/mo). Bump santimentMonthlyQuotaLimit to
+    // 1_200_000 (and thresholds proportionally) when upgrading to Business Max.
+    val santimentSoftDegradeEnabled: Boolean = true,
+    val santimentMonthlyQuotaLimit: Int = 80_000,
+    val santimentSoftDegradeThreshold: Int = 70_000,
+    val santimentQuotaPressureThreshold: Int = 10_000,
 ) {
     companion object {
         val DEFAULT = AppConfig()

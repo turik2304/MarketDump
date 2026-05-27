@@ -1,22 +1,25 @@
 package com.marketdump.santiment.client
 
+import com.marketdump.core.logging.TelemetryEmitter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.time.Clock
 import kotlin.time.Instant
 
 private val logger = KotlinLogging.logger {}
@@ -27,6 +30,8 @@ internal class SantimentGraphQlClient(
     private val httpClient: HttpClient,
     private val circuitBreaker: CircuitBreaker,
     private val apiKey: String,
+    private val quotaState: InMemorySantimentQuotaState? = null,
+    private val telemetry: TelemetryEmitter? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -39,6 +44,14 @@ internal class SantimentGraphQlClient(
                     header("Authorization", "Apikey $apiKey")
                     setBody("""{"query": ${json.encodeToString(kotlinx.serialization.json.JsonPrimitive.serializer(), kotlinx.serialization.json.JsonPrimitive(graphql))}}""")
                 }
+                recordQuotaHeaders(response, was429 = response.status == HttpStatusCode.TooManyRequests)
+
+                if (response.status == HttpStatusCode.TooManyRequests) {
+                    throw SantimentRateLimitException(
+                        "Santiment returned 429 (quota exhausted); not retrying to avoid burning quota"
+                    )
+                }
+
                 val body = response.bodyAsText()
                 val parsed = json.parseToJsonElement(body)
 
@@ -48,6 +61,9 @@ internal class SantimentGraphQlClient(
                 }
 
                 return parsed.jsonObject["data"] ?: throw SantimentApiException("No 'data' field in response")
+            } catch (e: SantimentRateLimitException) {
+                // Quota errors: do not retry — retries would burn more quota.
+                throw e
             } catch (e: SantimentGraphQlException) {
                 logger.warn { "Santiment GraphQL error (no retry): ${e.message}" }
                 throw e
@@ -61,6 +77,20 @@ internal class SantimentGraphQlClient(
             }
         }
         throw lastException ?: SantimentApiException("Exhausted retries")
+    }
+
+    private fun recordQuotaHeaders(response: HttpResponse, was429: Boolean) {
+        if (quotaState == null) return
+        try {
+            quotaState.update(
+                headers = response.headers,
+                now = Clock.System.now(),
+                telemetry = telemetry,
+                was429 = was429,
+            )
+        } catch (e: Exception) {
+            logger.warn(e) { "Failed to record Santiment quota headers; continuing" }
+        }
     }
 
     suspend fun fetchMetric(metricQuery: MetricQuery): SantimentMetricData {
@@ -78,7 +108,7 @@ internal class SantimentGraphQlClient(
         // Check circuit breakers before making the batch call
         val openKeys = queries.filter { circuitBreaker.isOpen(it.metricSlugKey()) }
         if (openKeys.size == queries.size) {
-            throw CircuitOpenException(queries.first().slug, kotlin.time.Clock.System.now())
+            throw CircuitOpenException(queries.first().slug, Clock.System.now())
         }
         val activeQueries = queries.filter { !circuitBreaker.isOpen(it.metricSlugKey()) }
 
@@ -87,6 +117,11 @@ internal class SantimentGraphQlClient(
         try {
             data = query(graphql)
             activeQueries.forEach { circuitBreaker.reset(it.metricSlugKey()) }
+        } catch (e: SantimentRateLimitException) {
+            // 429 is a global quota signal, not a per-metric failure. Skip the
+            // per-metric circuit-breaker fan-out — otherwise one 429 would trip
+            // 17–35 metric circuits and block healthy requests for minutes.
+            throw e
         } catch (e: Exception) {
             activeQueries.forEach {
                 try { circuitBreaker.execute<Unit>(it.metricSlugKey()) { throw e } } catch (_: Exception) {}
@@ -174,3 +209,4 @@ internal class SantimentGraphQlClient(
 
 internal class SantimentGraphQlException(message: String) : RuntimeException(message)
 internal class SantimentApiException(message: String) : RuntimeException(message)
+internal class SantimentRateLimitException(message: String) : RuntimeException(message)

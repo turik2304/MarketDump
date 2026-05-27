@@ -133,6 +133,29 @@ object AppConfigLoader {
             ?.let { parseInt("telemetryAggregationFlushEvery", it, base.telemetryAggregationFlushEvery) }
             ?: base.telemetryAggregationFlushEvery
 
+        // --- Santiment quota & soft-degrade ---
+        val santimentSoftDegradeEnabled = parsed("MARKETDUMP_SANTIMENT_SOFT_DEGRADE_ENABLED", "marketdump.santimentSoftDegradeEnabled")
+            ?.let { parseBoolean("santimentSoftDegradeEnabled", it, base.santimentSoftDegradeEnabled) }
+            ?: base.santimentSoftDegradeEnabled
+
+        val santimentMonthlyQuotaLimit = parsed("MARKETDUMP_SANTIMENT_MONTHLY_QUOTA_LIMIT", "marketdump.santimentMonthlyQuotaLimit")
+            ?.let { parseInt("santimentMonthlyQuotaLimit", it, base.santimentMonthlyQuotaLimit) }
+            ?: base.santimentMonthlyQuotaLimit
+
+        val santimentSoftDegradeThreshold = parsed("MARKETDUMP_SANTIMENT_SOFT_DEGRADE_THRESHOLD", "marketdump.santimentSoftDegradeThreshold")
+            ?.let { parseInt("santimentSoftDegradeThreshold", it, base.santimentSoftDegradeThreshold) }
+            ?: base.santimentSoftDegradeThreshold
+
+        val santimentQuotaPressureThreshold = parsed("MARKETDUMP_SANTIMENT_QUOTA_PRESSURE_THRESHOLD", "marketdump.santimentQuotaPressureThreshold")
+            ?.let { parseInt("santimentQuotaPressureThreshold", it, base.santimentQuotaPressureThreshold) }
+            ?: base.santimentQuotaPressureThreshold
+
+        validateSantimentQuotaConfig(
+            santimentMonthlyQuotaLimit,
+            santimentSoftDegradeThreshold,
+            santimentQuotaPressureThreshold,
+        )
+
         val resolved = base.copy(
             aiDailySpendCapUsd = aiDailySpend,
             calibrationDecisionsAfter = calibrationCutoff,
@@ -147,6 +170,10 @@ object AppConfigLoader {
             telemetryRetentionInfoDays = telemetryRetentionInfoDays,
             telemetryRetentionWarnErrorDays = telemetryRetentionWarnErrorDays,
             telemetryAggregationFlushEvery = telemetryAggregationFlushEvery,
+            santimentSoftDegradeEnabled = santimentSoftDegradeEnabled,
+            santimentMonthlyQuotaLimit = santimentMonthlyQuotaLimit,
+            santimentSoftDegradeThreshold = santimentSoftDegradeThreshold,
+            santimentQuotaPressureThreshold = santimentQuotaPressureThreshold,
         )
 
         logger.info {
@@ -157,8 +184,28 @@ object AppConfigLoader {
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
                 "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +
-                "telemetryAggregationFlushEvery=${resolved.telemetryAggregationFlushEvery}"
+                "telemetryAggregationFlushEvery=${resolved.telemetryAggregationFlushEvery}, " +
+                "santimentSoftDegrade=enabled:${resolved.santimentSoftDegradeEnabled}/" +
+                "monthlyLimit:${resolved.santimentMonthlyQuotaLimit}/" +
+                "threshold:${resolved.santimentSoftDegradeThreshold}/" +
+                "pressureAt:${resolved.santimentQuotaPressureThreshold}"
         }
         return resolved
+    }
+
+    private fun validateSantimentQuotaConfig(
+        monthlyLimit: Int,
+        softDegradeThreshold: Int,
+        pressureThreshold: Int,
+    ) {
+        require(monthlyLimit > 0) {
+            "santimentMonthlyQuotaLimit must be > 0, got $monthlyLimit"
+        }
+        require(softDegradeThreshold in 0..monthlyLimit) {
+            "santimentSoftDegradeThreshold must be in 0..$monthlyLimit, got $softDegradeThreshold"
+        }
+        require(pressureThreshold in 0..monthlyLimit) {
+            "santimentQuotaPressureThreshold must be in 0..$monthlyLimit, got $pressureThreshold"
+        }
     }
 }

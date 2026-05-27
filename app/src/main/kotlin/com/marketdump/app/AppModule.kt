@@ -6,9 +6,11 @@ import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
 import com.marketdump.core.api.RiskManager
+import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.core.api.TelemetryEventRepository
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.logging.TelemetryEmitter
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +42,20 @@ val appModule = module {
             module = "app",
         )
     }
+    // Default core-port binding (module="app") for app-layer workers that inject
+    // TelemetryEmitter by interface.
+    single<TelemetryEmitter> { get<TelemetryEventLogger>() }
+
+    // Santiment-stamped emitter — same scope/buffer/repo, different module tag so
+    // `telemetry_events.module` correctly says "santiment" for SANTIMENT_* rows.
+    single<TelemetryEmitter>(named("santimentTelemetry")) {
+        TelemetryEventLogger(
+            repo = get<TelemetryEventRepository>(),
+            telemetryScope = get(named("telemetryScope")),
+            recentBuffer = get(),
+            module = "santiment",
+        )
+    }
     single { TelemetryRetentionWorker(config = get(), repo = get<TelemetryEventRepository>(), heartbeat = get()) }
 
     single {
@@ -49,6 +65,7 @@ val appModule = module {
             riskManager = get<RiskManager>(),
             runtimeSnapshot = get(),
             recentEvents = get(),
+            santimentQuotaState = getOrNull<SantimentQuotaState>(),
         )
     }
 

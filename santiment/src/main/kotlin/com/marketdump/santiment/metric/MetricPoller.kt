@@ -1,5 +1,6 @@
 package com.marketdump.santiment.metric
 
+import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.santiment.client.MetricQuery
 import com.marketdump.santiment.client.SantimentGraphQlClient
 import com.marketdump.santiment.client.SantimentMetricData
@@ -17,6 +18,7 @@ private val logger = KotlinLogging.logger {}
 internal class MetricPoller(
     private val client: SantimentGraphQlClient,
     private val cache: MetricCache,
+    private val quotaState: SantimentQuotaState? = null,
     private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>, isStale: Boolean) -> Unit,
 ) {
     private val jobs = mutableListOf<Job>()
@@ -41,9 +43,21 @@ internal class MetricPoller(
         pollOnce(frequency)
 
         while (true) {
-            delay(frequency.intervalMs)
+            delay(currentIntervalFor(frequency))
             pollOnce(frequency)
         }
+    }
+
+    /**
+     * Returns the effective sleep interval for [frequency]. When the soft-degrade
+     * latch is active, the HOURLY loop sleeps as if it were FOUR_HOURLY — cutting
+     * Santiment hourly load by 75%. No reshuffling between job buckets.
+     */
+    internal fun currentIntervalFor(frequency: PollingFrequency): Long {
+        if (frequency == PollingFrequency.HOURLY && quotaState?.snapshot()?.softDegradeActive == true) {
+            return PollingFrequency.FOUR_HOURLY.intervalMs
+        }
+        return frequency.intervalMs
     }
 
     private suspend fun pollOnce(frequency: PollingFrequency) {
