@@ -16,7 +16,7 @@ internal data class AnthropicRequest(
 @Serializable
 internal data class AnthropicMessage(val role: String, val content: String)
 
-// Opus 4.7 uses adaptive thinking (type="adaptive"); the legacy enabled+budget_tokens form is
+// Opus 4.8 uses adaptive thinking (type="adaptive"); the legacy enabled+budget_tokens form is
 // rejected. Thinking depth is controlled by output_config.effort.
 @Serializable
 internal data class AnthropicThinking(

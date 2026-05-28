@@ -24,10 +24,10 @@ class AiPricingCatalogTest {
     }
 
     @Test
-    fun `anthropic opus cost — input + output + thinking tokens`() {
-        // 1000 input * $5/MTok = $0.005; 500 output * $25/MTok = $0.0125; 100 thinking * $25/MTok = $0.0025; total $0.02
+    fun `anthropic opus cost ignores thinking tokens (already inside output_tokens)`() {
+        // 1000 input * $5/MTok = $0.005; 500 output * $25/MTok = $0.0125; thinking bundled in output, ignored; total $0.0175
         val cost = AiPricingCatalog.computeCost(AiModel.ANTHROPIC_OPUS.id, 1000, 500, 100)
-        assertEquals(0.02, cost, 1e-9)
+        assertEquals(0.0175, cost, 1e-9)
     }
 
     @Test
@@ -52,9 +52,10 @@ class AiPricingCatalogTest {
     }
 
     @Test
-    fun `16k thinking tokens billed at opus output rate`() {
-        // 16_000 thinking * $25/MTok = $0.40
+    fun `anthropic thinking tokens add no cost (bundled in output_tokens, not double-counted)`() {
+        // Regression guard: Anthropic thinkingPerMTok is null, so even a large thinking count must add $0
+        // (thinking is already inside output_tokens; billing it separately would double-count).
         val cost = AiPricingCatalog.computeCost(AiModel.ANTHROPIC_OPUS.id, 0, 0, 16_000)
-        assertEquals(0.40, cost, 1e-9)
+        assertEquals(0.0, cost, 1e-9)
     }
 }

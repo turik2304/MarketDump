@@ -149,6 +149,8 @@ class AnthropicAnalysisProvider internal constructor(
                 payload = payload,
                 inputTokens = inputTokens,
                 outputTokens = outputTokens,
+                // Anthropic bundles thinking into output_tokens (usage has no separate count),
+                // so it is already priced via the output rate — keep null to avoid double-counting.
                 thinkingTokens = null,
                 costUsd = costUsd,
                 latencyMs = latencyMs,
