@@ -142,6 +142,7 @@ internal class BybitRestClient(
         val params = buildString {
             append("category=$category")
             if (symbol != null) append("&symbol=$symbol")
+            else if (category == "linear") append("&settleCoin=USDT")
         }
         return decodeResponse(privateGet("/v5/order/realtime?$params"))
     }

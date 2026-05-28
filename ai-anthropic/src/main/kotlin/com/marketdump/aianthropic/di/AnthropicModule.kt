@@ -2,6 +2,7 @@ package com.marketdump.aianthropic.di
 
 import com.marketdump.aianthropic.AnthropicAnalysisProvider
 import com.marketdump.aianthropic.client.AnthropicClient
+import com.marketdump.aicommon.AiModel
 import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.config.ApiKeys
 import io.ktor.client.HttpClient
@@ -33,7 +34,7 @@ val anthropicModule = module {
     single<AiAnalysisProvider>(named("anthropic")) {
         AnthropicAnalysisProvider(
             name = "anthropic",
-            modelId = "claude-opus-4-7",
+            modelId = AiModel.ANTHROPIC_OPUS.id,
             client = get(),
             auditRepo = get(),
             config = get(),

@@ -1,31 +1,20 @@
 package com.marketdump.aicommon
 
+import io.github.oshai.kotlinlogging.KotlinLogging
+import java.util.concurrent.ConcurrentHashMap
+
+private val logger = KotlinLogging.logger {}
+
 /**
- * Per-model USD pricing per million tokens.
- *
- * Values are operator-maintained: vendors shift prices and retire models without notice.
- * When observed cost drifts from catalog, update this table and re-test. Thinking tokens
- * are billed at output rates for Anthropic and Google; OpenAI reports reasoning_tokens
- * inside output_tokens so the `thinking` price isn't billed separately there.
+ * Per-model USD pricing per million tokens, derived from [AiModel] (the single source of
+ * truth for model id + price). To add or reprice a model, edit [AiModel] — this catalog
+ * updates automatically, so the id used by a provider can never drift from its price.
  */
 object AiPricingCatalog {
 
-    data class ModelPricing(
-        val inputPerMTok: Double,
-        val outputPerMTok: Double,
-        val thinkingPerMTok: Double? = null,
-    )
+    private val catalog: Map<String, ModelPricing> = AiModel.entries.associate { it.id to it.pricing }
 
-    private val catalog: Map<String, ModelPricing> = mapOf(
-        // Anthropic — thinking tokens billed at output rate
-        "claude-opus-4-6" to ModelPricing(inputPerMTok = 15.0, outputPerMTok = 75.0, thinkingPerMTok = 75.0),
-
-        // OpenAI — reasoning_tokens already counted inside output_tokens, no separate thinking price
-        "gpt-5.4" to ModelPricing(inputPerMTok = 10.0, outputPerMTok = 40.0, thinkingPerMTok = null),
-
-        // Google — thinkingTokenCount billed at output rate
-        "gemini-3.1-pro-preview" to ModelPricing(inputPerMTok = 7.0, outputPerMTok = 21.0, thinkingPerMTok = 21.0),
-    )
+    private val warnedMissingModels: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     fun pricingFor(modelId: String): ModelPricing? = catalog[modelId]
 
@@ -35,7 +24,13 @@ object AiPricingCatalog {
         outputTokens: Int,
         thinkingTokens: Int? = null,
     ): Double {
-        val pricing = catalog[modelId] ?: return 0.0
+        val pricing = catalog[modelId]
+        if (pricing == null) {
+            if (warnedMissingModels.add(modelId)) {
+                logger.warn { "No pricing entry for model '$modelId'; recording cost as 0.0. Add it to AiModel." }
+            }
+            return 0.0
+        }
         val inputCost = inputTokens * pricing.inputPerMTok / 1_000_000.0
         val outputCost = outputTokens * pricing.outputPerMTok / 1_000_000.0
         val thinkingCost = if (thinkingTokens != null && pricing.thinkingPerMTok != null) {

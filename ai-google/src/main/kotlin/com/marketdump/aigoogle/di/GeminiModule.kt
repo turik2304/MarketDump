@@ -1,5 +1,6 @@
 package com.marketdump.aigoogle.di
 
+import com.marketdump.aicommon.AiModel
 import com.marketdump.aigoogle.GeminiAnalysisProvider
 import com.marketdump.aigoogle.client.GeminiClient
 import com.marketdump.core.api.AiAnalysisProvider
@@ -33,7 +34,7 @@ val geminiModule = module {
     single<AiAnalysisProvider>(named("gemini")) {
         GeminiAnalysisProvider(
             name = "gemini",
-            modelId = "gemini-3.1-pro-preview",
+            modelId = AiModel.GEMINI_PRO.id,
             client = get(),
             auditRepo = get(),
             config = get(),

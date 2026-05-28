@@ -139,7 +139,7 @@ class CompositeSignalDetectorTest {
         val metrics = metricsMap(
             "social_volume_total_$slug" to metricData("social_volume_total", normalDataWithSpike(1000.0, 10000.0)),
             "sentiment_weighted_total_$slug" to metricData("sentiment_weighted_total", stableData(0.9)),
-            "funding_rate_busd_$slug" to metricData("funding_rate_busd", stableData(0.001)),
+            "total_funding_rates_aggregated_per_asset_$slug" to metricData("total_funding_rates_aggregated_per_asset", stableData(0.001)),
             "mvrv_usd_$slug" to metricData("mvrv_usd", stableData(2.5)),
         )
 

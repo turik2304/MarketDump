@@ -1,5 +1,6 @@
 package com.marketdump.aiopenai.di
 
+import com.marketdump.aicommon.AiModel
 import com.marketdump.aiopenai.OpenAiAnalysisProvider
 import com.marketdump.aiopenai.client.OpenAiClient
 import com.marketdump.core.api.AiAnalysisProvider
@@ -33,7 +34,7 @@ val openAiModule = module {
     single<AiAnalysisProvider>(named("openai")) {
         OpenAiAnalysisProvider(
             name = "openai",
-            modelId = "gpt-5.5",
+            modelId = AiModel.OPENAI_GPT.id,
             client = get(),
             auditRepo = get(),
             config = get(),

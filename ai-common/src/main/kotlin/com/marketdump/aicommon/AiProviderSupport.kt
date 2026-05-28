@@ -7,11 +7,14 @@ import com.marketdump.core.model.Sentiment
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.TimeHorizon
 import com.marketdump.core.model.TradingSignal
+import io.github.oshai.kotlinlogging.KotlinLogging
 import java.security.MessageDigest
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * Shared logic reused by every per-vendor provider: hashing, excerpt creation,
@@ -23,6 +26,22 @@ object AiProviderSupport {
 
     private const val PROMPT_EXCERPT_LEN = 500
     private const val RESPONSE_EXCERPT_LEN = 1000
+    private const val VENDOR_BODY_LOG_LEN = 4000
+
+    /**
+     * Log a vendor's raw HTTP response body so failures are diagnosable from logs (not just
+     * the audit DB). Every provider calls this right after reading the body (isError=false,
+     * DEBUG) and again from its failure path (isError=true, WARN) — so a non-2xx status and a
+     * 2xx-with-error-envelope both surface their body. Body only; never request auth/headers.
+     */
+    fun logVendorResponse(provider: String, modelId: String, statusLabel: String, body: String, isError: Boolean) {
+        val snippet = excerpt(body, VENDOR_BODY_LOG_LEN)
+        if (isError) {
+            logger.warn { "[$provider/$modelId] vendor response ($statusLabel): $snippet" }
+        } else {
+            logger.debug { "[$provider/$modelId] vendor response ($statusLabel): $snippet" }
+        }
+    }
 
     fun sha256Hex(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))

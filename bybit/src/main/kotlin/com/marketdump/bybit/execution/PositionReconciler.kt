@@ -51,7 +51,12 @@ internal class PositionReconciler(
     suspend fun reconcileOnce() {
         try {
             val exchangePositions = restClient.getPositions()
-            val exchangeOrders = try { restClient.getOpenOrders() } catch (_: Exception) { null }
+            val exchangeOrders = try {
+                restClient.getOpenOrders()
+            } catch (e: Exception) {
+                logger.warn(e) { "getOpenOrders failed; skipping SL-order cross-check this cycle" }
+                null
+            }
             val exchangeMap = exchangePositions.list
                 .filter { (it.size.toDoubleOrNull() ?: 0.0) > 0 }
                 .associateBy { "${it.symbol}_${it.side}" }

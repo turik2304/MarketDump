@@ -73,6 +73,7 @@ class AnthropicAnalysisProvider internal constructor(
         try {
             val httpResponse = withTimeout(timeoutMs) { client.call(request) }
             responseBody = httpResponse.bodyAsText()
+            AiProviderSupport.logVendorResponse(name, modelId, httpResponse.status.value.toString(), responseBody, isError = false)
 
             when (httpResponse.status) {
                 HttpStatusCode.TooManyRequests -> throw failure(
@@ -178,6 +179,9 @@ class AnthropicAnalysisProvider internal constructor(
         errorMessage: String?,
         cause: Throwable? = null,
     ): AiProviderCallException {
+        if (rawResponse.isNotBlank()) {
+            AiProviderSupport.logVendorResponse(name, modelId, status.name, rawResponse, isError = true)
+        }
         val latencyMs = (Clock.System.now() - startedAt).inWholeMilliseconds
         val payload = buildPayload(promptFull, rawResponse, requestJson, rawResponse)
         val audit = AiProviderSupport.buildAudit(

@@ -55,7 +55,7 @@ class AnthropicAnalysisProviderTest {
 
     private fun provider(client: AnthropicClient, audit: CapturingAuditRepo) = AnthropicAnalysisProvider(
         name = "anthropic",
-        modelId = "claude-opus-4-6",
+        modelId = "claude-opus-4-7",
         client = client,
         auditRepo = audit,
         config = AppConfig(),

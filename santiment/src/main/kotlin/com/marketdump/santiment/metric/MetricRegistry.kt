@@ -47,8 +47,6 @@ internal object MetricRegistry {
         add(MetricDefinition("exchange_outflow", MetricCategory.EXCHANGE_FLOW, "1h", PollingFrequency.HOURLY))
         add(MetricDefinition("exchange_outflow", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.FOUR_HOURLY))
         add(MetricDefinition("exchange_balance", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.FOUR_HOURLY))
-        add(MetricDefinition("exchange_inflow_per_exchange", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.DAILY))
-        add(MetricDefinition("exchange_outflow_per_exchange", MetricCategory.EXCHANGE_FLOW, "1d", PollingFrequency.DAILY))
 
         // Whale Activity (hourly + daily)
         add(MetricDefinition("whale_transaction_count_100k_usd_to_inf", MetricCategory.WHALE_ACTIVITY, "1h", PollingFrequency.FOUR_HOURLY))
@@ -67,7 +65,7 @@ internal object MetricRegistry {
         // Token Age & Dormancy (daily, tail-risk)
         add(MetricDefinition("age_consumed", MetricCategory.TOKEN_AGE, "1d", PollingFrequency.DAILY, isTailRisk = true))
         add(MetricDefinition("dormant_circulation_365d", MetricCategory.TOKEN_AGE, "1d", PollingFrequency.DAILY, isTailRisk = true))
-        add(MetricDefinition("mean_coin_age", MetricCategory.TOKEN_AGE, "1d", PollingFrequency.DAILY))
+        add(MetricDefinition("mean_age", MetricCategory.TOKEN_AGE, "1d", PollingFrequency.DAILY))
 
         // Social (hourly + daily)
         add(MetricDefinition("social_volume_total", MetricCategory.SOCIAL, "1h", PollingFrequency.HOURLY, isSocial = true))
@@ -83,10 +81,9 @@ internal object MetricRegistry {
         add(MetricDefinition("dev_activity_contributors_count", MetricCategory.DEVELOPMENT, "1d", PollingFrequency.DAILY))
         add(MetricDefinition("dev_activity_contributors_count", MetricCategory.DEVELOPMENT, "1w", PollingFrequency.DAILY))
 
-        // Derivatives (multiple intervals)
-        add(MetricDefinition("funding_rate_busd", MetricCategory.DERIVATIVES, "8h", PollingFrequency.HOURLY))
-        add(MetricDefinition("open_interest", MetricCategory.DERIVATIVES, "5m", PollingFrequency.HOURLY))
-        add(MetricDefinition("open_interest", MetricCategory.DERIVATIVES, "1h", PollingFrequency.HOURLY))
+        // Derivatives — slug-only asset-wide aggregates (per-exchange/per-currency variants need owner/label selectors)
+        add(MetricDefinition("total_funding_rates_aggregated_per_asset", MetricCategory.DERIVATIVES, "5m", PollingFrequency.HOURLY))
+        add(MetricDefinition("total_open_interest", MetricCategory.DERIVATIVES, "5m", PollingFrequency.HOURLY))
 
         // Holder Distribution (daily, Tier 1 only)
         add(MetricDefinition("holders_distribution_0.001_to_0.01", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
@@ -94,9 +91,9 @@ internal object MetricRegistry {
         add(MetricDefinition("holders_distribution_0.1_to_1", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
         add(MetricDefinition("holders_distribution_1_to_10", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
         add(MetricDefinition("holders_distribution_10_to_100", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
-        add(MetricDefinition("holders_distribution_100_to_1000", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
-        add(MetricDefinition("holders_distribution_1000_to_10000", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
-        add(MetricDefinition("holders_distribution_10000_to_100000", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
+        add(MetricDefinition("holders_distribution_100_to_1k", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
+        add(MetricDefinition("holders_distribution_1k_to_10k", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
+        add(MetricDefinition("holders_distribution_10k_to_100k", MetricCategory.HOLDER_DISTRIBUTION, "1d", PollingFrequency.DAILY, tier2Excluded = true))
     }
 
     fun metricsForAsset(asset: TrackedAsset): List<MetricDefinition> =
@@ -108,9 +105,9 @@ internal object MetricRegistry {
     val signalRuleDependencies: Map<String, Set<String>> = mapOf(
         "WHALE_ACCUMULATION" to setOf("exchange_outflow", "whale_transaction_count_100k_usd_to_inf", "exchange_balance"),
         "DISTRIBUTION_EXIT" to setOf("exchange_inflow", "age_consumed", "mvrv_usd"),
-        "FOMO_TOP" to setOf("social_volume_total", "sentiment_weighted_total", "funding_rate_busd", "mvrv_usd"),
+        "FOMO_TOP" to setOf("social_volume_total", "sentiment_weighted_total", "total_funding_rates_aggregated_per_asset", "mvrv_usd"),
         "CAPITULATION_BOTTOM" to setOf("network_profit_loss", "total_supply_in_profit", "sentiment_weighted_total", "exchange_outflow"),
-        "DERIVATIVE_SQUEEZE" to setOf("funding_rate_busd", "open_interest", "exchange_balance"),
+        "DERIVATIVE_SQUEEZE" to setOf("total_funding_rates_aggregated_per_asset", "total_open_interest", "exchange_balance"),
         "HEALTHY_TREND" to setOf("daily_active_addresses", "dev_activity", "mvrv_usd", "exchange_balance"),
     )
 }

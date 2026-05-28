@@ -112,7 +112,7 @@ internal class CompositeSignalDetector(
 
         val social = metrics["social_volume_total_$slug"] ?: return null
         val sentiment = metrics["sentiment_weighted_total_$slug"] ?: return null
-        val funding = metrics["funding_rate_busd_$slug"] ?: return null
+        val funding = metrics["total_funding_rates_aggregated_per_asset_$slug"] ?: return null
         val mvrv = metrics["mvrv_usd_$slug"] ?: return null
 
         val socialStats = statsCalculator.calculate(social.dataPoints, social.dataPoints.lastOrNull()?.value ?: return null) ?: return null
@@ -162,8 +162,8 @@ internal class CompositeSignalDetector(
         if (!hasRequiredMetrics(SignalTypes.DERIVATIVE_SQUEEZE, available, slug)) return null
         if (isDeduplicated(SignalTypes.DERIVATIVE_SQUEEZE, slug, now)) return null
 
-        val funding = metrics["funding_rate_busd_$slug"] ?: return null
-        val oi = metrics["open_interest_$slug"] ?: return null
+        val funding = metrics["total_funding_rates_aggregated_per_asset_$slug"] ?: return null
+        val oi = metrics["total_open_interest_$slug"] ?: return null
         val balance = metrics["exchange_balance_$slug"] ?: return null
 
         val fundingValue = funding.dataPoints.lastOrNull()?.value ?: return null

@@ -86,7 +86,7 @@ class OpenAiAnalysisProviderTest {
 
     private fun provider(client: OpenAiClient, audit: CapturingAuditRepo) = OpenAiAnalysisProvider(
         name = "openai",
-        modelId = "gpt-5.4",
+        modelId = "gpt-5.5",
         client = client,
         auditRepo = audit,
         config = AppConfig(),
@@ -98,7 +98,7 @@ class OpenAiAnalysisProviderTest {
         val result = provider(mockClient(HttpStatusCode.OK, successBody()), audit).analyzeMarketData(context())
 
         assertEquals("openai", result.provider)
-        assertEquals("gpt-5.4", result.modelId)
+        assertEquals("gpt-5.5", result.modelId)
         assertEquals(0.7, result.confidenceScore, 1e-9)
         assertEquals(1, audit.saved.size, "audit row must be persisted")
         val row = audit.saved.single()
