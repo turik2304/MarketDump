@@ -62,12 +62,18 @@ data class AppConfig(
     val reconcileDecisionsAfter: Instant? = null,
 
     // --- AI provider rollout (Phase 2b) ---
-    val aiDailySpendCapUsd: Double = 10.0,
+    // Reasoning is configured per vendor at tuned-max effort/level (verified vendor contracts,
+    // 2026-05-28). Max-token fields cap the WHOLE output (reasoning/thinking + visible text), so
+    // they are sized large to avoid truncation; Gemini's cap is its 65_536 model maximum.
+    val aiDailySpendCapUsd: Double = 30.0,
     val calibrationDecisionsAfter: Instant? = null,
-    val aiAnthropicThinkingBudgetTokens: Int = 16_000,
-    val aiOpenAiReasoningEffort: String = "high",
-    val aiGeminiThinkingBudgetTokens: Int = 16_000,
-    val aiCallTimeoutSeconds: Long = 120,
+    val aiAnthropicThinkingEffort: String = "xhigh",   // low|medium|high|xhigh|max
+    val aiAnthropicMaxTokens: Int = 128_000,           // <= 128_000 (thinking + text)
+    val aiOpenAiReasoningEffort: String = "high",      // none|low|medium|high|xhigh
+    val aiOpenAiMaxOutputTokens: Int = 128_000,        // <= 128_000 (reasoning + output)
+    val aiGeminiThinkingLevel: String = "high",        // minimal|low|medium|high (high = max)
+    val aiGeminiMaxOutputTokens: Int = 65_536,         // <= 65_536 (Gemini model cap)
+    val aiCallTimeoutSeconds: Long = 300,
 
     // --- Asset universe (ADR-001 §9.5) ---
     // Active symbol list is supplied by TradingUniverse (centralized core port).

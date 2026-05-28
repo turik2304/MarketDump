@@ -67,6 +67,7 @@ class OpenAiAnalysisProvider internal constructor(
                 OpenAiMessage(role = "user", content = userContent),
             ),
             reasoning = OpenAiReasoning(effort = config.aiOpenAiReasoningEffort),
+            maxOutputTokens = config.aiOpenAiMaxOutputTokens,
         )
         val requestJson = json.encodeToString(request)
 
@@ -109,6 +110,18 @@ class OpenAiAnalysisProvider internal constructor(
                 cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
                 AiCallStatus.FAILED, "OpenAI error: ${parsed.error.message}",
             )
+
+            if (parsed.status == "incomplete" && parsed.incompleteDetails?.reason == "max_output_tokens") {
+                val u = parsed.usage
+                val inTok = u?.inputTokens ?: 0
+                val outTok = u?.outputTokens ?: 0
+                throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.MALFORMED_RESPONSE, "Response truncated (incomplete: max_output_tokens)",
+                    inputTokens = inTok, outputTokens = outTok,
+                    costUsd = AiPricingCatalog.computeCost(modelId, inTok, outTok, null),
+                )
+            }
 
             rawResponseText = parsed.extractText()
             if (rawResponseText.isBlank()) throw failure(
@@ -185,6 +198,9 @@ class OpenAiAnalysisProvider internal constructor(
         status: AiCallStatus,
         errorMessage: String?,
         cause: Throwable? = null,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        costUsd: Double = 0.0,
     ): AiProviderCallException {
         if (rawResponse.isNotBlank()) {
             AiProviderSupport.logVendorResponse(name, modelId, status.name, rawResponse, isError = true)
@@ -199,10 +215,10 @@ class OpenAiAnalysisProvider internal constructor(
             promptFull = promptFull,
             responseFull = rawResponse,
             payload = payload,
-            inputTokens = 0,
-            outputTokens = 0,
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
             thinkingTokens = null,
-            costUsd = 0.0,
+            costUsd = costUsd,
             latencyMs = latencyMs,
             status = status,
             errorMessage = errorMessage,

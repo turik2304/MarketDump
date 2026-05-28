@@ -58,11 +58,12 @@ class GeminiAnalysisProvider internal constructor(
 
         val userContent = "${prompt.task}\n\nOUTPUT SCHEMA:\n${prompt.outputSchema}"
         val request = GeminiRequest(
-            contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(userContent)))),
-            systemInstruction = GeminiContent(parts = listOf(GeminiPart(prompt.system))),
+            contents = listOf(GeminiContent(role = "user", parts = listOf(GeminiPart(text = userContent)))),
+            systemInstruction = GeminiContent(parts = listOf(GeminiPart(text = prompt.system))),
             generationConfig = GeminiGenerationConfig(
                 responseMimeType = "application/json",
-                thinkingConfig = GeminiThinkingConfig(thinkingBudget = config.aiGeminiThinkingBudgetTokens),
+                thinkingConfig = GeminiThinkingConfig(thinkingLevel = config.aiGeminiThinkingLevel),
+                maxOutputTokens = config.aiGeminiMaxOutputTokens,
             ),
         )
         val requestJson = json.encodeToString(request)
@@ -105,6 +106,18 @@ class GeminiAnalysisProvider internal constructor(
                 cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
                 AiCallStatus.FAILED, "Gemini error: ${parsed.error.message}",
             )
+
+            if (parsed.candidates.firstOrNull()?.finishReason == "MAX_TOKENS") {
+                val u = parsed.usageMetadata
+                val inTok = u?.promptTokenCount ?: 0
+                val outTok = u?.candidatesTokenCount ?: 0
+                throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.MALFORMED_RESPONSE, "Response truncated (finishReason=MAX_TOKENS)",
+                    inputTokens = inTok, outputTokens = outTok,
+                    costUsd = AiPricingCatalog.computeCost(modelId, inTok, outTok, u?.thoughtsTokenCount),
+                )
+            }
 
             rawResponseText = parsed.extractText()
             if (rawResponseText.isBlank()) throw failure(
@@ -181,6 +194,9 @@ class GeminiAnalysisProvider internal constructor(
         status: AiCallStatus,
         errorMessage: String?,
         cause: Throwable? = null,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        costUsd: Double = 0.0,
     ): AiProviderCallException {
         if (rawResponse.isNotBlank()) {
             AiProviderSupport.logVendorResponse(name, modelId, status.name, rawResponse, isError = true)
@@ -195,10 +211,10 @@ class GeminiAnalysisProvider internal constructor(
             promptFull = promptFull,
             responseFull = rawResponse,
             payload = payload,
-            inputTokens = 0,
-            outputTokens = 0,
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
             thinkingTokens = null,
-            costUsd = 0.0,
+            costUsd = costUsd,
             latencyMs = latencyMs,
             status = status,
             errorMessage = errorMessage,

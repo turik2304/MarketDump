@@ -160,7 +160,7 @@ internal class SantimentGraphQlClient(
                     numberOfHolders: $numberOfHolders
                   ) {
                     datetime
-                    outsideExchangesPercent
+                    outsideExchanges
                   }
                 }
             """.trimIndent()
@@ -170,7 +170,7 @@ internal class SantimentGraphQlClient(
                 val obj = point.jsonObject
                 SantimentDataPoint(
                     datetime = Instant.parse(obj["datetime"]!!.jsonPrimitive.content),
-                    value = obj["outsideExchangesPercent"]!!.jsonPrimitive.double,
+                    value = obj["outsideExchanges"]!!.jsonPrimitive.double,
                 )
             } ?: emptyList()
             SantimentMetricData(

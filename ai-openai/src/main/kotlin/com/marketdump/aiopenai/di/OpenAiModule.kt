@@ -5,6 +5,7 @@ import com.marketdump.aiopenai.OpenAiAnalysisProvider
 import com.marketdump.aiopenai.client.OpenAiClient
 import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.config.ApiKeys
+import com.marketdump.core.config.AppConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
@@ -16,14 +17,17 @@ import org.koin.dsl.module
 
 val openAiModule = module {
     single(named("openAiHttp")) {
+        val cfg: AppConfig = getOrNull() ?: AppConfig.DEFAULT
+        // Buffer over the provider-level withTimeout so the coroutine timeout stays the authority.
+        val timeoutMs = (cfg.aiCallTimeoutSeconds + 30) * 1000L
         HttpClient(CIO) {
             install(ContentNegotiation) {
                 json(Json { ignoreUnknownKeys = true })
             }
             install(HttpTimeout) {
-                requestTimeoutMillis = 120_000
+                requestTimeoutMillis = timeoutMs
                 connectTimeoutMillis = 15_000
-                socketTimeoutMillis = 120_000
+                socketTimeoutMillis = timeoutMs
             }
             expectSuccess = false
         }

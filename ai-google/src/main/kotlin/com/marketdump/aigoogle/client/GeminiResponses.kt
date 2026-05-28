@@ -17,7 +17,10 @@ internal data class GeminiContent(
 )
 
 @Serializable
-internal data class GeminiPart(val text: String)
+internal data class GeminiPart(
+    val text: String? = null,
+    val thought: Boolean? = null,
+)
 
 @Serializable
 internal data class GeminiGenerationConfig(
@@ -26,8 +29,9 @@ internal data class GeminiGenerationConfig(
     val maxOutputTokens: Int? = null,
 )
 
+// Gemini 3 replaced thinkingBudget with thinkingLevel; sending both is a 400. high = max reasoning.
 @Serializable
-internal data class GeminiThinkingConfig(val thinkingBudget: Int)
+internal data class GeminiThinkingConfig(val thinkingLevel: String)
 
 @Serializable
 internal data class GeminiResponse(
@@ -37,7 +41,10 @@ internal data class GeminiResponse(
 )
 
 @Serializable
-internal data class GeminiCandidate(val content: GeminiContent? = null)
+internal data class GeminiCandidate(
+    val content: GeminiContent? = null,
+    val finishReason: String? = null,
+)
 
 @Serializable
 internal data class GeminiUsageMetadata(
@@ -49,8 +56,12 @@ internal data class GeminiUsageMetadata(
 @Serializable
 internal data class GeminiError(val code: Int? = null, val message: String? = null, val status: String? = null)
 
+// Gemini 3 may return non-text parts (e.g. thought signatures) and, when thoughts are included,
+// parts flagged thought=true. Skip both and read only the answer's text parts.
 internal fun GeminiResponse.extractText(): String =
     candidates.firstOrNull()
         ?.content?.parts
-        ?.joinToString("\n") { it.text }
+        ?.filter { it.thought != true }
+        ?.mapNotNull { it.text }
+        ?.joinToString("\n")
         .orEmpty()

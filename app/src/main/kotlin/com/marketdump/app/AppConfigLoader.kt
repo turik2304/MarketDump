@@ -82,9 +82,57 @@ object AppConfigLoader {
             }
             ?: fallback
 
+        fun parseLong(field: String, s: String, fallback: Long): Long =
+            runCatching { s.trim().toLong() }
+                .onFailure { logger.warn { "$field: malformed value '$s' — falling back to default $fallback" } }
+                .getOrDefault(fallback)
+
+        // Validate against a fixed choice set; warn + fall back to default — never throws, so a
+        // typo in a Coolify env var can't block startup. Returns the canonical-cased value.
+        fun parseChoice(field: String, s: String, allowed: Set<String>, fallback: String): String =
+            allowed.firstOrNull { it.equals(s.trim(), ignoreCase = true) }
+                ?: fallback.also {
+                    logger.warn { "$field: unknown value '$s' — falling back to default '$fallback' (valid: ${allowed.joinToString()})" }
+                }
+
+        // Parse an int and clamp to a max (warn on clamp) — guards vendor model output caps.
+        fun parseIntCapped(field: String, s: String, fallback: Int, max: Int): Int {
+            val v = parseInt(field, s, fallback)
+            if (v > max) logger.warn { "$field: $v exceeds max $max — clamping to $max" }
+            return v.coerceAtMost(max)
+        }
+
         val aiDailySpend = parsed("MARKETDUMP_AI_DAILY_SPEND_CAP_USD", "marketdump.aiDailySpendCapUsd")
             ?.let { parseDouble("aiDailySpendCapUsd", it, base.aiDailySpendCapUsd) }
             ?: base.aiDailySpendCapUsd
+
+        val aiAnthropicEffort = parsed("MARKETDUMP_AI_ANTHROPIC_THINKING_EFFORT", "marketdump.aiAnthropicThinkingEffort")
+            ?.let { parseChoice("aiAnthropicThinkingEffort", it, setOf("low", "medium", "high", "xhigh", "max"), base.aiAnthropicThinkingEffort) }
+            ?: base.aiAnthropicThinkingEffort
+
+        val aiAnthropicMaxTokens = parsed("MARKETDUMP_AI_ANTHROPIC_MAX_TOKENS", "marketdump.aiAnthropicMaxTokens")
+            ?.let { parseIntCapped("aiAnthropicMaxTokens", it, base.aiAnthropicMaxTokens, 128_000) }
+            ?: base.aiAnthropicMaxTokens
+
+        val aiOpenAiEffort = parsed("MARKETDUMP_AI_OPENAI_REASONING_EFFORT", "marketdump.aiOpenAiReasoningEffort")
+            ?.let { parseChoice("aiOpenAiReasoningEffort", it, setOf("none", "low", "medium", "high", "xhigh"), base.aiOpenAiReasoningEffort) }
+            ?: base.aiOpenAiReasoningEffort
+
+        val aiOpenAiMaxOutputTokens = parsed("MARKETDUMP_AI_OPENAI_MAX_OUTPUT_TOKENS", "marketdump.aiOpenAiMaxOutputTokens")
+            ?.let { parseIntCapped("aiOpenAiMaxOutputTokens", it, base.aiOpenAiMaxOutputTokens, 128_000) }
+            ?: base.aiOpenAiMaxOutputTokens
+
+        val aiGeminiThinkingLevel = parsed("MARKETDUMP_AI_GEMINI_THINKING_LEVEL", "marketdump.aiGeminiThinkingLevel")
+            ?.let { parseChoice("aiGeminiThinkingLevel", it, setOf("minimal", "low", "medium", "high"), base.aiGeminiThinkingLevel) }
+            ?: base.aiGeminiThinkingLevel
+
+        val aiGeminiMaxOutputTokens = parsed("MARKETDUMP_AI_GEMINI_MAX_OUTPUT_TOKENS", "marketdump.aiGeminiMaxOutputTokens")
+            ?.let { parseIntCapped("aiGeminiMaxOutputTokens", it, base.aiGeminiMaxOutputTokens, 65_536) }
+            ?: base.aiGeminiMaxOutputTokens
+
+        val aiCallTimeout = parsed("MARKETDUMP_AI_CALL_TIMEOUT_SECONDS", "marketdump.aiCallTimeoutSeconds")
+            ?.let { parseLong("aiCallTimeoutSeconds", it, base.aiCallTimeoutSeconds) }
+            ?: base.aiCallTimeoutSeconds
 
         val calibrationCutoff = parsed("MARKETDUMP_CALIBRATION_DECISIONS_AFTER", "marketdump.calibrationDecisionsAfter")
             ?.let { parseInstant("calibrationDecisionsAfter", it, base.calibrationDecisionsAfter) }
@@ -165,6 +213,13 @@ object AppConfigLoader {
 
         val resolved = base.copy(
             aiDailySpendCapUsd = aiDailySpend,
+            aiAnthropicThinkingEffort = aiAnthropicEffort,
+            aiAnthropicMaxTokens = aiAnthropicMaxTokens,
+            aiOpenAiReasoningEffort = aiOpenAiEffort,
+            aiOpenAiMaxOutputTokens = aiOpenAiMaxOutputTokens,
+            aiGeminiThinkingLevel = aiGeminiThinkingLevel,
+            aiGeminiMaxOutputTokens = aiGeminiMaxOutputTokens,
+            aiCallTimeoutSeconds = aiCallTimeout,
             calibrationDecisionsAfter = calibrationCutoff,
             operatingPhase = operatingPhase,
             tradingMode = tradingMode,
@@ -187,7 +242,11 @@ object AppConfigLoader {
         logger.info {
             "AppConfig resolved: operatingPhase=${resolved.operatingPhase}, tradingMode=${resolved.tradingMode}, " +
                 "bybitMode=${resolved.bybitMode}, " +
-                "aiDailySpendCapUsd=${resolved.aiDailySpendCapUsd}, healthPort=${resolved.healthPort}, " +
+                "aiDailySpendCapUsd=${resolved.aiDailySpendCapUsd}, " +
+                "aiReasoning=anthropic:${resolved.aiAnthropicThinkingEffort}/${resolved.aiAnthropicMaxTokens}," +
+                "openai:${resolved.aiOpenAiReasoningEffort}/${resolved.aiOpenAiMaxOutputTokens}," +
+                "gemini:${resolved.aiGeminiThinkingLevel}/${resolved.aiGeminiMaxOutputTokens}, " +
+                "aiCallTimeoutSeconds=${resolved.aiCallTimeoutSeconds}, healthPort=${resolved.healthPort}, " +
                 "healthBindHost=${resolved.healthBindHost}, analysisEnabled=${resolved.analysisEnabled}, " +
                 "selfCalibrationEnabled=${resolved.selfCalibrationEnabled}, " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +

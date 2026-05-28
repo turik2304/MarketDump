@@ -12,6 +12,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
@@ -159,5 +160,59 @@ class OpenAiAnalysisProviderTest {
             }
         }
         assertEquals(AiCallStatus.FAILED, audit.saved.single().status)
+    }
+
+    private fun capturingClient(captured: StringBuilder, body: String): OpenAiClient {
+        val engine = MockEngine { request ->
+            captured.append((request.body as TextContent).text)
+            respond(
+                content = ByteReadChannel(body),
+                status = HttpStatusCode.OK,
+                headers = headersOf("Content-Type", "application/json"),
+            )
+        }
+        val http = HttpClient(engine) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            expectSuccess = false
+        }
+        return OpenAiClient(http, "test-key")
+    }
+
+    @Test
+    fun `request sends reasoning effort and max output tokens`() = runBlocking {
+        val captured = StringBuilder()
+        provider(capturingClient(captured, successBody()), CapturingAuditRepo()).analyzeMarketData(context())
+        val req = captured.toString()
+        assertTrue(req.contains("\"effort\":\"high\""), "reasoning.effort must be high: $req")
+        assertTrue(req.contains("\"max_output_tokens\":128000"), "max_output_tokens must be 128000: $req")
+    }
+
+    @Test
+    fun `reasoning item before message — extracts only the assistant message`() = runBlocking {
+        val escaped = validOutput.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+        val body = """{
+            "output": [
+              {"type":"reasoning","summary":[{"type":"summary_text","text":"thinking hard"}]},
+              {"type":"message","content":[{"type":"output_text","text":"$escaped"}]}
+            ],
+            "usage": {"input_tokens":10,"output_tokens":20,"output_tokens_details":{"reasoning_tokens":5}}
+        }""".trimIndent()
+        val audit = CapturingAuditRepo()
+        val result = provider(mockClient(HttpStatusCode.OK, body), audit).analyzeMarketData(context())
+        assertEquals(AiCallStatus.SUCCESS, audit.saved.single().status)
+        assertEquals(0.7, result.confidenceScore, 1e-9)
+    }
+
+    @Test
+    fun `incomplete max_output_tokens — MALFORMED but still records billed cost`() = runBlocking {
+        val body = """{"output":[{"type":"message","content":[{"type":"output_text","text":"partial"}]}],"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":1000,"output_tokens":128000}}"""
+        val audit = CapturingAuditRepo()
+        assertThrows(AiProviderCallException::class.java) {
+            runBlocking { provider(mockClient(HttpStatusCode.OK, body), audit).analyzeMarketData(context()) }
+        }
+        val row = audit.saved.single()
+        assertEquals(AiCallStatus.MALFORMED_RESPONSE, row.status)
+        assertEquals(128000, row.outputTokens)
+        assertTrue(row.costUsd > 0, "truncated max-token call must count toward the spend cap")
     }
 }

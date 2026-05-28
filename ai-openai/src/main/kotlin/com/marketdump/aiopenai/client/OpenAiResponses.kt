@@ -13,6 +13,7 @@ internal data class OpenAiRequest(
     val model: String,
     val input: List<OpenAiMessage>,
     val reasoning: OpenAiReasoning? = null,
+    @SerialName("max_output_tokens") val maxOutputTokens: Int? = null,
 )
 
 @Serializable
@@ -29,7 +30,12 @@ internal data class OpenAiResponse(
     val output: List<OpenAiOutputItem> = emptyList(),
     val usage: OpenAiUsage? = null,
     val error: OpenAiError? = null,
+    val status: String? = null,
+    @SerialName("incomplete_details") val incompleteDetails: OpenAiIncompleteDetails? = null,
 )
+
+@Serializable
+internal data class OpenAiIncompleteDetails(val reason: String? = null)
 
 @Serializable
 internal data class OpenAiOutputItem(
@@ -62,7 +68,11 @@ internal data class OpenAiError(
     val code: String? = null,
 )
 
+// Responses API: the output array interleaves reasoning items (which carry no text content) with
+// the assistant message. Read only the message's output_text parts; skip reasoning entirely.
 internal fun OpenAiResponse.extractText(): String =
-    output.flatMap { it.content }
+    output.filter { it.type == null || it.type == "message" }
+        .flatMap { it.content }
+        .filter { it.type == "output_text" }
         .mapNotNull { it.text }
         .joinToString("\n")

@@ -96,7 +96,11 @@ class AppConfigLoaderTest {
     @Test
     fun `bybitMode env override is applied`() {
         val cfg = AppConfigLoader.load(
-            env = mapOf("MARKETDUMP_BYBIT_MODE" to "PRODUCTION"),
+            // LIVE trading required alongside PRODUCTION bybit (paper-safety validator).
+            env = mapOf(
+                "MARKETDUMP_BYBIT_MODE" to "PRODUCTION",
+                "MARKETDUMP_TRADING_MODE" to "LIVE",
+            ),
             sysProps = emptyMap(),
         )
         assertEquals(BybitMode.PRODUCTION, cfg.bybitMode)
@@ -202,5 +206,55 @@ class AppConfigLoaderTest {
             sysProps = emptyMap(),
         )
         assertEquals("0.0.0.0", cfg.healthBindHost)
+    }
+
+    @Test
+    fun `default daily spend cap is 30`() {
+        val cfg = AppConfigLoader.load(env = emptyMap(), sysProps = emptyMap())
+        assertEquals(30.0, cfg.aiDailySpendCapUsd)
+    }
+
+    @Test
+    fun `AI reasoning knobs apply from env`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_AI_ANTHROPIC_THINKING_EFFORT" to "max",
+                "MARKETDUMP_AI_OPENAI_REASONING_EFFORT" to "xhigh",
+                "MARKETDUMP_AI_GEMINI_THINKING_LEVEL" to "medium",
+                "MARKETDUMP_AI_CALL_TIMEOUT_SECONDS" to "240",
+            ),
+            sysProps = emptyMap(),
+        )
+        assertEquals("max", cfg.aiAnthropicThinkingEffort)
+        assertEquals("xhigh", cfg.aiOpenAiReasoningEffort)
+        assertEquals("medium", cfg.aiGeminiThinkingLevel)
+        assertEquals(240L, cfg.aiCallTimeoutSeconds)
+    }
+
+    @Test
+    fun `unknown AI effort falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_AI_ANTHROPIC_THINKING_EFFORT" to "turbo"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.aiAnthropicThinkingEffort, cfg.aiAnthropicThinkingEffort)
+    }
+
+    @Test
+    fun `Gemini max output tokens clamps to model cap`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_AI_GEMINI_MAX_OUTPUT_TOKENS" to "128000"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(65_536, cfg.aiGeminiMaxOutputTokens)
+    }
+
+    @Test
+    fun `Anthropic max tokens clamps to model cap`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_AI_ANTHROPIC_MAX_TOKENS" to "999999"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(128_000, cfg.aiAnthropicMaxTokens)
     }
 }

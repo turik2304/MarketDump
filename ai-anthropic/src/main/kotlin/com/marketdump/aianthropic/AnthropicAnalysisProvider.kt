@@ -2,6 +2,7 @@ package com.marketdump.aianthropic
 
 import com.marketdump.aianthropic.client.AnthropicClient
 import com.marketdump.aianthropic.client.AnthropicMessage
+import com.marketdump.aianthropic.client.AnthropicOutputConfig
 import com.marketdump.aianthropic.client.AnthropicRequest
 import com.marketdump.aianthropic.client.AnthropicResponse
 import com.marketdump.aianthropic.client.AnthropicThinking
@@ -55,13 +56,13 @@ class AnthropicAnalysisProvider internal constructor(
         val cycleId = context.cycleId ?: Uuid.random().toString()
 
         val userContent = "${prompt.task}\n\nOUTPUT SCHEMA:\n${prompt.outputSchema}"
-        val budget = config.aiAnthropicThinkingBudgetTokens
         val request = AnthropicRequest(
             model = modelId,
             system = prompt.system,
             messages = listOf(AnthropicMessage(role = "user", content = userContent)),
-            maxTokens = budget + 4_096,
-            thinking = AnthropicThinking(type = "enabled", budgetTokens = budget),
+            maxTokens = config.aiAnthropicMaxTokens,
+            thinking = AnthropicThinking(type = "adaptive", display = "summarized"),
+            outputConfig = AnthropicOutputConfig(effort = config.aiAnthropicThinkingEffort),
         )
         val requestJson = json.encodeToString(request)
 
@@ -103,6 +104,18 @@ class AnthropicAnalysisProvider internal constructor(
                 cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
                 AiCallStatus.FAILED, "Anthropic error: ${parsed.error.message}",
             )
+
+            if (parsed.stopReason == "max_tokens") {
+                val u = parsed.usage
+                val inTok = u?.inputTokens ?: 0
+                val outTok = u?.outputTokens ?: 0
+                throw failure(
+                    cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
+                    AiCallStatus.MALFORMED_RESPONSE, "Response truncated (stop_reason=max_tokens)",
+                    inputTokens = inTok, outputTokens = outTok,
+                    costUsd = AiPricingCatalog.computeCost(modelId, inTok, outTok, null),
+                )
+            }
 
             rawResponseText = parsed.extractText()
             if (rawResponseText.isBlank()) throw failure(
@@ -178,6 +191,9 @@ class AnthropicAnalysisProvider internal constructor(
         status: AiCallStatus,
         errorMessage: String?,
         cause: Throwable? = null,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        costUsd: Double = 0.0,
     ): AiProviderCallException {
         if (rawResponse.isNotBlank()) {
             AiProviderSupport.logVendorResponse(name, modelId, status.name, rawResponse, isError = true)
@@ -192,10 +208,10 @@ class AnthropicAnalysisProvider internal constructor(
             promptFull = promptFull,
             responseFull = rawResponse,
             payload = payload,
-            inputTokens = 0,
-            outputTokens = 0,
+            inputTokens = inputTokens,
+            outputTokens = outputTokens,
             thinkingTokens = null,
-            costUsd = 0.0,
+            costUsd = costUsd,
             latencyMs = latencyMs,
             status = status,
             errorMessage = errorMessage,

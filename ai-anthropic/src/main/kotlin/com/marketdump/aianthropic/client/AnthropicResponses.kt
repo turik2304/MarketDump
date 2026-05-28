@@ -10,15 +10,23 @@ internal data class AnthropicRequest(
     @SerialName("max_tokens") val maxTokens: Int,
     val system: String,
     val thinking: AnthropicThinking? = null,
+    @SerialName("output_config") val outputConfig: AnthropicOutputConfig? = null,
 )
 
 @Serializable
 internal data class AnthropicMessage(val role: String, val content: String)
 
+// Opus 4.7 uses adaptive thinking (type="adaptive"); the legacy enabled+budget_tokens form is
+// rejected. Thinking depth is controlled by output_config.effort.
 @Serializable
 internal data class AnthropicThinking(
     val type: String,
-    @SerialName("budget_tokens") val budgetTokens: Int,
+    val display: String? = null,
+)
+
+@Serializable
+internal data class AnthropicOutputConfig(
+    val effort: String,
 )
 
 @Serializable

@@ -52,7 +52,7 @@ class AiPricingCatalogTest {
     }
 
     @Test
-    fun `thinking budget 16k billed at opus output rate`() {
+    fun `16k thinking tokens billed at opus output rate`() {
         // 16_000 thinking * $25/MTok = $0.40
         val cost = AiPricingCatalog.computeCost(AiModel.ANTHROPIC_OPUS.id, 0, 0, 16_000)
         assertEquals(0.40, cost, 1e-9)

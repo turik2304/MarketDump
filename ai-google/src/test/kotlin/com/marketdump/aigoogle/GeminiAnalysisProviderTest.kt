@@ -12,6 +12,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.ByteReadChannel
@@ -89,5 +90,52 @@ class GeminiAnalysisProviderTest {
             }
         }
         assertEquals(AiCallStatus.MODEL_NOT_FOUND, audit.saved.single().status)
+    }
+
+    private fun capturingClient(captured: StringBuilder, body: String): GeminiClient {
+        val engine = MockEngine { request ->
+            captured.append((request.body as TextContent).text)
+            respond(ByteReadChannel(body), HttpStatusCode.OK, headersOf("Content-Type", "application/json"))
+        }
+        val http = HttpClient(engine) {
+            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            expectSuccess = false
+        }
+        return GeminiClient(http, "test-key")
+    }
+
+    @Test
+    fun `request sends thinkingLevel and maxOutputTokens, not legacy thinkingBudget`() = runBlocking {
+        val escaped = validOutput.replace("\\", "\\\\").replace("\"", "\\\"")
+        val body = """{"candidates":[{"content":{"parts":[{"text":"$escaped"}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}"""
+        val captured = StringBuilder()
+        provider(capturingClient(captured, body), CapturingAuditRepo()).analyzeMarketData(context())
+        val req = captured.toString()
+        assertTrue(req.contains("\"thinkingLevel\":\"high\""), "thinkingLevel must be high: $req")
+        assertTrue(req.contains("\"maxOutputTokens\":65536"), "maxOutputTokens must be 65536: $req")
+        assertTrue(!req.contains("thinkingBudget"), "must not send legacy thinkingBudget: $req")
+    }
+
+    @Test
+    fun `thought part and non-text part are skipped — answer extracted`() = runBlocking {
+        val escaped = validOutput.replace("\\", "\\\\").replace("\"", "\\\"")
+        val body = """{"candidates":[{"content":{"parts":[{"thought":true,"text":"reasoning"},{"thoughtSignature":"sig"},{"text":"$escaped"}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"thoughtsTokenCount":2}}"""
+        val audit = CapturingAuditRepo()
+        val result = provider(mockClient(HttpStatusCode.OK, body), audit).analyzeMarketData(context())
+        assertEquals("gemini", result.provider)
+        assertEquals(AiCallStatus.SUCCESS, audit.saved.single().status)
+    }
+
+    @Test
+    fun `finishReason MAX_TOKENS — MALFORMED but still records billed cost`() = runBlocking {
+        val body = """{"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":65536}}"""
+        val audit = CapturingAuditRepo()
+        assertThrows(AiProviderCallException::class.java) {
+            runBlocking { provider(mockClient(HttpStatusCode.OK, body), audit).analyzeMarketData(context()) }
+        }
+        val row = audit.saved.single()
+        assertEquals(AiCallStatus.MALFORMED_RESPONSE, row.status)
+        assertEquals(65536, row.outputTokens)
+        assertTrue(row.costUsd > 0, "truncated max-token call must count toward the spend cap")
     }
 }
