@@ -15,6 +15,7 @@ import kotlin.time.Instant
 
 private val logger = KotlinLogging.logger {}
 private val DEDUP_WINDOW = 1.hours
+private const val FUNDING_SIGMA = 2.0
 
 internal class CompositeSignalDetector(
     private val statsCalculator: StatisticsCalculator,
@@ -118,14 +119,17 @@ internal class CompositeSignalDetector(
         val socialStats = statsCalculator.calculate(social.dataPoints, social.dataPoints.lastOrNull()?.value ?: return null) ?: return null
         val sentimentValue = sentiment.dataPoints.lastOrNull()?.value ?: return null
         val fundingValue = funding.dataPoints.lastOrNull()?.value ?: return null
+        val fundingStats = statsCalculator.calculate(funding.dataPoints, fundingValue) ?: return null
         val mvrvValue = mvrv.dataPoints.lastOrNull()?.value ?: return null
 
-        if (socialStats.sigmaDeviation <= 3.0 || sentimentValue <= 0.8 || fundingValue <= 0.0005 || mvrvValue <= 2.0) return null
+        // Funding: data-driven anomaly (vs recent funding history) AND positive (overheated longs).
+        if (socialStats.sigmaDeviation <= 3.0 || sentimentValue <= 0.8 ||
+            fundingValue <= 0.0 || fundingStats.sigmaDeviation <= FUNDING_SIGMA || mvrvValue <= 2.0) return null
 
         val confidence = resolveConfidence(SignalTypes.FOMO_TOP, 0.70)
         return buildSignal(SignalTypes.FOMO_TOP, slug, SignalDirection.SHORT, confidence,
-            "FOMO top: social ${socialStats.sigmaDeviation.fmt()}σ, sentiment=${sentimentValue.fmt()}, funding=${fundingValue.fmt()}, MVRV=${mvrvValue.fmt()}",
-            listOf(snapshot("social_volume", socialStats)),
+            "FOMO top: social ${socialStats.sigmaDeviation.fmt()}σ, sentiment=${sentimentValue.fmt()}, funding ${fundingStats.sigmaDeviation.fmt()}σ (${fundingValue.fmt()}), MVRV=${mvrvValue.fmt()}",
+            listOf(snapshot("social_volume", socialStats), snapshot("funding", fundingStats)),
             now)
     }
 
@@ -167,15 +171,17 @@ internal class CompositeSignalDetector(
         val balance = metrics["exchange_balance_$slug"] ?: return null
 
         val fundingValue = funding.dataPoints.lastOrNull()?.value ?: return null
+        val fundingStats = statsCalculator.calculate(funding.dataPoints, fundingValue) ?: return null
         val oiTrending = statsCalculator.isTrendingUp(oi.dataPoints)
         val balanceDeclining = statsCalculator.isDeclining(balance.dataPoints, 3)
 
-        if (fundingValue >= -0.0003 || !oiTrending || !balanceDeclining) return null
+        // Funding: data-driven anomaly (vs recent funding history) AND negative (crowded shorts).
+        if (fundingValue >= 0.0 || fundingStats.sigmaDeviation >= -FUNDING_SIGMA || !oiTrending || !balanceDeclining) return null
 
         val confidence = resolveConfidence(SignalTypes.DERIVATIVE_SQUEEZE, 0.60)
         return buildSignal(SignalTypes.DERIVATIVE_SQUEEZE, slug, SignalDirection.LONG, confidence,
-            "Derivative squeeze setup: funding=${fundingValue.fmt()}, OI trending up, balance declining",
-            emptyList(), now)
+            "Derivative squeeze setup: funding ${fundingStats.sigmaDeviation.fmt()}σ (${fundingValue.fmt()}), OI trending up, balance declining",
+            listOf(snapshot("funding", fundingStats)), now)
     }
 
     private fun checkHealthyTrend(

@@ -78,8 +78,8 @@ val santimentModule = module {
             cache = get(),
             tradingUniverse = getOrNull<TradingUniverse>() ?: StaticTradingUniverse,
             quotaState = get<SantimentQuotaState>(),
-        ) { slug, metrics, isStale ->
-            collector.onMetricsReceived(slug, metrics, isStale)
+        ) { slug, metrics, isStale, pollCadenceMs ->
+            collector.onMetricsReceived(slug, metrics, isStale, pollCadenceMs)
         }
     }
 

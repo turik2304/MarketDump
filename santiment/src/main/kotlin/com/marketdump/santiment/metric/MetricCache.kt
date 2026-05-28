@@ -1,11 +1,10 @@
 package com.marketdump.santiment.metric
 
 import com.marketdump.santiment.client.SantimentMetricData
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Clock
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.days
-import kotlin.time.Duration.Companion.hours
-import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Instant
 
 internal enum class CacheFreshness { FRESH, STALE, MISSING }
@@ -18,43 +17,37 @@ internal data class CacheResult(
 
 internal class MetricCache {
 
-    private val entries = mutableMapOf<String, CacheEntry>()
+    // Shared by one polling coroutine per PollingFrequency — must be thread-safe.
+    private val entries = ConcurrentHashMap<String, CacheEntry>()
 
     fun get(key: String): CacheResult {
         val entry = entries[key] ?: return CacheResult(null, CacheFreshness.MISSING, 0)
         val age = Clock.System.now() - entry.storedAt
-        val ttl = ttlFor(entry.interval)
-        return if (age <= ttl) {
+        return if (age <= entry.freshnessTtl) {
             CacheResult(entry.data, CacheFreshness.FRESH, age.inWholeMilliseconds)
         } else {
             CacheResult(entry.data, CacheFreshness.STALE, age.inWholeMilliseconds)
         }
     }
 
-    fun put(key: String, data: SantimentMetricData, interval: String) {
-        entries[key] = CacheEntry(data, interval, Clock.System.now())
+    /**
+     * Freshness TTL is the poll cadence (how often the metric is actually refreshed), not the
+     * Santiment data interval — a "5m"-granularity metric polled hourly must stay fresh for ~1h,
+     * not 5m. Callers pass the poll cadence in ms.
+     */
+    fun put(key: String, data: SantimentMetricData, interval: String, freshnessTtlMs: Long) {
+        entries[key] = CacheEntry(data, interval, Clock.System.now(), freshnessTtlMs.milliseconds)
     }
 
     fun evictExpired() {
         val now = Clock.System.now()
-        entries.entries.removeIf { (_, entry) ->
-            val maxAge = ttlFor(entry.interval) * 3
-            now - entry.storedAt > maxAge
-        }
-    }
-
-    private fun ttlFor(interval: String): Duration = when (interval) {
-        "5m" -> 4.minutes
-        "1h" -> 55.minutes
-        "8h" -> 7.hours
-        "1d" -> 23.hours
-        "1w" -> 6.days
-        else -> 1.hours
+        entries.entries.removeIf { (_, entry) -> now - entry.storedAt > entry.freshnessTtl * 3 }
     }
 
     private data class CacheEntry(
         val data: SantimentMetricData,
         val interval: String,
         val storedAt: Instant,
+        val freshnessTtl: Duration,
     )
 }

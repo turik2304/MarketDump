@@ -23,14 +23,25 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private val logger = KotlinLogging.logger {}
 private val UNMAPPED_DEDUP_WINDOW = 1.hours
+
+// A metric stays eligible for detection for STALE_MULTIPLIER × its poll cadence after the last
+// successful poll — long enough to bridge cross-frequency detections, short enough to avoid
+// acting on far-stale last-known values.
+private const val STALE_MULTIPLIER = 2L
+
+// Coarseness order for collapsing duplicate-interval registrations to one value per metric.
+private val INTERVAL_RANK = mapOf("5m" to 0, "1h" to 1, "8h" to 2, "1d" to 3, "1w" to 4)
 
 internal class SantimentCollectorImpl(
     private val signalDetector: CompositeSignalDetector,
     private val tradingUniverse: TradingUniverse,
     private val telemetry: TelemetryEmitter? = null,
+    private val now: () -> Instant = { Clock.System.now() },
 ) : DataCollector {
 
     override val source: DataSource = DataSource.SANTIMENT
@@ -40,6 +51,19 @@ internal class SantimentCollectorImpl(
     private var poller: MetricPoller? = null
 
     private val lastUnmappedEventAt: ConcurrentHashMap<String, Instant> = ConcurrentHashMap()
+
+    // Per-slug snapshot of the latest value of every metric, merged ACROSS polling frequencies so
+    // signals whose dependencies span frequencies can be satisfied. Inner map keyed by
+    // "metric_slug_interval" so an HOURLY variant never clobbers a FOUR_HOURLY one of the same metric.
+    private val snapshot: ConcurrentHashMap<String, MutableMap<String, SnapshotEntry>> = ConcurrentHashMap()
+    private val slugMutexes: ConcurrentHashMap<String, Mutex> = ConcurrentHashMap()
+    private val detectorMutex = Mutex()
+
+    private data class SnapshotEntry(
+        val data: SantimentMetricData,
+        val receivedAt: Instant,
+        val pollCadenceMs: Long,
+    )
 
     fun attachPoller(metricPoller: MetricPoller) {
         poller = metricPoller
@@ -62,7 +86,12 @@ internal class SantimentCollectorImpl(
 
     override fun events(): SharedFlow<MarketEvent> = _events.asSharedFlow()
 
-    internal suspend fun onMetricsReceived(slug: String, metrics: List<SantimentMetricData>, isStale: Boolean = false) {
+    internal suspend fun onMetricsReceived(
+        slug: String,
+        metrics: List<SantimentMetricData>,
+        isStale: Boolean = false,
+        pollCadenceMs: Long = 0L,
+    ) {
         val tradingSymbol = resolveTradingSymbol(slug) ?: return
 
         for (metric in metrics) {
@@ -72,14 +101,62 @@ internal class SantimentCollectorImpl(
             }
         }
 
-        val metricsMap = metrics.associateBy { "${it.metric}_$slug" }
-        val signals = signalDetector.detect(slug, metricsMap)
+        // Stale fallback batches only surface events; they must not refresh the snapshot's
+        // receivedAt (old data would look fresh) nor trigger detection off a failed poll.
+        if (isStale) return
+
+        // Merge the fresh batch and snapshot a freshness-filtered, interval-collapsed detection
+        // map under the per-slug mutex; detect outside it (under a separate detector mutex).
+        val detectionMap = slugMutex(slug).withLock {
+            val store = snapshot.computeIfAbsent(slug) { mutableMapOf() }
+            val receivedAt = now()
+            for (metric in metrics) {
+                store["${metric.metric}_${slug}_${metric.interval}"] = SnapshotEntry(metric, receivedAt, pollCadenceMs)
+            }
+            buildDetectionMap(slug, store, now())
+        }
+
+        val signals = detectorMutex.withLock { signalDetector.detect(slug, detectionMap) }
 
         for (signal in signals) {
             val event = signalToEvent(signal, tradingSymbol)
             _events.emit(event)
             logger.info { "Signal emitted: ${signal.signalType} for $tradingSymbol (slug=${signal.slug}, ${signal.direction}, conf=${signal.confidence})" }
         }
+    }
+
+    private fun slugMutex(slug: String): Mutex = slugMutexes.computeIfAbsent(slug) { Mutex() }
+
+    /**
+     * Collapse the per-slug store (keyed metric+slug+interval) into the detector's expected
+     * `"$metric_$slug"` map: drop entries older than their poll cadence × [STALE_MULTIPLIER], and
+     * when a metric is registered at multiple intervals pick the COARSEST fresh one — the
+     * granularity the signals were designed against (what the FOUR_HOURLY poll delivers today),
+     * so currently-working signals don't regress.
+     */
+    private fun buildDetectionMap(
+        slug: String,
+        store: Map<String, SnapshotEntry>,
+        asOf: Instant,
+    ): Map<String, SantimentMetricData> {
+        val chosen = mutableMapOf<String, SnapshotEntry>()
+        for (entry in store.values) {
+            val ageMs = (asOf - entry.receivedAt).inWholeMilliseconds
+            if (entry.pollCadenceMs > 0L && ageMs > entry.pollCadenceMs * STALE_MULTIPLIER) continue
+            val mapKey = "${entry.data.metric}_$slug"
+            val existing = chosen[mapKey]
+            if (existing == null || preferred(entry, existing)) {
+                chosen[mapKey] = entry
+            }
+        }
+        return chosen.mapValues { it.value.data }
+    }
+
+    private fun preferred(candidate: SnapshotEntry, existing: SnapshotEntry): Boolean {
+        val cRank = INTERVAL_RANK[candidate.data.interval] ?: -1
+        val eRank = INTERVAL_RANK[existing.data.interval] ?: -1
+        if (cRank != eRank) return cRank > eRank // coarser interval wins
+        return candidate.receivedAt > existing.receivedAt // tie-break: fresher
     }
 
     private fun resolveTradingSymbol(slug: String): String? {
@@ -91,10 +168,10 @@ internal class SantimentCollectorImpl(
     }
 
     private fun emitUnmapped(slug: String) {
-        val now = Clock.System.now()
+        val nowTs = now()
         val last = lastUnmappedEventAt[slug]
-        if (last != null && now - last < UNMAPPED_DEDUP_WINDOW) return
-        lastUnmappedEventAt[slug] = now
+        if (last != null && nowTs - last < UNMAPPED_DEDUP_WINDOW) return
+        lastUnmappedEventAt[slug] = nowTs
         logger.warn { "Santiment slug '$slug' has no TradingUniverse entry; dropping events for this slug" }
         telemetry?.event(
             eventType = EventType.SANTIMENT_SLUG_UNMAPPED,

@@ -63,6 +63,16 @@ class CompositeSignalDetectorTest {
         }
     }
 
+    // Funding-scale series with a final spike — normalDataWithSpike's fixed 0.01 noise term
+    // swamps funding-magnitude values, so use small proportional noise here.
+    private fun fundingSeries(base: Double, last: Double, count: Int = 30): List<SantimentDataPoint> {
+        val now = Clock.System.now()
+        return (0 until count).map { i ->
+            val value = if (i == count - 1) last else base + (i % 3) * (base * 0.05)
+            SantimentDataPoint(datetime = now - (count - i).days, value = value)
+        }
+    }
+
     private fun metricData(metric: String, points: List<SantimentDataPoint>) =
         SantimentMetricData(metric = metric, slug = slug, interval = "1d", dataPoints = points)
 
@@ -139,7 +149,7 @@ class CompositeSignalDetectorTest {
         val metrics = metricsMap(
             "social_volume_total_$slug" to metricData("social_volume_total", normalDataWithSpike(1000.0, 10000.0)),
             "sentiment_weighted_total_$slug" to metricData("sentiment_weighted_total", stableData(0.9)),
-            "total_funding_rates_aggregated_per_asset_$slug" to metricData("total_funding_rates_aggregated_per_asset", stableData(0.001)),
+            "total_funding_rates_aggregated_per_asset_$slug" to metricData("total_funding_rates_aggregated_per_asset", fundingSeries(0.0001, 0.005)),
             "mvrv_usd_$slug" to metricData("mvrv_usd", stableData(2.5)),
         )
 
@@ -149,6 +159,46 @@ class CompositeSignalDetectorTest {
         val signal = signals.first { it.signalType == SignalTypes.FOMO_TOP }
         assertEquals(SignalDirection.SHORT, signal.direction)
         assertEquals(0.70, signal.confidence)
+    }
+
+    @Test
+    fun `fomo top does NOT fire when funding spikes negative (sign guard)`() = runTest {
+        val metrics = metricsMap(
+            "social_volume_total_$slug" to metricData("social_volume_total", normalDataWithSpike(1000.0, 10000.0)),
+            "sentiment_weighted_total_$slug" to metricData("sentiment_weighted_total", stableData(0.9)),
+            "total_funding_rates_aggregated_per_asset_$slug" to metricData("total_funding_rates_aggregated_per_asset", fundingSeries(0.0001, -0.005)),
+            "mvrv_usd_$slug" to metricData("mvrv_usd", stableData(2.5)),
+        )
+
+        val signals = detector.detect(slug, metrics)
+        assertTrue(signals.none { it.signalType == SignalTypes.FOMO_TOP }, "negative funding must not trigger an overheated-longs signal")
+    }
+
+    // --- Rule 5: Derivative Squeeze ---
+
+    @Test
+    fun `derivative squeeze fires on negative funding anomaly with OI up and balance declining`() = runTest {
+        val metrics = metricsMap(
+            "total_funding_rates_aggregated_per_asset_$slug" to metricData("total_funding_rates_aggregated_per_asset", fundingSeries(0.0001, -0.005)),
+            "total_open_interest_$slug" to metricData("total_open_interest", trendingUpData(100.0)),
+            "exchange_balance_$slug" to metricData("exchange_balance", decliningData(1000.0)),
+        )
+
+        val signals = detector.detect(slug, metrics)
+        val signal = signals.first { it.signalType == SignalTypes.DERIVATIVE_SQUEEZE }
+        assertEquals(SignalDirection.LONG, signal.direction)
+    }
+
+    @Test
+    fun `derivative squeeze does NOT fire when funding is positive (sign guard)`() = runTest {
+        val metrics = metricsMap(
+            "total_funding_rates_aggregated_per_asset_$slug" to metricData("total_funding_rates_aggregated_per_asset", fundingSeries(0.0001, 0.005)),
+            "total_open_interest_$slug" to metricData("total_open_interest", trendingUpData(100.0)),
+            "exchange_balance_$slug" to metricData("exchange_balance", decliningData(1000.0)),
+        )
+
+        val signals = detector.detect(slug, metrics)
+        assertTrue(signals.none { it.signalType == SignalTypes.DERIVATIVE_SQUEEZE }, "positive funding must not trigger a short-squeeze signal")
     }
 
     // --- Missing metrics ---

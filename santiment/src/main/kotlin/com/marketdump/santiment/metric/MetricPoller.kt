@@ -22,7 +22,7 @@ internal class MetricPoller(
     private val cache: MetricCache,
     private val tradingUniverse: TradingUniverse,
     private val quotaState: SantimentQuotaState? = null,
-    private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>, isStale: Boolean) -> Unit,
+    private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>, isStale: Boolean, pollCadenceMs: Long) -> Unit,
 ) {
     private val jobs = mutableListOf<Job>()
 
@@ -64,6 +64,11 @@ internal class MetricPoller(
     }
 
     private suspend fun pollOnce(frequency: PollingFrequency) {
+        // Cadence is read at each dispatch point below (not captured once up front): a HOURLY
+        // response can flip soft-degrade mid-poll via quota headers, and the freshness TTL must
+        // match the interval until the NEXT refresh, which `currentIntervalFor` reflects post-fetch.
+        // Known minor edge: an asset fetched BEFORE a mid-cycle soft-degrade flip keeps the pre-flip
+        // cadence for that one cycle (self-corrects next cycle; soft-degrade is a monthly latch).
         val metrics = MetricRegistry.metricsByFrequency(frequency)
 
         for (asset in tradingUniverse.activeAssets()) {
@@ -89,7 +94,7 @@ internal class MetricPoller(
                     }
                     val results = client.fetchMetricsBatch(queries)
                     for ((key, data) in results) {
-                        cache.put(key, data, data.interval)
+                        cache.put(key, data, data.interval, currentIntervalFor(frequency))
                         fetchedData.add(data)
                     }
                 }
@@ -107,7 +112,7 @@ internal class MetricPoller(
                             else -> continue
                         }
                         val key = "${data.metric}_${data.slug}_${data.interval}"
-                        cache.put(key, data, data.interval)
+                        cache.put(key, data, data.interval, currentIntervalFor(frequency))
                         fetchedData.add(data)
                     } catch (e: SantimentRateLimitException) {
                         // Quota errors must bubble up to the outer cycle-abort
@@ -124,32 +129,32 @@ internal class MetricPoller(
                 }
 
                 if (fetchedData.isNotEmpty()) {
-                    onMetricsReceived(asset.santimentSlug, fetchedData, false)
+                    onMetricsReceived(asset.santimentSlug, fetchedData, false, currentIntervalFor(frequency))
                 }
                 if (staleCustomData.isNotEmpty()) {
-                    onMetricsReceived(asset.santimentSlug, staleCustomData, true)
+                    onMetricsReceived(asset.santimentSlug, staleCustomData, true, currentIntervalFor(frequency))
                 }
             } catch (e: SantimentRateLimitException) {
                 // 429 is a global quota signal — burning the remaining assets in
                 // this cycle would just push more requests Santiment will reject.
                 // Emit stale for this asset, abort the rest of the cycle.
                 logger.warn { "Santiment quota exhausted; aborting $frequency poll cycle for remaining assets" }
-                emitStaleData(asset.santimentSlug, assetMetrics)
+                emitStaleData(asset.santimentSlug, assetMetrics, currentIntervalFor(frequency))
                 cache.evictExpired()
                 return
             } catch (e: CircuitOpenException) {
                 logger.warn { "Circuit open for ${asset.santimentSlug}, using cached data: ${e.message}" }
-                emitStaleData(asset.santimentSlug, assetMetrics)
+                emitStaleData(asset.santimentSlug, assetMetrics, currentIntervalFor(frequency))
             } catch (e: Exception) {
                 logger.error(e) { "Failed to poll metrics for ${asset.santimentSlug} at frequency $frequency, falling back to cache" }
-                emitStaleData(asset.santimentSlug, assetMetrics)
+                emitStaleData(asset.santimentSlug, assetMetrics, currentIntervalFor(frequency))
             }
         }
 
         cache.evictExpired()
     }
 
-    private suspend fun emitStaleData(slug: String, metrics: List<MetricDefinition>) {
+    private suspend fun emitStaleData(slug: String, metrics: List<MetricDefinition>, pollCadenceMs: Long) {
         val staleData = mutableListOf<SantimentMetricData>()
         for (metric in metrics) {
             val key = "${metric.name}_${slug}_${metric.interval}"
@@ -165,7 +170,7 @@ internal class MetricPoller(
         }
         if (staleData.isNotEmpty()) {
             logger.info { "Emitting ${staleData.size} stale metrics for $slug (marked stale)" }
-            onMetricsReceived(slug, staleData, true)
+            onMetricsReceived(slug, staleData, true, pollCadenceMs)
         }
     }
 

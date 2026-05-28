@@ -32,7 +32,7 @@ class MetricPollerSoftDegradeTest {
             cache = MetricCache(),
             tradingUniverse = StaticTradingUniverse,
             quotaState = quota,
-        ) { _, _, _ -> /* no-op */ }
+        ) { _, _, _, _ -> /* no-op */ }
     }
 
     @Test
