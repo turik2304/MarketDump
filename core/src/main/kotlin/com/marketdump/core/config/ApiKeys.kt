@@ -1,5 +1,7 @@
 package com.marketdump.core.config
 
+import com.marketdump.core.model.BybitMode
+
 private const val PLACEHOLDER_STRING = "replace-me"
 private const val PLACEHOLDER_PHONE_NUMBER = "+10000000000"
 private const val PLACEHOLDER_TELEGRAM_API_ID = 0
@@ -18,8 +20,6 @@ private const val DEFAULT_DB_PORT = 5432
  */
 object ApiKeys {
     val SANTIMENT_API_KEY: String get() = System.getenv("SANTIMENT_API_KEY") ?: PLACEHOLDER_STRING
-    val BYBIT_API_KEY: String get() = System.getenv("BYBIT_API_KEY") ?: PLACEHOLDER_STRING
-    val BYBIT_SECRET_KEY: String get() = System.getenv("BYBIT_SECRET_KEY") ?: PLACEHOLDER_STRING
     val OPENAI_API_KEY: String get() = System.getenv("OPENAI_API_KEY") ?: PLACEHOLDER_STRING
     val ANTHROPIC_API_KEY: String get() = System.getenv("ANTHROPIC_API_KEY") ?: PLACEHOLDER_STRING
     val GOOGLE_AI_API_KEY: String get() = System.getenv("GOOGLE_AI_API_KEY") ?: PLACEHOLDER_STRING
@@ -35,4 +35,45 @@ object ApiKeys {
     val DB_NAME: String get() = System.getenv("DB_NAME") ?: DEFAULT_DB_NAME
     val DB_USER: String get() = System.getenv("DB_USER") ?: DEFAULT_DB_USER
     val DB_PASSWORD: String get() = System.getenv("DB_PASSWORD") ?: DEFAULT_DB_PASSWORD
+
+    /**
+     * Resolve the Bybit API credential pair for [mode]. `bybitMode` is the single source of truth
+     * for both the REST/WS endpoint and the keys: DEMO uses `BYBIT_DEMO_*`, PRODUCTION uses
+     * `BYBIT_PROD_*`. There is NO legacy fallback. A blank
+     * value or the `replace-me` placeholder counts as missing; a missing/partial pair fails fast
+     * (the message names the env vars, never the secret values).
+     */
+    fun bybitCredentials(
+        mode: BybitMode,
+        env: Map<String, String> = System.getenv(),
+    ): BybitApiCredentials {
+        fun value(name: String): String? =
+            env[name]?.trim()?.takeIf { it.isNotEmpty() && it != PLACEHOLDER_STRING }
+
+        val (keyVar, secretVar) = when (mode) {
+            BybitMode.DEMO -> "BYBIT_DEMO_API_KEY" to "BYBIT_DEMO_API_SECRET"
+            BybitMode.PRODUCTION -> "BYBIT_PROD_API_KEY" to "BYBIT_PROD_API_SECRET"
+        }
+        val apiKey = value(keyVar)
+        val secretKey = value(secretVar)
+        check(apiKey != null && secretKey != null) {
+            "Bybit credentials missing for bybitMode=$mode: set both $keyVar and $secretVar " +
+                "(non-blank, not '$PLACEHOLDER_STRING')."
+        }
+        return BybitApiCredentials(mode, apiKey, secretKey, source = "${mode.name}_VARS")
+    }
+}
+
+/**
+ * Resolved Bybit API credential pair, selected by [BybitMode]. Intentionally NOT a `data class` —
+ * the custom [toString] redacts the secrets so they can never leak into logs.
+ */
+class BybitApiCredentials(
+    val mode: BybitMode,
+    val apiKey: String,
+    val secretKey: String,
+    val source: String,
+) {
+    override fun toString(): String =
+        "BybitApiCredentials(mode=$mode, source=$source, apiKey=***, secretKey=***)"
 }

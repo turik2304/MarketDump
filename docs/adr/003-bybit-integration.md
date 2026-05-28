@@ -117,12 +117,12 @@ Where `expires` = timestamp + 1000ms, `signature` = HMAC-SHA256(`"GET/realtime" 
 | REST URL | `api.bybit.com` | `api-demo.bybit.com` |
 | WS Public | `stream.bybit.com/v5/public/{category}` | Same (real data) |
 | WS Private | `stream.bybit.com/v5/private` | `stream-demo.bybit.com/v5/private` |
-| API Keys | Separate (mainnet) | Separate (demo) |
+| API Keys | `BYBIT_PROD_API_KEY` / `BYBIT_PROD_API_SECRET` | `BYBIT_DEMO_API_KEY` / `BYBIT_DEMO_API_SECRET` |
 | Balance | Real funds | Virtual (replenishable) |
 
 **Phase 1-3:** Demo only. **Phase 4:** Production after 30+ days paper trading.
 
-Switching is a single config: `BYBIT_MODE = DEMO | PRODUCTION`. Demo uses real public market data with virtual funds.
+Switching is a single config: `MARKETDUMP_BYBIT_MODE = DEMO | PRODUCTION`, which selects BOTH the endpoint AND the credential pair (`BYBIT_DEMO_*` vs `BYBIT_PROD_*`) — there is no legacy fallback, and a missing pair for the active mode fails fast at startup. Demo uses real public market data with virtual funds.
 
 ---
 

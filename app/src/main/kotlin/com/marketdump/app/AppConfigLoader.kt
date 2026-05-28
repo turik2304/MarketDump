@@ -264,8 +264,9 @@ object AppConfigLoader {
     private fun validateTradingModeConsistency(tradingMode: TradingMode, bybitMode: BybitMode) {
         require(!(tradingMode == TradingMode.PAPER && bybitMode == BybitMode.PRODUCTION)) {
             "Invalid config: tradingMode=PAPER with bybitMode=PRODUCTION would route paper-labeled " +
-                "orders to the real exchange. Either set MARKETDUMP_BYBIT_MODE=DEMO (and use a Bybit " +
-                "demo API key), or set MARKETDUMP_TRADING_MODE=LIVE if you intend to trade real money."
+                "orders to the real exchange. Either set MARKETDUMP_BYBIT_MODE=DEMO (with " +
+                "BYBIT_DEMO_API_KEY/BYBIT_DEMO_API_SECRET), or set MARKETDUMP_TRADING_MODE=LIVE if you " +
+                "intend to trade real money (with BYBIT_PROD_API_KEY/BYBIT_PROD_API_SECRET)."
         }
     }
 

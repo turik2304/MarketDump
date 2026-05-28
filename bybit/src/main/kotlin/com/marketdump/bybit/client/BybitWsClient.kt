@@ -1,6 +1,6 @@
 package com.marketdump.bybit.client
 
-import com.marketdump.core.model.BybitMode
+import com.marketdump.core.config.BybitApiCredentials
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.webSocket
@@ -25,7 +25,7 @@ private const val MAX_BACKOFF_MS = 30_000L
  *
  * Public streams deliver market data (tickers, klines, liquidations) from production
  * even in demo mode. Private streams (positions, wallet, executions, orders) use
- * demo or production endpoints based on [BybitMode].
+ * demo or production endpoints based on the resolved [BybitApiCredentials.mode].
  *
  * Features:
  * - Automatic reconnection with exponential backoff (1s→30s, max 100 attempts)
@@ -37,10 +37,11 @@ private const val MAX_BACKOFF_MS = 30_000L
  */
 internal class BybitWsClient(
     private val httpClient: HttpClient,
-    private val mode: BybitMode,
-    private val apiKey: String,
-    private val secretKey: String,
+    private val credentials: BybitApiCredentials,
 ) {
+    private val mode = credentials.mode
+    private val apiKey = credentials.apiKey
+    private val secretKey = credentials.secretKey
     private val messageChannel = Channel<String>(capacity = 1024)
     private var publicJob: Job? = null
     private var privateJob: Job? = null

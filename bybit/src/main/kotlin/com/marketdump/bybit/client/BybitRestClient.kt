@@ -1,6 +1,6 @@
 package com.marketdump.bybit.client
 
-import com.marketdump.core.model.BybitMode
+import com.marketdump.core.config.BybitApiCredentials
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -30,15 +30,16 @@ private const val RECV_WINDOW = 5000L
  * Transient failures (network, 5xx) are retried with exponential backoff (max 3 attempts).
  * Order creation is never retried automatically to prevent duplicate orders.
  *
- * @param mode Controls base URL: Demo (api-demo.bybit.com) vs Production (api.bybit.com)
+ * @param credentials Mode-selected API key pair; [BybitApiCredentials.mode] controls the base URL
+ *   (Demo api-demo.bybit.com vs Production api.bybit.com).
  */
 internal class BybitRestClient(
     private val httpClient: HttpClient,
-    private val apiKey: String,
-    private val secretKey: String,
-    private val mode: BybitMode,
+    private val credentials: BybitApiCredentials,
 ) {
-    private val baseUrl = BybitEndpoints.restBaseUrl(mode)
+    private val apiKey = credentials.apiKey
+    private val secretKey = credentials.secretKey
+    private val baseUrl = BybitEndpoints.restBaseUrl(credentials.mode)
     private val json = Json { ignoreUnknownKeys = true }
 
     // --- Public endpoints (no auth) ---

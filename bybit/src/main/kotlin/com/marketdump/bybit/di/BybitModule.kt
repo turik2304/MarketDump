@@ -13,7 +13,9 @@ import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.ApiKeys
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.config.BybitApiCredentials
 import com.marketdump.core.config.StaticTradingUniverse
+import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -23,6 +25,8 @@ import kotlinx.serialization.json.Json
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
+private val moduleLogger = KotlinLogging.logger {}
+
 /**
  * Koin dependency injection module for Bybit exchange integration.
  *
@@ -30,7 +34,8 @@ import org.koin.dsl.module
  * - [DataCollector] named "bybit" → [BybitCollectorImpl] (public WS market data)
  * - [TradeExecutor] named "bybit" → [BybitTradeExecutorImpl] (REST order execution)
  *
- * Reads API keys from [ApiKeys] and operating mode from [AppConfig.bybitMode].
+ * Selects the Bybit API credential pair from [AppConfig.bybitMode] via [ApiKeys.bybitCredentials]
+ * — the single source of truth for both endpoint and keys. `tradingMode` is NOT a safety gate.
  */
 val bybitModule = module {
 
@@ -45,12 +50,17 @@ val bybitModule = module {
 
     single {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        BybitRestClient(get(named("bybitHttp")), ApiKeys.BYBIT_API_KEY, ApiKeys.BYBIT_SECRET_KEY, config.bybitMode)
+        val credentials = ApiKeys.bybitCredentials(config.bybitMode)
+        moduleLogger.info { "Bybit credentials resolved: mode=${credentials.mode}, source=${credentials.source}" }
+        credentials
     }
 
     single {
-        val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        BybitWsClient(get(named("bybitHttp")), config.bybitMode, ApiKeys.BYBIT_API_KEY, ApiKeys.BYBIT_SECRET_KEY)
+        BybitRestClient(get(named("bybitHttp")), get())
+    }
+
+    single {
+        BybitWsClient(get(named("bybitHttp")), get())
     }
 
     single { InstrumentRegistry(get()) }
