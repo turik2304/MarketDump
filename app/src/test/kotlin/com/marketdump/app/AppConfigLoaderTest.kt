@@ -257,4 +257,53 @@ class AppConfigLoaderTest {
         )
         assertEquals(128_000, cfg.aiAnthropicMaxTokens)
     }
+
+    @Test
+    fun `strategy tuning knobs apply from env`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_MIN_AVERAGE_CONFIDENCE" to "0.55",
+                "MARKETDUMP_MIN_CONSENSUS_RATIO" to "0.5",
+                "MARKETDUMP_ANALYSIS_CYCLE_INTERVAL_MINUTES" to "60",
+                "MARKETDUMP_MIN_OUTCOMES_FOR_SELF_TEACHING" to "20",
+                "MARKETDUMP_MAX_DAILY_LOSS_PERCENT" to "4.0",
+                "MARKETDUMP_MAX_WEEKLY_LOSS_PERCENT" to "8.0",
+                "MARKETDUMP_COOLDOWN_MINUTES" to "30",
+                "MARKETDUMP_MAX_RISK_PER_TRADE_PERCENT" to "0.5",
+                "MARKETDUMP_MAX_POSITION_SIZE_PERCENT" to "3.0",
+                "MARKETDUMP_REVERSAL_CONFIDENCE_THRESHOLD" to "0.8",
+            ),
+            sysProps = emptyMap(),
+        )
+        assertEquals(0.55, cfg.minAverageConfidence)
+        assertEquals(0.5, cfg.minConsensusRatio)
+        assertEquals(60L, cfg.analysisCycleIntervalMinutes)
+        assertEquals(20, cfg.minOutcomesForSelfTeaching)
+        assertEquals(4.0, cfg.maxDailyLossPercent)
+        assertEquals(8.0, cfg.maxWeeklyLossPercent)
+        assertEquals(30L, cfg.cooldownMinutes)
+        assertEquals(0.5, cfg.maxRiskPerTradePercent)
+        assertEquals(3.0, cfg.maxPositionSizePercent)
+        assertEquals(0.8, cfg.reversalConfidenceThreshold)
+    }
+
+    @Test
+    fun `strategy tuning knobs default when env absent (no behavior change)`() {
+        val cfg = AppConfigLoader.load(env = emptyMap(), sysProps = emptyMap())
+        assertEquals(AppConfig.DEFAULT.minAverageConfidence, cfg.minAverageConfidence)
+        assertEquals(AppConfig.DEFAULT.minConsensusRatio, cfg.minConsensusRatio)
+        assertEquals(AppConfig.DEFAULT.analysisCycleIntervalMinutes, cfg.analysisCycleIntervalMinutes)
+        assertEquals(AppConfig.DEFAULT.minOutcomesForSelfTeaching, cfg.minOutcomesForSelfTeaching)
+        assertEquals(AppConfig.DEFAULT.maxRiskPerTradePercent, cfg.maxRiskPerTradePercent)
+        assertEquals(AppConfig.DEFAULT.cooldownMinutes, cfg.cooldownMinutes)
+    }
+
+    @Test
+    fun `malformed tuning knob falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_MIN_AVERAGE_CONFIDENCE" to "high"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.minAverageConfidence, cfg.minAverageConfidence)
+    }
 }

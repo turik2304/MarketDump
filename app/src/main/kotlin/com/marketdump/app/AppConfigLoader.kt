@@ -165,6 +165,50 @@ object AppConfigLoader {
             ?.let { parseBoolean("selfCalibrationEnabled", it, base.selfCalibrationEnabled) }
             ?: base.selfCalibrationEnabled
 
+        // --- Strategy / risk tuning knobs ---
+        // Env-exposed so experiments (gate/cadence/risk) are a Coolify env change + redeploy rather than
+        // a code change each loop (docs/ops/loop A.P0). Defaults are unchanged — absent env = current behavior.
+        // [PAPER-ONLY] permissive values (lower gate, faster cadence) must never enter a LIVE profile.
+        val minAverageConfidence = parsed("MARKETDUMP_MIN_AVERAGE_CONFIDENCE", "marketdump.minAverageConfidence")
+            ?.let { parseDouble("minAverageConfidence", it, base.minAverageConfidence) }
+            ?: base.minAverageConfidence
+
+        val minConsensusRatio = parsed("MARKETDUMP_MIN_CONSENSUS_RATIO", "marketdump.minConsensusRatio")
+            ?.let { parseDouble("minConsensusRatio", it, base.minConsensusRatio) }
+            ?: base.minConsensusRatio
+
+        val analysisCycleIntervalMinutes = parsed("MARKETDUMP_ANALYSIS_CYCLE_INTERVAL_MINUTES", "marketdump.analysisCycleIntervalMinutes")
+            ?.let { parseLong("analysisCycleIntervalMinutes", it, base.analysisCycleIntervalMinutes) }
+            ?: base.analysisCycleIntervalMinutes
+
+        val minOutcomesForSelfTeaching = parsed("MARKETDUMP_MIN_OUTCOMES_FOR_SELF_TEACHING", "marketdump.minOutcomesForSelfTeaching")
+            ?.let { parseInt("minOutcomesForSelfTeaching", it, base.minOutcomesForSelfTeaching) }
+            ?: base.minOutcomesForSelfTeaching
+
+        val maxDailyLossPercent = parsed("MARKETDUMP_MAX_DAILY_LOSS_PERCENT", "marketdump.maxDailyLossPercent")
+            ?.let { parseDouble("maxDailyLossPercent", it, base.maxDailyLossPercent) }
+            ?: base.maxDailyLossPercent
+
+        val maxWeeklyLossPercent = parsed("MARKETDUMP_MAX_WEEKLY_LOSS_PERCENT", "marketdump.maxWeeklyLossPercent")
+            ?.let { parseDouble("maxWeeklyLossPercent", it, base.maxWeeklyLossPercent) }
+            ?: base.maxWeeklyLossPercent
+
+        val cooldownMinutes = parsed("MARKETDUMP_COOLDOWN_MINUTES", "marketdump.cooldownMinutes")
+            ?.let { parseLong("cooldownMinutes", it, base.cooldownMinutes) }
+            ?: base.cooldownMinutes
+
+        val maxRiskPerTradePercent = parsed("MARKETDUMP_MAX_RISK_PER_TRADE_PERCENT", "marketdump.maxRiskPerTradePercent")
+            ?.let { parseDouble("maxRiskPerTradePercent", it, base.maxRiskPerTradePercent) }
+            ?: base.maxRiskPerTradePercent
+
+        val maxPositionSizePercent = parsed("MARKETDUMP_MAX_POSITION_SIZE_PERCENT", "marketdump.maxPositionSizePercent")
+            ?.let { parseDouble("maxPositionSizePercent", it, base.maxPositionSizePercent) }
+            ?: base.maxPositionSizePercent
+
+        val reversalConfidenceThreshold = parsed("MARKETDUMP_REVERSAL_CONFIDENCE_THRESHOLD", "marketdump.reversalConfidenceThreshold")
+            ?.let { parseDouble("reversalConfidenceThreshold", it, base.reversalConfidenceThreshold) }
+            ?: base.reversalConfidenceThreshold
+
         // --- Telemetry (Phase 3c-telemetry) ---
         val structuredLoggingEnabled = parsed("MARKETDUMP_STRUCTURED_LOGGING_ENABLED", "marketdump.structuredLoggingEnabled")
             ?.let { parseBoolean("structuredLoggingEnabled", it, base.structuredLoggingEnabled) }
@@ -228,6 +272,16 @@ object AppConfigLoader {
             healthBindHost = healthBindHost,
             analysisEnabled = analysisEnabled,
             selfCalibrationEnabled = selfCalibrationEnabled,
+            minAverageConfidence = minAverageConfidence,
+            minConsensusRatio = minConsensusRatio,
+            analysisCycleIntervalMinutes = analysisCycleIntervalMinutes,
+            minOutcomesForSelfTeaching = minOutcomesForSelfTeaching,
+            maxDailyLossPercent = maxDailyLossPercent,
+            maxWeeklyLossPercent = maxWeeklyLossPercent,
+            cooldownMinutes = cooldownMinutes,
+            maxRiskPerTradePercent = maxRiskPerTradePercent,
+            maxPositionSizePercent = maxPositionSizePercent,
+            reversalConfidenceThreshold = reversalConfidenceThreshold,
             structuredLoggingEnabled = structuredLoggingEnabled,
             telemetryDbEnabled = telemetryDbEnabled,
             telemetryRetentionInfoDays = telemetryRetentionInfoDays,
@@ -249,6 +303,11 @@ object AppConfigLoader {
                 "aiCallTimeoutSeconds=${resolved.aiCallTimeoutSeconds}, healthPort=${resolved.healthPort}, " +
                 "healthBindHost=${resolved.healthBindHost}, analysisEnabled=${resolved.analysisEnabled}, " +
                 "selfCalibrationEnabled=${resolved.selfCalibrationEnabled}, " +
+                "tuning=conf:${resolved.minAverageConfidence}/consensus:${"%.3f".format(resolved.minConsensusRatio)}/" +
+                "cycleMin:${resolved.analysisCycleIntervalMinutes}/minOutcomes:${resolved.minOutcomesForSelfTeaching}/" +
+                "cooldownMin:${resolved.cooldownMinutes}/riskPerTrade:${resolved.maxRiskPerTradePercent}/" +
+                "posSize:${resolved.maxPositionSizePercent}/dailyLoss:${resolved.maxDailyLossPercent}/" +
+                "weeklyLoss:${resolved.maxWeeklyLossPercent}/reversalConf:${resolved.reversalConfidenceThreshold}, " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
                 "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +
