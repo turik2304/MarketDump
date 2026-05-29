@@ -28,5 +28,8 @@ Lineage: PDCA/OODA + the agentic **observe → hypothesize → experiment → an
 - **OEC, not vanity metrics.** Judge on net risk-adjusted PnL; guardrails (daily/weekly loss, drawdown, cost/PnL) must never regress — they're enforced in code.
 - **Bootstrap ≠ profit.** Paper-bootstrap settings are permissive to *learn*; live settings are strict to *compound*. Never carry a `[PAPER-ONLY]` knob into a live profile. `bybitMode=DEMO` is the real paper gate; PR-preview deploys use PRODUCTION keys (real money) — direct-to-`main` only.
 
+## Running it autonomously
+See `context.md §12`. TL;DR: state lives in these files (compaction-safe — each iteration re-reads them). Start in a **fresh session** with `export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=70` (compact at ~700K of the 1M window). Drive it **attended** with **self-paced `/loop`** (paste the prompt in §12); `/goal` for a milestone; cloud **Routines** only once it's battle-tested and risky actions are hard-gated (they run with no approval prompts). Hard rails: paper-only (`bybitMode=DEMO`), ask before any real-money/destructive/live-promotion action.
+
 ## For the agent running this
 Read `context.md` → run the runbook → overwrite `current.md` → append one `ledger.md` row → propose/deploy ONE experiment → after the window, measure and record. When you change the system or learn something durable, fold it into `context.md`/`sql`. Don't loosen live safety to move a metric.

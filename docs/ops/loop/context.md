@@ -135,3 +135,26 @@ Every production failure becomes a regression eval that gates deploys (started: 
 - **Phase B — Bootstrap the flywheel (PAPER):** OPE pre-check on non_actions → if +EV, lower gate to ~0.55, cadence ~60m, expand universe, calibration floor ~20. Goal: first outcomes + calibration spinning.
 - **Phase C — Make trades profitable:** fix exits (adaptive ATR TP/SL + partial/trailing, §3/gap #8); wire RAG memory (§6); close measurement gaps (#1–3).
 - **Phase D — Automate & scale:** shadow/challenger + bandit threshold selection; evolutionary config search; only then consider `LIVE` with strict profile + `LIVE_UNDERPERFORMS_PAPER` guard.
+
+## 12. Autonomous operation — running the loop
+
+**State lives in FILES, not the conversation.** Each iteration re-reads `README.md`/`context.md`/`current.md`/`ledger.md`, so **compaction is lossless for the loop** — losing chat history doesn't lose loop state. That's the whole point of the doc-driven design.
+
+**Compaction (this model = 1M-token context):** Claude Code auto-compacts at ~83.5% (~835K tokens). For a long loop, trigger earlier so a full iteration (web + DB + log research + code edits) fits under the cap: set env `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=70` (≈700K → ~300K headroom). **Start the loop in a fresh session (or `/clear`)** so it begins lean — never launch it inside an already-large session. Manual squeeze: `/compact keep docs/ops/loop state + the active experiment`. (Verify your build: `claude --version`.)
+
+**Launch mechanism — pick by attended vs unattended. This loop edits code, deploys (push-to-`main` → live deploy), and changes trading behavior, so default to ATTENDED:**
+- **Now → self-paced `/loop` (attended):** open-ended continuous improvement; you supervise the risky steps; self-paces the wait. Survives compaction within the session; expires after 7 days.
+- **`/goal` (attended, milestone):** when there's a measurable end state ("until the OPE counterfactual proves the gate change" / "until first profitable paper week"). Stops when met; re-goal for the next.
+- **Routines (`/schedule`, cloud, 24/7, ≥1h, laptop off):** ONLY once the loop is battle-tested AND risky actions are hard-gated — routines run with **no approval prompts**; an unattended agent that can deploy code and tune a money bot is dangerous. If used: keep `bybitMode=DEMO`, never auto-promote to live, and make it open a PR (not push-to-`main`).
+
+**Hard rails for any autonomous run (put these in the prompt):** paper only (`bybitMode=DEMO`); never loosen a live guardrail or move a `[PAPER-ONLY]` knob into live; **ask a human before any real-money, destructive (DB truncate / data loss), or live-promotion action**; one experiment at a time; obey the §1 protocol.
+
+**Launch prompt (self-paced `/loop`, paste into a FRESH session after `export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=70`):**
+```
+/loop Read docs/ops/loop/README.md and context.md, then run ONE iteration of the MarketDump improvement loop:
+pick the next experiment from ledger.md and follow the protocol (OEC + guardrails, OPE/backtest pre-check,
+ONE variable, predict-before-measure). Execute it PAPER-ONLY — bybitMode=DEMO, prefer env-knob changes over
+code, never loosen live safety, and ASK ME before any real-money, destructive, or live-promotion action.
+Record results in current.md + ledger.md, then self-pace the wait until enough data has accrued to measure.
+```
+For a milestone instead: `/goal <measurable condition, e.g. "non_actions OPE shows rejected-trade EV > 0 over ≥30 samples">` — then run the same iteration prompt.
