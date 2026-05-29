@@ -22,6 +22,9 @@ data class AnalysisResult(
     val retrievedContextRefs: List<String> = emptyList(),
     val modelWeight: Double = 1.0,
     val cycleId: String? = null,
+    // The analyzed symbol, stamped by AnalysisCycleWorker. Independent of [signals] so that
+    // analysis_results retains symbol attribution even when the provider returns no signals.
+    val symbol: String? = null,
 )
 
 /**

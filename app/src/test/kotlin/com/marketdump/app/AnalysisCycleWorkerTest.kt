@@ -237,6 +237,7 @@ class AnalysisCycleWorkerTest {
 
         providers.forEach { assertEquals(1, it.invocations.get(), "${it.name} should be invoked once") }
         assertEquals(3, analysis.saved.size, "all 3 successful results persisted")
+        assertTrue(analysis.saved.all { it.symbol == symbol }, "worker stamps the analyzed symbol on every persisted result")
         assertFalse(
             risk.activated.contains(FallbackTrigger.AI_PROVIDERS_UNAVAILABLE),
             "AI_PROVIDERS_UNAVAILABLE must NOT activate when providers succeed",

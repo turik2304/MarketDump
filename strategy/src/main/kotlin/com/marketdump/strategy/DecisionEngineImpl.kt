@@ -137,6 +137,14 @@ internal class DecisionEngineImpl(
             )
         }
 
+        // Latest price for this symbol, computed BEFORE the rejection gates so a threshold-rejected
+        // NoAction can still record the would-be entry. non_actions persistence gates on a non-null
+        // hypotheticalEntryPrice (AnalysisCycleWorker), so omitting it here silently drops the record.
+        val entryPrice = context.latestEvents
+            .filterIsInstance<com.marketdump.core.model.MarketEvent.PriceUpdate>()
+            .filter { it.symbol == symbol }
+            .maxByOrNull { it.timestamp }?.price ?: 0.0
+
         val consensusRatio = if (totalWeight > 0.0) consensusWeight / totalWeight else 0.0
         if (consensusRatio < config.minConsensusRatio) {
             return DecisionEngineResult.NoAction(
@@ -144,6 +152,7 @@ internal class DecisionEngineImpl(
                 reason = "Consensus ${String.format("%.0f", consensusRatio * 100)}% below minimum ${String.format("%.0f", config.minConsensusRatio * 100)}%",
                 signalConfidence = symbolSignals.map { it.confidence }.average(),
                 consideredDirection = consensusDirection,
+                hypotheticalEntryPrice = entryPrice.takeIf { it > 0 },
             )
         }
 
@@ -163,6 +172,7 @@ internal class DecisionEngineImpl(
                 reason = "Average confidence ${String.format("%.2f", avgConfidence)} below minimum ${config.minAverageConfidence}",
                 signalConfidence = avgConfidence,
                 consideredDirection = consensusDirection,
+                hypotheticalEntryPrice = entryPrice.takeIf { it > 0 },
             )
         }
 
@@ -170,11 +180,6 @@ internal class DecisionEngineImpl(
         val bestSignal = symbolSignals
             .filter { it.direction == consensusDirection }
             .maxByOrNull { it.confidence }!!
-
-        val entryPrice = context.latestEvents
-            .filterIsInstance<com.marketdump.core.model.MarketEvent.PriceUpdate>()
-            .filter { it.symbol == symbol }
-            .maxByOrNull { it.timestamp }?.price ?: 0.0
 
         // Position-awareness gate (ADR-005): delegate to ReversalGuard. The Guard
         // returns either a Close decision (threshold + persistence met) or a Skip

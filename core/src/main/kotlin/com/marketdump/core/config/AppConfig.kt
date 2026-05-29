@@ -47,6 +47,10 @@ data class AppConfig(
     // --- Analysis cycle (ADR-001 §7.4) ---
     val analysisCycleIntervalMinutes: Long = 240,
     val analysisEnabled: Boolean = true,
+    // Warm-up delay before the FIRST analysis cycle so the WS market-data feed accumulates a
+    // meaningful tick window first (a cold-start cycle otherwise runs on ~seconds of data and
+    // the models flag "limited/stale window"). Negligible vs the cycle interval; 0 disables.
+    val analysisStartupWarmupMinutes: Long = 2,
 
     // --- Reversal-triggered close (ADR-005) ---
     val reversalConfidenceThreshold: Double = 0.75,

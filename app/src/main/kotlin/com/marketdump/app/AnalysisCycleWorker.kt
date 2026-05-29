@@ -95,6 +95,13 @@ internal class AnalysisCycleWorker(
         logger.info { "Analysis cycle worker started (interval: ${intervalMinutes}min, providers: ${providers.map { it.name }})" }
 
         scope.launch {
+            // Warm-up: let the WS market-data feed accumulate before the first cycle so it
+            // doesn't run data-starved at cold start (see AppConfig.analysisStartupWarmupMinutes).
+            val warmup = config.analysisStartupWarmupMinutes
+            if (warmup > 0) {
+                logger.info { "Warming up market-data feed for ${warmup}min before first analysis cycle" }
+                delay(warmup.minutes)
+            }
             while (isActive) {
                 cycleMutex.withLock {
                     runCycleSafe()
@@ -286,10 +293,11 @@ internal class AnalysisCycleWorker(
                 }
             }.awaitAll()
         }.filterNotNull()
-        // Stamp the worker's cycleId onto every result so Phase 3a calibration can
-        // join decision_outcomes → decisions.source_cycle_id → analysis_results.cycle_id.
-        // Providers don't need to know about cycles.
-        val results = rawResults.map { it.copy(cycleId = cycleId) }
+        // Stamp the worker's cycleId AND the analyzed symbol onto every result. cycleId lets
+        // Phase 3a calibration join decision_outcomes → decisions.source_cycle_id →
+        // analysis_results.cycle_id; symbol keeps per-symbol attribution even when a provider
+        // returns no signals (primary_symbol would otherwise be null). Providers stay cycle-agnostic.
+        val results = rawResults.map { it.copy(cycleId = cycleId, symbol = symbol) }
 
         // Persist each result
         for (result in results) {

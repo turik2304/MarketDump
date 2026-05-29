@@ -189,6 +189,8 @@ class DecisionEngineConsensusTest {
         )
         val noAction = result as? DecisionEngineResult.NoAction ?: fail("expected NoAction, got $result")
         assertEquals(SignalDirection.LONG, noAction.consideredDirection)
+        // Must carry the would-be entry price so AnalysisCycleWorker persists the non-action.
+        assertEquals(100.0, noAction.hypotheticalEntryPrice)
     }
 
     @Test
@@ -226,6 +228,8 @@ class DecisionEngineConsensusTest {
         )
         val noAction = result as? DecisionEngineResult.NoAction ?: fail("expected NoAction, got $result")
         assertEquals(SignalDirection.LONG, noAction.consideredDirection)
+        // Confidence-rejected NoAction must still record the would-be entry so it persists to non_actions.
+        assertEquals(100.0, noAction.hypotheticalEntryPrice)
     }
 
     // --- Phase 3a weighted-consensus regression + math (ADR-001 §11.5.2) ---

@@ -63,6 +63,13 @@ internal class PositionReconciler(
 
             // Sync missing positions from exchange → local
             for ((key, bybitPos) in exchangeMap) {
+                // size>0 positions always carry a Buy/Sell side; an empty side here is Bybit
+                // contract drift. Skip to avoid BybitSide.toDirection throwing and isLong("")
+                // silently mis-signing the emergency stop-loss.
+                if (bybitPos.side.isBlank()) {
+                    logger.warn { "Skipping exchange position $key: size>0 but empty side (Bybit contract drift)" }
+                    continue
+                }
                 val localPos = accountState.getOpenPositions().find { it.positionId == key }
                 if (localPos == null) {
                     logger.warn { "Position $key on exchange but not locally — syncing" }

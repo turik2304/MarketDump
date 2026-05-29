@@ -21,7 +21,9 @@ internal class ExposedAnalysisResultRepository : AnalysisResultRepository {
             it[provider] = result.provider
             it[modelId] = result.modelId
             it[timestamp] = result.timestamp
-            it[primarySymbol] = result.signals.firstOrNull()?.symbol
+            // Prefer the analyzed-symbol context (set even when signals is empty); fall back to
+            // the first signal's symbol for older results that predate the stamped field.
+            it[primarySymbol] = result.symbol ?: result.signals.firstOrNull()?.symbol
             it[confidenceScore] = result.confidenceScore
             it[timeHorizon] = result.timeHorizon.name
             it[cycleId] = result.cycleId

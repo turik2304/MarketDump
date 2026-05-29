@@ -7,9 +7,12 @@ import com.marketdump.bybit.client.WsPositionData
 import com.marketdump.bybit.client.WsWalletData
 import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
+import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Instant
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * In-memory cache of Bybit account state populated by private WebSocket events.
@@ -35,6 +38,10 @@ internal class PrivateAccountState {
         val size = data.size.toDoubleOrNull() ?: 0.0
         if (size == 0.0) {
             positions.remove(key)
+        } else if (data.side.isBlank()) {
+            // Bybit sends side="" only on flat (size=0) positions; size>0 with empty side is
+            // contract drift. Skip rather than crash BybitSide.toDirection (which throws on "").
+            logger.warn { "Bybit WS position ${data.symbol} has size=$size but empty side — skipping (contract drift)" }
         } else {
             positions[key] = Position(
                 symbol = data.symbol,
