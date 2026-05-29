@@ -12,6 +12,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -19,6 +21,10 @@ import kotlinx.serialization.json.put
 private val logger = KotlinLogging.logger {}
 private const val MAX_RETRIES = 3
 private const val RECV_WINDOW = 5000L
+
+// Resync the local→Bybit clock offset before signing when the last sync is older than this.
+// Keeps residual skew well under RECV_WINDOW even if the host clock (NTP) drifts.
+private const val TIME_RESYNC_INTERVAL_MS = 5 * 60 * 1000L
 
 /**
  * HTTP client for Bybit REST API v5.
@@ -42,6 +48,14 @@ internal class BybitRestClient(
     private val baseUrl = BybitEndpoints.restBaseUrl(credentials.mode)
     // Strict, fail-fast: drop unknown keys, but throw on a missing/null/wrong-typed MODELED field.
     private val json = Json { ignoreUnknownKeys = true }
+
+    // Local→Bybit clock offset (ms): a signed request's X-BAPI-TIMESTAMP = System.currentTimeMillis() + clockOffsetMs.
+    // Bybit rejects a signed request whose timestamp is >recvWindow off its server clock with retCode 10002,
+    // which silently breaks every private call (positions, closed-PnL, order placement) when the host clock
+    // drifts (e.g. NTP not running). We sync to Bybit server time so signing survives drift. See [ensureClockSynced].
+    @Volatile private var clockOffsetMs: Long = 0L
+    @Volatile private var lastTimeSyncMs: Long = 0L
+    private val timeSyncMutex = Mutex()
 
     // --- Public endpoints (no auth) ---
 
@@ -174,8 +188,33 @@ internal class BybitRestClient(
         }
     }
 
+    /**
+     * Keep [clockOffsetMs] fresh before signing. Bybit rejects a signed request whose X-BAPI-TIMESTAMP
+     * is more than recvWindow (5s) from its server clock with retCode 10002, silently breaking every
+     * private call when the host clock drifts. We sync to Bybit server time (`/v5/market/time`, public &
+     * unsigned) lazily before the first signed call and refresh every [TIME_RESYNC_INTERVAL_MS]. A sync
+     * failure keeps the last known offset and is retried on the next call — it never throws, so a flaky
+     * time endpoint can't block trading.
+     */
+    private suspend fun ensureClockSynced() {
+        if (lastTimeSyncMs != 0L && System.currentTimeMillis() - lastTimeSyncMs < TIME_RESYNC_INTERVAL_MS) return
+        timeSyncMutex.withLock {
+            // Re-check inside the lock: another coroutine may have synced while we waited.
+            if (lastTimeSyncMs != 0L && System.currentTimeMillis() - lastTimeSyncMs < TIME_RESYNC_INTERVAL_MS) return@withLock
+            runCatching {
+                val ack = json.decodeFromString<BybitAckResponse>(publicGet("/v5/market/time"))
+                clockOffsetMs = ack.time - System.currentTimeMillis()
+                lastTimeSyncMs = System.currentTimeMillis()
+                logger.info { "Bybit server-time synced: offset=${clockOffsetMs}ms (recvWindow=${RECV_WINDOW}ms)" }
+            }.onFailure {
+                logger.warn { "Bybit server-time sync failed (keeping offset=${clockOffsetMs}ms): ${it.message}" }
+            }
+        }
+    }
+
     private suspend fun privateGet(path: String): String {
-        val timestamp = System.currentTimeMillis()
+        ensureClockSynced()
+        val timestamp = System.currentTimeMillis() + clockOffsetMs
         val queryString = path.substringAfter("?", "")
         val signature = BybitAuthSigner.signRest(timestamp, apiKey, secretKey, RECV_WINDOW, queryString)
 
@@ -190,7 +229,8 @@ internal class BybitRestClient(
     }
 
     private suspend fun privatePost(path: String, body: String): String {
-        val timestamp = System.currentTimeMillis()
+        ensureClockSynced()
+        val timestamp = System.currentTimeMillis() + clockOffsetMs
         val signature = BybitAuthSigner.signRest(timestamp, apiKey, secretKey, RECV_WINDOW, body)
 
         return httpClient.post("$baseUrl$path") {
