@@ -40,6 +40,7 @@ internal class BybitRestClient(
     private val apiKey = credentials.apiKey
     private val secretKey = credentials.secretKey
     private val baseUrl = BybitEndpoints.restBaseUrl(credentials.mode)
+    // Strict, fail-fast: drop unknown keys, but throw on a missing/null/wrong-typed MODELED field.
     private val json = Json { ignoreUnknownKeys = true }
 
     // --- Public endpoints (no auth) ---

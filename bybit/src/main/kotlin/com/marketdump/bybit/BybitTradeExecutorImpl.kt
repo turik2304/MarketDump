@@ -147,7 +147,8 @@ internal class BybitTradeExecutorImpl(
                     createdTime = Instant.fromEpochMilliseconds(createdMs),
                     updatedTime = Instant.fromEpochMilliseconds(updatedMs),
                     execType = item.execType,
-                    orderLinkId = item.orderLinkId.takeIf { it.isNotBlank() },
+                    // v5 /v5/position/closed-pnl does not return orderLinkId.
+                    orderLinkId = null,
                 )
             }
         } catch (e: Exception) {
