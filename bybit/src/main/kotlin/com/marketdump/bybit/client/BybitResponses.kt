@@ -223,16 +223,18 @@ internal data class WsLiquidationMessage(
     val topic: String,
     val type: String,
     val ts: Long,
-    val data: WsLiquidationData,
+    val data: List<WsAllLiquidationData>,
 )
 
+// Bybit v5 `allLiquidation.{symbol}` payload: `data` is an ARRAY of liquidations with
+// short keys (the deprecated `liquidation.{symbol}` sent a single object instead).
 @Serializable
-internal data class WsLiquidationData(
-    val price: String,
-    val side: String,
-    val size: String,
-    val symbol: String,
-    val updatedTime: Long,
+internal data class WsAllLiquidationData(
+    @SerialName("T") val liqTime: Long = 0,
+    @SerialName("s") val symbol: String = "",
+    @SerialName("S") val side: String = "",
+    @SerialName("v") val size: String = "",
+    @SerialName("p") val price: String = "",
 )
 
 // --- Private WS DTOs ---

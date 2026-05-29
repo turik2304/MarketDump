@@ -4,11 +4,13 @@ import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 
 private val logger = KotlinLogging.logger {}
@@ -27,14 +29,20 @@ internal class PipelineCoordinator(
 
         var started = 0
         for (collector in collectors) {
+            // Attach the forwarding subscription to the collector's SharedFlow BEFORE start():
+            // a collector that emits immediately on start (e.g. Bybit's WS on connect) would
+            // otherwise drop early events to a flow with no subscriber. onSubscription fires
+            // once the subscriber is registered, so we await it before starting.
+            val subscribed = CompletableDeferred<Unit>()
             val job = scope.launch {
-                collector.events().collect { event ->
-                    eventBus.publish(event)
-                }
+                collector.events()
+                    .onSubscription { subscribed.complete(Unit) }
+                    .collect { event -> eventBus.publish(event) }
             }
             forwardingJobs.add(job)
 
             try {
+                subscribed.await()
                 collector.start()
                 started++
                 logger.info { "Collector ${collector.source} started" }

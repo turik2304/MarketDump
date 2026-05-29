@@ -1,8 +1,8 @@
 package com.marketdump.bybit.market
 
 import com.marketdump.bybit.client.BybitLinearTicker
+import com.marketdump.bybit.client.WsAllLiquidationData
 import com.marketdump.bybit.client.WsKlineData
-import com.marketdump.bybit.client.WsLiquidationData
 import com.marketdump.core.model.DataSource
 import com.marketdump.core.model.MarketEvent
 import kotlin.time.Instant
@@ -56,10 +56,10 @@ internal object PublicEventMapper {
             confirmed = kline.confirm,
         )
 
-    fun liquidationToEvent(liq: WsLiquidationData, ts: Long): MarketEvent.LiquidationEvent =
+    fun liquidationToEvent(liq: WsAllLiquidationData, ts: Long): MarketEvent.LiquidationEvent =
         MarketEvent.LiquidationEvent(
-            id = "bybit_liq_${liq.symbol}_$ts",
-            timestamp = Instant.fromEpochMilliseconds(ts),
+            id = "bybit_liq_${liq.symbol}_${liq.liqTime}_${liq.price}",
+            timestamp = Instant.fromEpochMilliseconds(if (liq.liqTime > 0) liq.liqTime else ts),
             source = DataSource.BYBIT,
             symbol = liq.symbol,
             side = liq.side,

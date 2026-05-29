@@ -114,9 +114,11 @@ internal class BybitCollectorImpl(
                     _events.emit(PublicEventMapper.klineToCandleUpdate(kline, symbol, msg.ts))
                 }
             }
-            topic.startsWith("liquidation.") -> {
+            topic.startsWith("allLiquidation.") -> {
                 val msg = json.decodeFromString<WsLiquidationMessage>(raw)
-                _events.emit(PublicEventMapper.liquidationToEvent(msg.data, msg.ts))
+                for (liq in msg.data) {
+                    _events.emit(PublicEventMapper.liquidationToEvent(liq, msg.ts))
+                }
             }
             topic == "position" -> {
                 val msg = json.decodeFromString<WsPositionMessage>(raw)

@@ -28,8 +28,8 @@ class SubscriptionPlanTest {
         val topics = plan.publicTopics()
         assertEquals(8, topics.size)
         assertTrue(topics.containsAll(listOf(
-            "kline.60.BTCUSDT", "kline.240.BTCUSDT", "tickers.BTCUSDT", "liquidation.BTCUSDT",
-            "kline.60.ETHUSDT", "kline.240.ETHUSDT", "tickers.ETHUSDT", "liquidation.ETHUSDT",
+            "kline.60.BTCUSDT", "kline.240.BTCUSDT", "tickers.BTCUSDT", "allLiquidation.BTCUSDT",
+            "kline.60.ETHUSDT", "kline.240.ETHUSDT", "tickers.ETHUSDT", "allLiquidation.ETHUSDT",
         )))
     }
 
@@ -39,12 +39,12 @@ class SubscriptionPlanTest {
         val topics = plan.publicTopics()
         assertEquals(5, topics.size)
         assertTrue(topics.containsAll(listOf(
-            "kline.60.BTCUSDT", "kline.240.BTCUSDT", "tickers.BTCUSDT", "liquidation.BTCUSDT",
+            "kline.60.BTCUSDT", "kline.240.BTCUSDT", "tickers.BTCUSDT", "allLiquidation.BTCUSDT",
             "tickers.SOLUSDT",
         )))
         // TIER_2 must NOT get kline/liquidation topics
         assertTrue(topics.none { it.startsWith("kline.") && it.endsWith(".SOLUSDT") })
-        assertTrue(topics.none { it.startsWith("liquidation.SOLUSDT") })
+        assertTrue(topics.none { it.startsWith("allLiquidation.SOLUSDT") })
     }
 
     @Test

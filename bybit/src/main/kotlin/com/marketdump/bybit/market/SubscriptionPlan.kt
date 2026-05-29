@@ -31,7 +31,8 @@ internal class SubscriptionPlan(private val tradingUniverse: TradingUniverse) {
             add("kline.60.${asset.tradingSymbol}")
             add("kline.240.${asset.tradingSymbol}")
             add("tickers.${asset.tradingSymbol}")
-            add("liquidation.${asset.tradingSymbol}")
+            // Bybit v5 deprecated `liquidation.{symbol}` in favour of `allLiquidation.{symbol}`.
+            add("allLiquidation.${asset.tradingSymbol}")
         }
         for (asset in secondary) {
             add("tickers.${asset.tradingSymbol}")

@@ -13,6 +13,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import kotlin.math.min
 
 private val logger = KotlinLogging.logger {}
@@ -43,6 +44,7 @@ internal class BybitWsClient(
     private val apiKey = credentials.apiKey
     private val secretKey = credentials.secretKey
     private val messageChannel = Channel<String>(capacity = 1024)
+    private val json = Json { ignoreUnknownKeys = true }
     private var publicJob: Job? = null
     private var privateJob: Job? = null
 
@@ -92,8 +94,12 @@ internal class BybitWsClient(
                         }
                     }
 
-                    val subscribeMsg = """{"op":"subscribe","args":[${topics.joinToString(",") { "\"$it\"" }}]}"""
-                    send(subscribeMsg)
+                    // Subscribe per-topic so one invalid/deprecated topic can't make Bybit
+                    // reject the whole batch, and so each ack/rejection is individually visible.
+                    for (topic in topics) {
+                        send("""{"op":"subscribe","args":["$topic"]}""")
+                    }
+                    logger.info { "Sent ${topics.size} subscribe request(s) to $url" }
 
                     // Reset failure count only after successful connection + auth + subscribe
                     consecutiveFailures = 0
@@ -110,11 +116,25 @@ internal class BybitWsClient(
                         }
                     }
 
+                    var received = 0L
                     try {
                         for (frame in incoming) {
-                            if (frame is Frame.Text) {
-                                val text = frame.readText()
-                                if (!text.contains("\"op\":\"pong\"") && !text.contains("\"op\":\"subscribe\"")) {
+                            if (frame !is Frame.Text) continue
+                            val text = frame.readText()
+                            when {
+                                text.contains("\"op\":\"pong\"") || text.contains("\"ret_msg\":\"pong\"") -> Unit // heartbeat
+                                text.contains("\"op\":\"subscribe\"") -> {
+                                    // Don't swallow: a success:false here (e.g. an invalid/deprecated
+                                    // topic) is the difference between a live feed and silent zero data.
+                                    val ack = runCatching { json.decodeFromString<WsFrame>(text) }.getOrNull()
+                                    if (ack?.success == false) {
+                                        logger.error { "Bybit subscribe REJECTED on $url: $text" }
+                                    } else {
+                                        logger.info { "Bybit subscribe ack on $url: $text" }
+                                    }
+                                }
+                                else -> {
+                                    if (received++ == 0L) logger.info { "First market-data frame received on $url" }
                                     messageChannel.send(text)
                                 }
                             }
