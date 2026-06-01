@@ -2,6 +2,7 @@ package com.marketdump.storage.repository
 
 import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.MarketEventType
 import com.marketdump.storage.dbQuery
 import com.marketdump.storage.table.MarketEventsTable
 import kotlinx.serialization.encodeToString
@@ -56,6 +57,25 @@ internal class ExposedMarketEventRepository : MarketEventRepository {
             }
         }
         query.orderBy(MarketEventsTable.timestamp, SortOrder.DESC)
+            .limit(limit)
+            .map { json.decodeFromString<MarketEvent>(it[MarketEventsTable.payload]) }
+    }
+
+    override suspend fun findRecentByType(
+        symbol: String,
+        eventType: MarketEventType,
+        limit: Int,
+    ): List<MarketEvent> = dbQuery {
+        MarketEventsTable.selectAll()
+            .where {
+                (MarketEventsTable.eventType eq eventType.wire) and
+                    ((MarketEventsTable.symbol eq symbol) or
+                        (MarketEventsTable.symbols eq symbol) or
+                        (MarketEventsTable.symbols like "$symbol,%") or
+                        (MarketEventsTable.symbols like "%,$symbol,%") or
+                        (MarketEventsTable.symbols like "%,$symbol"))
+            }
+            .orderBy(MarketEventsTable.timestamp, SortOrder.DESC)
             .limit(limit)
             .map { json.decodeFromString<MarketEvent>(it[MarketEventsTable.payload]) }
     }

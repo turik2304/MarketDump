@@ -7,7 +7,6 @@ import com.marketdump.core.api.AnalysisResultRepository
 import com.marketdump.core.api.DecisionEngine
 import com.marketdump.core.api.DecisionEngineResult
 import com.marketdump.core.api.DecisionRepository
-import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
@@ -20,8 +19,6 @@ import com.marketdump.core.model.DecisionContext
 import com.marketdump.core.model.ExecutionStatus
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.NonActionRecord
-import com.marketdump.core.model.PortfolioBalance
-import com.marketdump.core.model.Position
 import com.marketdump.core.model.TradingDecision
 import com.marketdump.core.model.telemetry.EventType
 import com.marketdump.core.model.telemetry.Severity
@@ -67,7 +64,7 @@ internal class AnalysisCycleWorker(
     private val decisionEngine: DecisionEngine,
     private val tradeExecutor: TradeExecutor,
     private val riskManager: RiskManager,
-    private val marketEventRepo: MarketEventRepository,
+    private val analysisContextBuilder: AnalysisContextBuilder,
     private val analysisResultRepo: AnalysisResultRepository,
     private val decisionRepo: DecisionRepository,
     private val nonActionRepo: NonActionRepository,
@@ -211,13 +208,16 @@ internal class AnalysisCycleWorker(
                     // analyze even when a position is open so reversal/regime-shift
                     // signals are captured in analysis_results and non_actions for
                     // future PositionManager (ADR-003 §11.2, Phase 1b).
-                    val events = marketEventRepo.findRecent(symbol, limit = 200)
-                    if (events.isEmpty()) {
-                        logger.debug { "Skipping $symbol — no recent events" }
+                    val inputs = analysisContextBuilder.build(symbol, openPositions, balance, fallbacks, cycleId)
+                    // Skip only when the symbol is genuinely data-empty. Unlike the old 200-tick
+                    // gate, a symbol with klines (or even just a known price) but no raw tick rows
+                    // is still analyzed — that flat-tick gate was the context-starvation bug.
+                    if (!inputs.hasMarketData) {
+                        logger.debug { "Skipping $symbol — no market data (candles, price, or curated events)" }
                         return@withContext
                     }
 
-                    val (results, successes) = analyzeSymbol(symbol, events, openPositions, balance, fallbacks, cycleId)
+                    val (results, successes) = analyzeSymbol(symbol, inputs.context, cycleId)
                     totalProviderSuccesses += successes
 
                     if (results.isEmpty()) return@withContext
@@ -225,7 +225,7 @@ internal class AnalysisCycleWorker(
                     val decisionContext = DecisionContext(
                         symbol = symbol,
                         analysisResults = results,
-                        latestEvents = events,
+                        latestEvents = inputs.decisionEvents,
                         portfolioBalance = balance,
                         openPositions = openPositions,
                         autonomyPhase = config.operatingPhase,
@@ -260,23 +260,9 @@ internal class AnalysisCycleWorker(
 
     private suspend fun analyzeSymbol(
         symbol: String,
-        events: List<com.marketdump.core.model.MarketEvent>,
-        openPositions: List<Position>,
-        balance: PortfolioBalance,
-        fallbacks: List<com.marketdump.core.model.FallbackState>,
+        context: AnalysisContext,
         cycleId: String,
     ): Pair<List<AnalysisResult>, Int> {
-        val context = AnalysisContext(
-            symbol = symbol,
-            timestamp = Clock.System.now(),
-            recentEvents = events,
-            openPositions = openPositions,
-            portfolioBalance = balance,
-            autonomyPhase = config.operatingPhase,
-            activeFallbacks = fallbacks,
-            cycleId = cycleId,
-        )
-
         // Bug 2 fix: was `scope.async { providers.map { scope.async { ... } } }`.
         // The outer scope.async launched from the long-lived worker scope, dropping
         // MDC (cycleId, symbol) set by the surrounding LoggingContext.withContext.

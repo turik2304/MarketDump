@@ -20,6 +20,7 @@ dependencies {
 
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.ktor.client.mock)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.12.3")
 }
 

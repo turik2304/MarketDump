@@ -15,6 +15,7 @@ import com.marketdump.core.model.ExitReason
 import com.marketdump.core.model.FallbackState
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.MarketEventType
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
@@ -105,6 +106,11 @@ class OutcomeReconciliationWorkerTest {
         override suspend fun save(event: MarketEvent) = Unit
         override suspend fun saveAll(events: List<MarketEvent>) = Unit
         override suspend fun findRecent(symbol: String?, limit: Int): List<MarketEvent> = events
+        override suspend fun findRecentByType(
+            symbol: String,
+            eventType: MarketEventType,
+            limit: Int,
+        ): List<MarketEvent> = events.filter { it.matchesType(eventType) }.take(limit)
         override suspend fun findBetween(
             symbol: String,
             from: Instant,

@@ -26,6 +26,10 @@ private const val RECV_WINDOW = 5000L
 // Keeps residual skew well under RECV_WINDOW even if the host clock (NTP) drifts.
 private const val TIME_RESYNC_INTERVAL_MS = 5 * 60 * 1000L
 
+// Bybit retCode for "invalid timestamp / recv_window" — a gateway-level pre-execution rejection
+// (no order is placed), so it is safe to force-resync the clock and retry the signed call once.
+private const val RET_CODE_TIMESTAMP = 10002
+
 /**
  * HTTP client for Bybit REST API v5.
  *
@@ -34,7 +38,9 @@ private const val TIME_RESYNC_INTERVAL_MS = 5 * 60 * 1000L
  *
  * All responses are parsed and validated — [BybitApiException] is thrown on non-zero retCode.
  * Transient failures (network, 5xx) are retried with exponential backoff (max 3 attempts).
- * Order creation is never retried automatically to prevent duplicate orders.
+ * Order creation is never retried on network/timeout errors (to prevent duplicate orders); the only
+ * automatic retry is a single resend of the byte-identical body after a clock-skew 10002, which
+ * Bybit rejects pre-execution and dedups by orderLinkId.
  *
  * @param credentials Mode-selected API key pair; [BybitApiCredentials.mode] controls the base URL
  *   (Demo api-demo.bybit.com vs Production api.bybit.com).
@@ -196,11 +202,12 @@ internal class BybitRestClient(
      * failure keeps the last known offset and is retried on the next call — it never throws, so a flaky
      * time endpoint can't block trading.
      */
-    private suspend fun ensureClockSynced() {
-        if (lastTimeSyncMs != 0L && System.currentTimeMillis() - lastTimeSyncMs < TIME_RESYNC_INTERVAL_MS) return
+    private suspend fun ensureClockSynced(force: Boolean = false) {
+        if (!force && lastTimeSyncMs != 0L && System.currentTimeMillis() - lastTimeSyncMs < TIME_RESYNC_INTERVAL_MS) return
         timeSyncMutex.withLock {
             // Re-check inside the lock: another coroutine may have synced while we waited.
-            if (lastTimeSyncMs != 0L && System.currentTimeMillis() - lastTimeSyncMs < TIME_RESYNC_INTERVAL_MS) return@withLock
+            // A forced resync (after a 10002) always refreshes, bypassing the throttle.
+            if (!force && lastTimeSyncMs != 0L && System.currentTimeMillis() - lastTimeSyncMs < TIME_RESYNC_INTERVAL_MS) return@withLock
             runCatching {
                 val ack = json.decodeFromString<BybitAckResponse>(publicGet("/v5/market/time"))
                 clockOffsetMs = ack.time - System.currentTimeMillis()
@@ -213,35 +220,65 @@ internal class BybitRestClient(
     }
 
     private suspend fun privateGet(path: String): String {
-        ensureClockSynced()
-        val timestamp = System.currentTimeMillis() + clockOffsetMs
         val queryString = path.substringAfter("?", "")
-        val signature = BybitAuthSigner.signRest(timestamp, apiKey, secretKey, RECV_WINDOW, queryString)
+        return executeSigned(queryString) { timestamp, signature ->
+            retryOnTransient {
+                httpClient.get("$baseUrl$path") {
+                    header("X-BAPI-API-KEY", apiKey)
+                    header("X-BAPI-TIMESTAMP", timestamp.toString())
+                    header("X-BAPI-SIGN", signature)
+                    header("X-BAPI-RECV-WINDOW", RECV_WINDOW.toString())
+                }.bodyAsText()
+            }
+        }
+    }
 
-        return retryOnTransient {
-            httpClient.get("$baseUrl$path") {
+    private suspend fun privatePost(path: String, body: String): String =
+        // No network/timeout retry here (would risk duplicate orders); executeSigned only re-sends
+        // the SAME body once on a clock-skew 10002, recomputing just the timestamp + signature.
+        executeSigned(body) { timestamp, signature ->
+            httpClient.post("$baseUrl$path") {
+                contentType(ContentType.Application.Json)
                 header("X-BAPI-API-KEY", apiKey)
                 header("X-BAPI-TIMESTAMP", timestamp.toString())
                 header("X-BAPI-SIGN", signature)
                 header("X-BAPI-RECV-WINDOW", RECV_WINDOW.toString())
+                setBody(body)
             }.bodyAsText()
         }
-    }
 
-    private suspend fun privatePost(path: String, body: String): String {
+    /**
+     * Run a signed request, recomputing the timestamp + signature on EACH attempt. If the response
+     * carries the clock-skew [RET_CODE_TIMESTAMP] (10002), force-resync the clock and retry exactly
+     * once. [payloadForSign] (GET query string / POST body) is identical across attempts, so a
+     * retried order resends a byte-identical body — Bybit dedups by orderLinkId (no double-order).
+     */
+    private suspend fun executeSigned(
+        payloadForSign: String,
+        block: suspend (timestamp: Long, signature: String) -> String,
+    ): String {
         ensureClockSynced()
-        val timestamp = System.currentTimeMillis() + clockOffsetMs
-        val signature = BybitAuthSigner.signRest(timestamp, apiKey, secretKey, RECV_WINDOW, body)
+        val body = signAndRun(payloadForSign, block)
+        if (!isClockSkewError(body)) return body
 
-        return httpClient.post("$baseUrl$path") {
-            contentType(ContentType.Application.Json)
-            header("X-BAPI-API-KEY", apiKey)
-            header("X-BAPI-TIMESTAMP", timestamp.toString())
-            header("X-BAPI-SIGN", signature)
-            header("X-BAPI-RECV-WINDOW", RECV_WINDOW.toString())
-            setBody(body)
-        }.bodyAsText()
+        logger.warn { "Bybit signed request rejected with $RET_CODE_TIMESTAMP (clock skew); force-resyncing and retrying once" }
+        ensureClockSynced(force = true)
+        return signAndRun(payloadForSign, block)
     }
+
+    private suspend fun signAndRun(
+        payloadForSign: String,
+        block: suspend (timestamp: Long, signature: String) -> String,
+    ): String {
+        val timestamp = System.currentTimeMillis() + clockOffsetMs
+        val signature = BybitAuthSigner.signRest(timestamp, apiKey, secretKey, RECV_WINDOW, payloadForSign)
+        return block(timestamp, signature)
+    }
+
+    /** True when [body] decodes to a Bybit ack carrying the clock-skew retCode. Never throws. */
+    private fun isClockSkewError(body: String): Boolean =
+        runCatching { json.decodeFromString<BybitAckResponse>(body).retCode == RET_CODE_TIMESTAMP }
+            .getOrDefault(false)
 
     private suspend fun <T> retryOnTransient(block: suspend () -> T): T {
         var lastException: Exception? = null

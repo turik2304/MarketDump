@@ -56,6 +56,10 @@ data class AnalysisContext(
     val activeFallbacks: List<FallbackState> = emptyList(),
     val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
     val cycleId: String? = null,
+    // On-demand market snapshot (multi-timeframe candles + local structure + curated
+    // per-type windows) assembled by AnalysisContextBuilder at analysis time. Additive
+    // and defaulted so existing constructors/tests still compile.
+    val marketSnapshot: AnalysisMarketSnapshot? = null,
 )
 
 /**

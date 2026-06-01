@@ -68,6 +68,7 @@ val santimentModule = module {
             signalDetector = get(),
             tradingUniverse = getOrNull<TradingUniverse>() ?: StaticTradingUniverse,
             telemetry = getOrNull<TelemetryEmitter>(named("santimentTelemetry")),
+            quotaState = get<SantimentQuotaState>(),
         )
     }
 

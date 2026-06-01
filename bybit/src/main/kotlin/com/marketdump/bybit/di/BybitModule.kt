@@ -6,9 +6,11 @@ import com.marketdump.bybit.client.BybitRestClient
 import com.marketdump.bybit.client.BybitWsClient
 import com.marketdump.bybit.execution.PositionReconciler
 import com.marketdump.bybit.execution.PrivateAccountState
+import com.marketdump.bybit.market.BybitKlineProvider
 import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.bybit.market.SubscriptionPlan
 import com.marketdump.core.api.DataCollector
+import com.marketdump.core.api.KlineProvider
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.ApiKeys
@@ -83,4 +85,6 @@ val bybitModule = module {
     single<DataCollector>(named("bybit")) { get<BybitCollectorImpl>() }
 
     single<TradeExecutor>(named("bybit")) { get<BybitTradeExecutorImpl>() }
+
+    single<KlineProvider>(named("bybit")) { BybitKlineProvider(get()) }
 }

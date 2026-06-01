@@ -42,7 +42,7 @@ class SantimentCollectorImplTest {
             calibrationRepo = null,
             config = AppConfig.DEFAULT,
         )
-        return SantimentCollectorImpl(detector, universe, telemetry, now)
+        return SantimentCollectorImpl(detector, universe, telemetry, now = now)
     }
 
     private fun metricData(metric: String, slug: String, value: Double): SantimentMetricData =

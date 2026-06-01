@@ -7,6 +7,7 @@ import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.FallbackState
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.MarketEventType
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.TradingDecision
 import com.marketdump.core.model.telemetry.Severity
@@ -21,6 +22,20 @@ interface MarketEventRepository {
     suspend fun save(event: MarketEvent)
     suspend fun saveAll(events: List<MarketEvent>)
     suspend fun findRecent(symbol: String? = null, limit: Int = 100): List<MarketEvent>
+
+    /**
+     * Most recent [limit] events of [eventType] for [symbol], DESC by timestamp.
+     * Uses the same symbol / news-symbol matching as [findRecent] but filters by
+     * stored `event_type`, so the analysis builder can pull curated per-type
+     * windows (latest price, recent derivatives/liquidations/on-chain) instead of
+     * one flat tick dump in which sparse candles get displaced.
+     */
+    suspend fun findRecentByType(
+        symbol: String,
+        eventType: MarketEventType,
+        limit: Int = 100,
+    ): List<MarketEvent>
+
     suspend fun findBetween(
         symbol: String,
         from: Instant,

@@ -6,6 +6,7 @@ import com.marketdump.core.api.AnalysisResultRepository
 import com.marketdump.core.api.DecisionEngine
 import com.marketdump.core.api.DecisionEngineResult
 import com.marketdump.core.api.DecisionRepository
+import com.marketdump.core.api.KlineProvider
 import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.api.RiskManager
@@ -25,6 +26,7 @@ import com.marketdump.core.model.ExecutionStatus
 import com.marketdump.core.model.FallbackState
 import com.marketdump.core.model.FallbackTrigger
 import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.MarketEventType
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
@@ -149,12 +151,29 @@ class AnalysisCycleWorkerTest {
         override suspend fun save(event: MarketEvent) = Unit
         override suspend fun saveAll(events: List<MarketEvent>) = Unit
         override suspend fun findRecent(symbol: String?, limit: Int): List<MarketEvent> = events
+        override suspend fun findRecentByType(
+            symbol: String,
+            eventType: MarketEventType,
+            limit: Int,
+        ): List<MarketEvent> = events.filter { it.matchesType(eventType) }.take(limit)
         override suspend fun findBetween(
             symbol: String,
             from: Instant,
             to: Instant,
             limit: Int,
         ): List<MarketEvent> = events.filter { it.timestamp in from..to }
+    }
+
+    /** Test [KlineProvider] returning a fixed candle list for every requested interval. */
+    private class FakeKlineProvider(
+        private val candles: List<MarketEvent.CandleUpdate> = emptyList(),
+    ) : KlineProvider {
+        override suspend fun getKlines(
+            symbol: String,
+            interval: String,
+            limit: Int,
+            category: String,
+        ): List<MarketEvent.CandleUpdate> = candles
     }
 
     private class CountingAnalysisRepo : AnalysisResultRepository {
@@ -217,7 +236,7 @@ class AnalysisCycleWorkerTest {
         decisionEngine = NoActionDecisionEngine(),
         tradeExecutor = FakeTradeExecutor(),
         riskManager = risk,
-        marketEventRepo = events,
+        analysisContextBuilder = AnalysisContextBuilder(events, FakeKlineProvider(), config()),
         analysisResultRepo = analysis,
         decisionRepo = noopDecisionRepo,
         nonActionRepo = noopNonActionRepo,
@@ -371,7 +390,7 @@ class AnalysisCycleWorkerTest {
                 decisionEngine = NoActionDecisionEngine(),
                 tradeExecutor = FakeTradeExecutor(),
                 riskManager = risk,
-                marketEventRepo = StaticEventsRepo(listOf(priceEvent())),
+                analysisContextBuilder = AnalysisContextBuilder(StaticEventsRepo(listOf(priceEvent())), FakeKlineProvider(), config()),
                 analysisResultRepo = analysis,
                 decisionRepo = noopDecisionRepo,
                 nonActionRepo = noopNonActionRepo,
@@ -411,7 +430,7 @@ class AnalysisCycleWorkerTest {
                 decisionEngine = NoActionDecisionEngine(),
                 tradeExecutor = ZeroEquityExecutor(),   // forces zero-equity skip
                 riskManager = RecordingRiskManager(),
-                marketEventRepo = StaticEventsRepo(emptyList()),
+                analysisContextBuilder = AnalysisContextBuilder(StaticEventsRepo(emptyList()), FakeKlineProvider(), config()),
                 analysisResultRepo = CountingAnalysisRepo(),
                 decisionRepo = noopDecisionRepo,
                 nonActionRepo = noopNonActionRepo,

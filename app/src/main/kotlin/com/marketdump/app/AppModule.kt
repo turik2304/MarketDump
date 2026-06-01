@@ -5,6 +5,7 @@ import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.api.DataCollector
 import com.marketdump.core.api.EventBus
+import com.marketdump.core.api.KlineProvider
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.core.api.TelemetryEventRepository
@@ -92,6 +93,14 @@ val appModule = module {
     single { MarketEventPersistenceWorker(get(), get(), get(), telemetry = get(), config = get()) }
 
     single {
+        AnalysisContextBuilder(
+            marketEventRepo = get(),
+            klineProvider = get<KlineProvider>(named("bybit")),
+            config = get(),
+        )
+    }
+
+    single {
         AnalysisCycleWorker(
             config = get(),
             tradingUniverse = get(),
@@ -99,7 +108,7 @@ val appModule = module {
             decisionEngine = get(),
             tradeExecutor = get<TradeExecutor>(named("bybit")),
             riskManager = get(),
-            marketEventRepo = get(),
+            analysisContextBuilder = get(),
             analysisResultRepo = get(),
             decisionRepo = get(),
             nonActionRepo = get(),

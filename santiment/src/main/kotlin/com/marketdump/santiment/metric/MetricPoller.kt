@@ -10,6 +10,9 @@ import com.marketdump.santiment.client.SantimentMetricData
 import com.marketdump.santiment.client.SantimentRateLimitException
 import com.marketdump.santiment.client.metricSlugKey
 import io.github.oshai.kotlinlogging.KotlinLogging
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -22,6 +25,7 @@ internal class MetricPoller(
     private val cache: MetricCache,
     private val tradingUniverse: TradingUniverse,
     private val quotaState: SantimentQuotaState? = null,
+    private val now: () -> Instant = { Clock.System.now() },
     private val onMetricsReceived: suspend (slug: String, metrics: List<SantimentMetricData>, isStale: Boolean, pollCadenceMs: Long) -> Unit,
 ) {
     private val jobs = mutableListOf<Job>()
@@ -63,7 +67,26 @@ internal class MetricPoller(
         return frequency.intervalMs
     }
 
+    /**
+     * Remaining global cooldown if the client observed a Retry-After that has not elapsed yet.
+     * Null when there is no quota state, no Retry-After, or the window has already passed.
+     */
+    private fun quotaPauseRemaining(): Duration? {
+        val snap = quotaState?.snapshot() ?: return null
+        val retryAfter = snap.retryAfter ?: return null
+        val observedAt = snap.updatedAt ?: return null
+        val remaining = retryAfter - (now() - observedAt)
+        return remaining.takeIf { it.isPositive() }
+    }
+
     private suspend fun pollOnce(frequency: PollingFrequency) {
+        // Global quota cooldown: when the client observed a Retry-After, every frequency loop
+        // pauses until it elapses instead of hammering an exhausted quota (the loop re-delays and
+        // retries next cycle). Shared quotaState makes this global across frequencies.
+        quotaPauseRemaining()?.let { pause ->
+            logger.warn { "Santiment quota cooldown active (~${pause.inWholeSeconds}s remaining); skipping $frequency poll cycle" }
+            return
+        }
         // Cadence is read at each dispatch point below (not captured once up front): a HOURLY
         // response can flip soft-degrade mid-poll via quota headers, and the freshness TTL must
         // match the interval until the NEXT refresh, which `currentIntervalFor` reflects post-fetch.
@@ -71,7 +94,8 @@ internal class MetricPoller(
         // cadence for that one cycle (self-corrects next cycle; soft-degrade is a monthly latch).
         val metrics = MetricRegistry.metricsByFrequency(frequency)
 
-        for (asset in tradingUniverse.activeAssets()) {
+        val assets = tradingUniverse.activeAssets()
+        for ((assetIndex, asset) in assets.withIndex()) {
             val assetMetrics = metrics.filter { !(it.tier2Excluded && asset.tier == AssetTier.TIER_2) }
             if (assetMetrics.isEmpty()) continue
 
@@ -135,11 +159,18 @@ internal class MetricPoller(
                     onMetricsReceived(asset.santimentSlug, staleCustomData, true, currentIntervalFor(frequency))
                 }
             } catch (e: SantimentRateLimitException) {
-                // 429 is a global quota signal — burning the remaining assets in
-                // this cycle would just push more requests Santiment will reject.
-                // Emit stale for this asset, abort the rest of the cycle.
-                logger.warn { "Santiment quota exhausted; aborting $frequency poll cycle for remaining assets" }
-                emitStaleData(asset.santimentSlug, assetMetrics, currentIntervalFor(frequency))
+                // 429 is a global quota signal — burning the remaining assets in this cycle would
+                // just push more requests Santiment will reject. Emit stale (last-good) for the
+                // current asset AND every asset not yet polled this cycle so the collector keeps
+                // evaluating on degraded data instead of going dark, then abort the cycle.
+                val remaining = assets.drop(assetIndex)
+                logger.warn { "Santiment quota exhausted; emitting stale for ${remaining.size} remaining assets and aborting $frequency poll cycle" }
+                for (pending in remaining) {
+                    val pendingMetrics = metrics.filter { !(it.tier2Excluded && pending.tier == AssetTier.TIER_2) }
+                    if (pendingMetrics.isNotEmpty()) {
+                        emitStaleData(pending.santimentSlug, pendingMetrics, currentIntervalFor(frequency))
+                    }
+                }
                 cache.evictExpired()
                 return
             } catch (e: CircuitOpenException) {

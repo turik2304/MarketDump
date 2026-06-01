@@ -1,6 +1,7 @@
 package com.marketdump.santiment
 
 import com.marketdump.core.api.DataCollector
+import com.marketdump.core.api.SantimentQuotaState
 import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.core.model.DataSource
@@ -34,6 +35,12 @@ private val UNMAPPED_DEDUP_WINDOW = 1.hours
 // acting on far-stale last-known values.
 private const val STALE_MULTIPLIER = 2L
 
+// During quota pressure the freshness window widens so degraded-but-recent metrics keep feeding
+// signal detection instead of muting the bot (a 429 outage used to suppress ALL signals):
+//   soft-degrade (monthly latch) -> 6x, active backoff (Retry-After / hour|minute quota spent) -> 12x.
+private const val SOFT_DEGRADE_STALE_MULTIPLIER = 6L
+private const val ACTIVE_BACKOFF_STALE_MULTIPLIER = 12L
+
 // Coarseness order for collapsing duplicate-interval registrations to one value per metric.
 private val INTERVAL_RANK = mapOf("5m" to 0, "1h" to 1, "8h" to 2, "1d" to 3, "1w" to 4)
 
@@ -41,6 +48,7 @@ internal class SantimentCollectorImpl(
     private val signalDetector: CompositeSignalDetector,
     private val tradingUniverse: TradingUniverse,
     private val telemetry: TelemetryEmitter? = null,
+    private val quotaState: SantimentQuotaState? = null,
     private val now: () -> Instant = { Clock.System.now() },
 ) : DataCollector {
 
@@ -101,20 +109,24 @@ internal class SantimentCollectorImpl(
             }
         }
 
-        // Stale fallback batches only surface events; they must not refresh the snapshot's
-        // receivedAt (old data would look fresh) nor trigger detection off a failed poll.
-        if (isStale) return
-
-        // Merge the fresh batch and snapshot a freshness-filtered, interval-collapsed detection
-        // map under the per-slug mutex; detect outside it (under a separate detector mutex).
+        // Build a freshness-filtered, interval-collapsed detection map under the per-slug mutex;
+        // detect outside it (under a separate detector mutex). A FRESH batch is merged into the
+        // store (refreshing receivedAt); a STALE fallback batch must NOT refresh receivedAt (old
+        // data would look fresh) — but we still run detection over the last-good store within a
+        // widened freshness window so a quota outage DEGRADES rather than fully MUTES the bot.
+        val staleMultiplier = stalenessMultiplier()
         val detectionMap = slugMutex(slug).withLock {
             val store = snapshot.computeIfAbsent(slug) { mutableMapOf() }
-            val receivedAt = now()
-            for (metric in metrics) {
-                store["${metric.metric}_${slug}_${metric.interval}"] = SnapshotEntry(metric, receivedAt, pollCadenceMs)
+            if (!isStale) {
+                val receivedAt = now()
+                for (metric in metrics) {
+                    store["${metric.metric}_${slug}_${metric.interval}"] = SnapshotEntry(metric, receivedAt, pollCadenceMs)
+                }
             }
-            buildDetectionMap(slug, store, now())
+            buildDetectionMap(slug, store, now(), staleMultiplier)
         }
+
+        if (detectionMap.isEmpty()) return
 
         val signals = detectorMutex.withLock { signalDetector.detect(slug, detectionMap) }
 
@@ -122,6 +134,21 @@ internal class SantimentCollectorImpl(
             val event = signalToEvent(signal, tradingSymbol)
             _events.emit(event)
             logger.info { "Signal emitted: ${signal.signalType} for $tradingSymbol (slug=${signal.slug}, ${signal.direction}, conf=${signal.confidence})" }
+        }
+    }
+
+    /**
+     * Freshness multiplier for [buildDetectionMap], widened under quota pressure so degraded-but-
+     * recent metrics still feed detection instead of being muted. Normal window when no
+     * [quotaState] is available.
+     */
+    private fun stalenessMultiplier(): Long {
+        val snap = quotaState?.snapshot() ?: return STALE_MULTIPLIER
+        val activeBackoff = snap.retryAfter != null || snap.remainingHour == 0 || snap.remainingMinute == 0
+        return when {
+            activeBackoff -> ACTIVE_BACKOFF_STALE_MULTIPLIER
+            snap.softDegradeActive -> SOFT_DEGRADE_STALE_MULTIPLIER
+            else -> STALE_MULTIPLIER
         }
     }
 
@@ -138,11 +165,12 @@ internal class SantimentCollectorImpl(
         slug: String,
         store: Map<String, SnapshotEntry>,
         asOf: Instant,
+        staleMultiplier: Long,
     ): Map<String, SantimentMetricData> {
         val chosen = mutableMapOf<String, SnapshotEntry>()
         for (entry in store.values) {
             val ageMs = (asOf - entry.receivedAt).inWholeMilliseconds
-            if (entry.pollCadenceMs > 0L && ageMs > entry.pollCadenceMs * STALE_MULTIPLIER) continue
+            if (entry.pollCadenceMs > 0L && ageMs > entry.pollCadenceMs * staleMultiplier) continue
             val mapKey = "${entry.data.metric}_$slug"
             val existing = chosen[mapKey]
             if (existing == null || preferred(entry, existing)) {

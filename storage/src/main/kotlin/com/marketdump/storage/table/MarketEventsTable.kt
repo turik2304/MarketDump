@@ -19,5 +19,8 @@ internal object MarketEventsTable : Table("market_events") {
         index(false, timestamp)
         index(false, symbol, timestamp)
         index(false, eventType)
+        // Curated per-type lookups (findRecentByType): symbol + event_type, newest-first.
+        // Auto-applied by SchemaUtils.createMissingTablesAndColumns (also backfills on the live DB).
+        index(false, symbol, eventType, timestamp)
     }
 }
