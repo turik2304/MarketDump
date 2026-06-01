@@ -14,6 +14,7 @@ import com.marketdump.core.model.PortfolioBalance
 import com.marketdump.core.model.Position
 import com.marketdump.core.model.TradingDecision
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.math.RoundingMode
 import kotlin.time.Instant
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -195,8 +196,11 @@ internal class BybitTradeExecutorImpl(
         }
 
         val linkId = OrderLinkIdFactory.generate(symbol, if (side == BybitSide.BUY) "open" else "short")
-        val tpStr = spec.formatPrice(targetPrice)
-        val slStr = spec.formatPrice(stopLossPrice)
+        // Round TP/SL AWAY from entry so nearest-tick rounding can't flip a trigger onto the wrong
+        // side of the market (Bybit rejects e.g. a short TP that rounds up to/above entry).
+        val isLong = side == BybitSide.BUY
+        val tpStr = spec.formatPrice(targetPrice, if (isLong) RoundingMode.CEILING else RoundingMode.FLOOR)
+        val slStr = spec.formatPrice(stopLossPrice, if (isLong) RoundingMode.FLOOR else RoundingMode.CEILING)
 
         val body = buildJsonObject {
             put("category", "linear")

@@ -54,8 +54,14 @@ internal data class InstrumentSpec(
     /** Exchange-ready qty string — floored to [qtyStep], at the step's scale, no float artifacts. */
     fun formatQty(qty: Double): String = roundToStep(qty, qtyStep, RoundingMode.DOWN).toPlainString()
 
-    /** Exchange-ready price string — rounded to [tickSize], at the tick's scale, no float artifacts. */
-    fun formatPrice(price: Double): String = roundToStep(price, tickSize, RoundingMode.HALF_UP).toPlainString()
+    /**
+     * Exchange-ready price string — rounded to [tickSize] at the tick's scale, no float artifacts.
+     * [mode] lets callers preserve a directional trigger's side: round a take-profit/stop AWAY from
+     * entry (CEILING when it must stay above, FLOOR when it must stay below) so nearest-rounding can't
+     * flip it onto the wrong side of the market for coarse-tick instruments.
+     */
+    fun formatPrice(price: Double, mode: RoundingMode = RoundingMode.HALF_UP): String =
+        roundToStep(price, tickSize, mode).toPlainString()
 
     fun validateOrder(qty: Double, price: Double? = null): List<String> {
         val errors = mutableListOf<String>()

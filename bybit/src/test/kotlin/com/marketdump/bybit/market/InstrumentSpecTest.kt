@@ -1,5 +1,6 @@
 package com.marketdump.bybit.market
 
+import java.math.RoundingMode
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -82,5 +83,16 @@ class InstrumentSpecTest {
     fun `fine tick scale keeps the step's decimals (tick 0_001)`() {
         val s = spec(tickSize = 0.001)
         assertEquals("3000.123", s.formatPrice(3000.1234))
+    }
+
+    @Test
+    fun `directional rounding keeps a trigger on the correct side of entry`() {
+        val s = spec(tickSize = 0.0001)
+        // SHORT take-profit must stay BELOW entry → FLOOR (nearest would round 0.00097 up to 0.0010).
+        assertEquals("0.0009", s.formatPrice(0.00097, RoundingMode.FLOOR))
+        // SHORT stop-loss must stay ABOVE entry → CEILING.
+        assertEquals("0.0011", s.formatPrice(0.00103, RoundingMode.CEILING))
+        // The hazard the directional mode avoids: nearest rounding flips 0.00097 up.
+        assertEquals("0.0010", s.formatPrice(0.00097))
     }
 }
