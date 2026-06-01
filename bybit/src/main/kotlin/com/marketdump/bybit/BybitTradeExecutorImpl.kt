@@ -67,8 +67,8 @@ internal class BybitTradeExecutorImpl(
     override suspend fun setStopLoss(symbol: String, price: Double): ExecutionResult {
         return try {
             val spec = instrumentRegistry.get(symbol)
-            val rounded = spec?.roundPrice(price) ?: price
-            restClient.setTradingStop(symbol = symbol, stopLoss = rounded.toString())
+            val rounded = spec?.formatPrice(price) ?: price.toString()
+            restClient.setTradingStop(symbol = symbol, stopLoss = rounded)
             ExecutionResult(status = ExecutionStatus.ACCEPTED, message = "SL set to $rounded")
         } catch (e: Exception) {
             ExecutionResult(status = ExecutionStatus.FAILED, message = e.message)
@@ -78,8 +78,8 @@ internal class BybitTradeExecutorImpl(
     override suspend fun setTakeProfit(symbol: String, price: Double): ExecutionResult {
         return try {
             val spec = instrumentRegistry.get(symbol)
-            val rounded = spec?.roundPrice(price) ?: price
-            restClient.setTradingStop(symbol = symbol, takeProfit = rounded.toString())
+            val rounded = spec?.formatPrice(price) ?: price.toString()
+            restClient.setTradingStop(symbol = symbol, takeProfit = rounded)
             ExecutionResult(status = ExecutionStatus.ACCEPTED, message = "TP set to $rounded")
         } catch (e: Exception) {
             ExecutionResult(status = ExecutionStatus.FAILED, message = e.message)
@@ -173,9 +173,11 @@ internal class BybitTradeExecutorImpl(
         val balance = getBalance()
         val positionValue = balance.availableBalanceUsd * (positionSizePercent / 100.0)
         if (entryPrice <= 0) return ExecutionResult(status = ExecutionStatus.REJECTED, message = "Invalid entry price")
-        val qty = spec.roundQty(positionValue / entryPrice)
+        val qtyStr = spec.formatQty(positionValue / entryPrice)
+        val qty = qtyStr.toDouble()
 
-        val errors = spec.validateOrder(qty, entryPrice)
+        // Market order: no limit price is sent, so validate qty bounds/step only (not the raw entry price).
+        val errors = spec.validateOrder(qty)
         if (errors.isNotEmpty()) {
             return ExecutionResult(status = ExecutionStatus.REJECTED, message = errors.joinToString("; "))
         }
@@ -193,17 +195,17 @@ internal class BybitTradeExecutorImpl(
         }
 
         val linkId = OrderLinkIdFactory.generate(symbol, if (side == BybitSide.BUY) "open" else "short")
-        val roundedSl = spec.roundPrice(stopLossPrice)
-        val roundedTp = spec.roundPrice(targetPrice)
+        val tpStr = spec.formatPrice(targetPrice)
+        val slStr = spec.formatPrice(stopLossPrice)
 
         val body = buildJsonObject {
             put("category", "linear")
             put("symbol", symbol)
             put("side", side)
             put("orderType", "Market")
-            put("qty", qty.toString())
-            put("takeProfit", roundedTp.toString())
-            put("stopLoss", roundedSl.toString())
+            put("qty", qtyStr)
+            put("takeProfit", tpStr)
+            put("stopLoss", slStr)
             put("tpslMode", "Full")
             put("slTriggerBy", "MarkPrice")
             put("orderLinkId", linkId)
@@ -211,7 +213,7 @@ internal class BybitTradeExecutorImpl(
 
         return try {
             val result = restClient.createOrder(body)
-            logger.info { "Order created: ${result.orderId} ($linkId) for $symbol $side qty=$qty TP=$roundedTp SL=$roundedSl" }
+            logger.info { "Order created: ${result.orderId} ($linkId) for $symbol $side qty=$qtyStr TP=$tpStr SL=$slStr" }
 
             ExecutionResult(
                 status = ExecutionStatus.ACCEPTED,
