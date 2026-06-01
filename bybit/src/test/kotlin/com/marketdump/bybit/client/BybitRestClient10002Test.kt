@@ -87,4 +87,30 @@ class BybitRestClient10002Test {
         assertEquals("100", wallet.list.first().totalEquity)
         assertEquals(2, attempts, "wallet GET should retry exactly once after a 10002")
     }
+
+    @Test
+    fun `signed GET retries a transient transport error then succeeds (re-signed per attempt)`() = runTest {
+        var attempts = 0
+        val walletOk =
+            """{"retCode":0,"retMsg":"OK","result":{"list":[{"accountType":"UNIFIED","totalEquity":"42","totalAvailableBalance":"42","totalPerpUPL":"0"}]},"time":1}"""
+
+        val engine = MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/v5/market/time") ->
+                    respond(timeAck, HttpStatusCode.OK, jsonHeaders)
+                request.url.encodedPath.endsWith("/v5/account/wallet-balance") -> {
+                    attempts++
+                    if (attempts == 1) throw RuntimeException("transient network error")
+                    respond(walletOk, HttpStatusCode.OK, jsonHeaders)
+                }
+                else -> respond("{}", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+        val client = BybitRestClient(HttpClient(engine), creds)
+
+        val wallet = client.getWalletBalance()
+
+        assertEquals("42", wallet.list.first().totalEquity)
+        assertEquals(2, attempts, "transient transport error should be retried once then succeed")
+    }
 }

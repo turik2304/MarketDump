@@ -221,22 +221,20 @@ internal class BybitRestClient(
 
     private suspend fun privateGet(path: String): String {
         val queryString = path.substringAfter("?", "")
-        return executeSigned(queryString) { timestamp, signature ->
-            retryOnTransient {
-                httpClient.get("$baseUrl$path") {
-                    header("X-BAPI-API-KEY", apiKey)
-                    header("X-BAPI-TIMESTAMP", timestamp.toString())
-                    header("X-BAPI-SIGN", signature)
-                    header("X-BAPI-RECV-WINDOW", RECV_WINDOW.toString())
-                }.bodyAsText()
-            }
+        return executeSigned(queryString, retryTransient = true) { timestamp, signature ->
+            httpClient.get("$baseUrl$path") {
+                header("X-BAPI-API-KEY", apiKey)
+                header("X-BAPI-TIMESTAMP", timestamp.toString())
+                header("X-BAPI-SIGN", signature)
+                header("X-BAPI-RECV-WINDOW", RECV_WINDOW.toString())
+            }.bodyAsText()
         }
     }
 
     private suspend fun privatePost(path: String, body: String): String =
-        // No network/timeout retry here (would risk duplicate orders); executeSigned only re-sends
-        // the SAME body once on a clock-skew 10002, recomputing just the timestamp + signature.
-        executeSigned(body) { timestamp, signature ->
+        // Never network/timeout-retried (would risk duplicate orders). executeSigned re-sends the
+        // SAME body once on a clock-skew 10002, recomputing only the timestamp + signature.
+        executeSigned(body, retryTransient = false) { timestamp, signature ->
             httpClient.post("$baseUrl$path") {
                 contentType(ContentType.Application.Json)
                 header("X-BAPI-API-KEY", apiKey)
@@ -248,31 +246,39 @@ internal class BybitRestClient(
         }
 
     /**
-     * Run a signed request, recomputing the timestamp + signature on EACH attempt. If the response
-     * carries the clock-skew [RET_CODE_TIMESTAMP] (10002), force-resync the clock and retry exactly
-     * once. [payloadForSign] (GET query string / POST body) is identical across attempts, so a
-     * retried order resends a byte-identical body — Bybit dedups by orderLinkId (no double-order).
+     * Run a signed request, recomputing the timestamp + signature on EVERY attempt — so a transient
+     * retry that crosses recv_window never reuses a stale signature. [retryTransient] enables the
+     * network/5xx backoff retry (GETs only; POSTs must not auto-retry on transport errors). On a
+     * decoded clock-skew [RET_CODE_TIMESTAMP] (10002), force-resync the clock and retry once. The
+     * [payloadForSign] is constant across attempts, so a retried order resends a byte-identical body
+     * (Bybit dedups by orderLinkId — no double order).
      */
     private suspend fun executeSigned(
         payloadForSign: String,
-        block: suspend (timestamp: Long, signature: String) -> String,
+        retryTransient: Boolean,
+        send: suspend (timestamp: Long, signature: String) -> String,
     ): String {
         ensureClockSynced()
-        val body = signAndRun(payloadForSign, block)
+        val body = signAndSend(payloadForSign, retryTransient, send)
         if (!isClockSkewError(body)) return body
 
         logger.warn { "Bybit signed request rejected with $RET_CODE_TIMESTAMP (clock skew); force-resyncing and retrying once" }
         ensureClockSynced(force = true)
-        return signAndRun(payloadForSign, block)
+        return signAndSend(payloadForSign, retryTransient, send)
     }
 
-    private suspend fun signAndRun(
+    private suspend fun signAndSend(
         payloadForSign: String,
-        block: suspend (timestamp: Long, signature: String) -> String,
+        retryTransient: Boolean,
+        send: suspend (timestamp: Long, signature: String) -> String,
     ): String {
-        val timestamp = System.currentTimeMillis() + clockOffsetMs
-        val signature = BybitAuthSigner.signRest(timestamp, apiKey, secretKey, RECV_WINDOW, payloadForSign)
-        return block(timestamp, signature)
+        // Sign INSIDE the attempt so each (transient or forced) retry gets a fresh timestamp.
+        val attempt: suspend () -> String = {
+            val timestamp = System.currentTimeMillis() + clockOffsetMs
+            val signature = BybitAuthSigner.signRest(timestamp, apiKey, secretKey, RECV_WINDOW, payloadForSign)
+            send(timestamp, signature)
+        }
+        return if (retryTransient) retryOnTransient { attempt() } else attempt()
     }
 
     /** True when [body] decodes to a Bybit ack carrying the clock-skew retCode. Never throws. */

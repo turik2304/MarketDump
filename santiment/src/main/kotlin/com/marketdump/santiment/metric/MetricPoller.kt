@@ -73,10 +73,17 @@ internal class MetricPoller(
      */
     private fun quotaPauseRemaining(): Duration? {
         val snap = quotaState?.snapshot() ?: return null
-        val retryAfter = snap.retryAfter ?: return null
-        val observedAt = snap.updatedAt ?: return null
-        val remaining = retryAfter - (now() - observedAt)
-        return remaining.takeIf { it.isPositive() }
+        val now = now()
+        val pauses = buildList {
+            // Explicit Retry-After window, measured from when the client observed it.
+            val retryAfter = snap.retryAfter
+            val observedAt = snap.updatedAt
+            if (retryAfter != null && observedAt != null) add(retryAfter - (now - observedAt))
+            // Exhausted minute/hour bucket: pause until it resets even without a Retry-After header.
+            if (snap.remainingMinute == 0) snap.resetMinute?.let { add(it - now) }
+            if (snap.remainingHour == 0) snap.resetHour?.let { add(it - now) }
+        }
+        return pauses.maxOrNull()?.takeIf { it.isPositive() }
     }
 
     private suspend fun pollOnce(frequency: PollingFrequency) {
