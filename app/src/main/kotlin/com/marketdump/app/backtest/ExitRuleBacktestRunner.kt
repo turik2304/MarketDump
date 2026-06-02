@@ -62,7 +62,7 @@ internal class ExitRuleBacktestRunner(
         val avgLossPct: Double,
         val profitFactor: Double,
         val expectancyPct: Double,
-        val avgRMultiple: Double,   // risk-normalized: mean(netPnl% / stop-distance%) over resolved trades
+        val avgRMultiple: Double,   // risk-normalized: mean(netPnl% / stop-distance%) over ALL trades (resolved + marked-to-window-end)
         val unresolvedRatePct: Double,
         val avgMaePct: Double,
     )
@@ -115,7 +115,9 @@ internal class ExitRuleBacktestRunner(
             val atr = stat(Arm.ATR, TieBreak.SL_FIRST)
             val fixed = stat(Arm.FIXED, TieBreak.SL_FIRST)
             val clearsFloor = atr.avgRMultiple > MIN_AVG_R && atr.profitFactor >= MIN_PROFIT_FACTOR
-            val beatsFixed = atr.avgRMultiple > fixed.avgRMultiple && atr.profitFactor > fixed.profitFactor
+            // Relative bar is risk-normalized avg-R only; PF-vs-fixed is report-only (fixed PF can be +inf
+            // when its wide stop is rarely first-touch even after window-end marking — see isEnableEligible).
+            val beatsFixed = atr.avgRMultiple > fixed.avgRMultiple
             appendLine("Verdict (SL-first, conservative; ENABLE floor: avg-R > ${fmt(MIN_AVG_R)} AND PF >= ${fmt(MIN_PROFIT_FACTOR)}):")
             appendLine(
                 if (isEnableEligible(atr, fixed))
@@ -144,12 +146,15 @@ internal class ExitRuleBacktestRunner(
             internal const val MIN_PROFIT_FACTOR = 1.2
 
             /**
-             * ENABLE gate (conservative SL-first arm): ATR must clear the absolute floor AND beat fixed.
-             * Beating a worse fixed arm is necessary but NOT sufficient — a negative-EV ATR never enables.
+             * ENABLE gate (conservative SL-first arm): ATR must clear the absolute floor (itself +EV AND
+             * PF ≥ floor) AND beat fixed on risk-normalized avg-R. The avg-R comparison — NOT profit factor —
+             * is the relative bar: fixed PF can be +Infinity when its wide stop is rarely the first touch even
+             * after window-end marking, so `atr.profitFactor > fixed.profitFactor` is not a usable gate (it
+             * once made the gate unsatisfiable). PF-vs-fixed stays in the printed report for transparency only.
              */
             internal fun isEnableEligible(atr: ArmStats, fixed: ArmStats): Boolean =
                 atr.avgRMultiple > MIN_AVG_R && atr.profitFactor >= MIN_PROFIT_FACTOR &&
-                    atr.avgRMultiple > fixed.avgRMultiple && atr.profitFactor > fixed.profitFactor
+                    atr.avgRMultiple > fixed.avgRMultiple
         }
     }
 
@@ -259,7 +264,8 @@ internal class ExitRuleBacktestRunner(
         class Tp(mae: Double) : Touch(mae)
         class Sl(mae: Double) : Touch(mae)
         class Both(mae: Double) : Touch(mae)
-        class Unresolved(mae: Double) : Touch(mae)
+        /** Never hit TP or SL within the path window; [markPrice] = last path candle's close (window-end mark). */
+        class Unresolved(mae: Double, val markPrice: Double) : Touch(mae)
     }
 
     /** Deterministic long/short grid: both directions at each ATR candle from `period`, stepped by cadence. */
@@ -389,7 +395,8 @@ internal class ExitRuleBacktestRunner(
             if (tpHit) return Touch.Tp(worstAdverse)
             if (slHit) return Touch.Sl(worstAdverse)
         }
-        return Touch.Unresolved(worstAdverse)
+        // Never resolved: mark to the window-end price (last path candle's close; entry if the path is empty).
+        return Touch.Unresolved(worstAdverse, path.lastOrNull()?.close ?: entryPrice)
     }
 
     /** Net % return on notional after round-trip fees and per-leg slippage. */
@@ -418,19 +425,21 @@ internal class ExitRuleBacktestRunner(
             val touch = if (arm == Arm.FIXED) e.fixedTouch else e.atrTouch
             maes += touch.maePct
             val riskPct = abs(e.entryPrice - plan.stopLossPrice) / e.entryPrice * 100.0
-            when (resolve(touch, tieBreak)) {
-                Outcome.WIN -> {
-                    val pnl = netPnlPercent(e.direction, e.entryPrice, plan.targetPrice)
-                    winPnls += pnl
-                    if (riskPct > 0.0) rMultiples += pnl / riskPct
+            // Every trade realizes a PnL. TP/SL touches exit at the plan price; an UNRESOLVED trade is marked
+            // to the window-end price (an open position is NOT free — it carries real mark-to-market PnL). This
+            // makes the fixed arm's profit factor finite and the ENABLE gate satisfiable; `unresolved` stays a
+            // diagnostic counter. Bucket by realized sign: pnl > 0 → win, pnl <= 0 → loss.
+            val exitPrice = when (resolve(touch, tieBreak)) {
+                Outcome.WIN -> plan.targetPrice
+                Outcome.LOSS -> plan.stopLossPrice
+                Outcome.UNRESOLVED -> {
+                    unresolved++
+                    (touch as Touch.Unresolved).markPrice
                 }
-                Outcome.LOSS -> {
-                    val pnl = netPnlPercent(e.direction, e.entryPrice, plan.stopLossPrice)
-                    lossPnls += pnl
-                    if (riskPct > 0.0) rMultiples += pnl / riskPct
-                }
-                Outcome.UNRESOLVED -> unresolved++
             }
+            val pnl = netPnlPercent(e.direction, e.entryPrice, exitPrice)
+            if (pnl > 0.0) winPnls += pnl else lossPnls += pnl
+            if (riskPct > 0.0) rMultiples += pnl / riskPct
         }
         val grossWin = winPnls.sum()
         val grossLoss = lossPnls.sum() // <= 0

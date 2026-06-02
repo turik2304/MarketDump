@@ -23,7 +23,9 @@ object EventType {
 
     // --- OutcomeReconciliationWorker ---
     const val OUTCOME_RECONCILED = "OUTCOME_RECONCILED"
-    const val ORPHAN_CLOSED = "ORPHAN_CLOSED"
+    const val ORPHAN_CLOSED = "ORPHAN_CLOSED" // legacy (pre-C.P0′ fabricated 0-PnL orphan); kept for historical rows
+    const val ORPHAN_STILL_OPEN = "ORPHAN_STILL_OPEN" // past orphan window but still OPEN on exchange — not closed, no outcome
+    const val ORPHAN_MARKED_CLOSED_NO_OUTCOME = "ORPHAN_MARKED_CLOSED_NO_OUTCOME" // no close + no live position — closed with no fabricated outcome
 
     // --- SelfCalibrationWorker ---
     const val CALIBRATION_SNAPSHOT_WRITTEN = "CALIBRATION_SNAPSHOT_WRITTEN"

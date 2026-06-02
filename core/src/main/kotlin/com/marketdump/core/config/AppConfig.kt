@@ -80,6 +80,7 @@ data class AppConfig(
     val outcomeReconciliationIntervalMinutes: Long = 2,
     val outcomeLookbackMinutesSlack: Long = 1,
     val outcomeOrphanHours: Double = 6.0,
+    val outcomePositionMatchGraceMinutes: Long = 10,
     val reconcileDecisionsAfter: Instant? = null,
 
     // --- AI provider rollout (Phase 2b) ---
@@ -122,6 +123,11 @@ data class AppConfig(
     val santimentSoftDegradeThreshold: Int = 70_000,
     val santimentQuotaPressureThreshold: Int = 10_000,
 ) {
+    init {
+        require(outcomeOrphanHours > 0) { "outcomeOrphanHours must be > 0, was $outcomeOrphanHours" }
+        require(outcomePositionMatchGraceMinutes >= 0) { "outcomePositionMatchGraceMinutes must be >= 0, was $outcomePositionMatchGraceMinutes" }
+    }
+
     companion object {
         val DEFAULT = AppConfig()
     }

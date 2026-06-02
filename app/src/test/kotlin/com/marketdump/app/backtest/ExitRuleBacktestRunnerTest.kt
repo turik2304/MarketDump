@@ -157,8 +157,35 @@ class ExitRuleBacktestRunnerTest {
         )
         val report = runner(cfg(), provider).run(listOf("BTCUSDT"), nowMs = 100 * hourMs)
         val atr = report.stat(ExitRuleBacktestRunner.Arm.ATR, ExitRuleBacktestRunner.TieBreak.SL_FIRST)
-        assertEquals(2, atr.unresolved)
-        assertEquals(0, atr.wins + atr.losses)
+        // `unresolved` stays a diagnostic, but each unresolved trade is now MARKED to the window-end price
+        // (this flat candle's close == entry 100), so it realizes a tiny fee/slippage loss and feeds wins/losses.
+        assertEquals(2, atr.unresolved, "diagnostic: neither trigger was hit")
+        assertEquals(2, atr.wins + atr.losses, "marked-to-window-end trades still realize a PnL")
+        assertEquals(2, atr.losses, "flat mark (== entry) nets slightly negative after fees ⇒ loss")
+        assertEquals(0, atr.wins)
+    }
+
+    @Test
+    fun `unresolved trades are marked to the window-end price and bucket by realized sign`() = runTest {
+        // Two 5m path candles; neither hits any trigger (ATR LONG 98/104, SHORT 102/96), then price closes at
+        // 101. Entry = first path candle's open (100); window-end mark = last candle's close (101). The upward
+        // drift makes LONG a marked win and SHORT a marked loss — both still counted in `unresolved`.
+        val entryCloseMs = 3 * hourMs // grid entry at atr index 2 (period 2) ⇒ decision at that candle's close
+        val provider = FakeKlineProvider(
+            byInterval = mapOf(
+                "60" to flatHourCandles(3),
+                "5" to listOf(
+                    candle(entryCloseMs, high = 101.0, low = 99.0, close = 100.0, interval = "5"),
+                    candle(entryCloseMs + 5 * 60_000L, high = 101.5, low = 100.5, close = 101.0, interval = "5"),
+                ),
+            ),
+        )
+        val atr = runner(cfg(), provider).run(listOf("BTCUSDT"), nowMs = 100 * hourMs)
+            .stat(ExitRuleBacktestRunner.Arm.ATR, ExitRuleBacktestRunner.TieBreak.SL_FIRST)
+        assertEquals(2, atr.unresolved, "diagnostic: neither trade hit a trigger")
+        assertEquals(1, atr.wins, "LONG marked at 101 > entry 100 ⇒ win")
+        assertEquals(1, atr.losses, "SHORT marked at 101 > entry 100 ⇒ loss")
+        assertTrue(atr.avgWinPct > 0.0 && atr.avgLossPct < 0.0, "marked PnL has the correct sign per direction")
     }
 
     // ---- Fixed geometry + cost model ----
@@ -207,6 +234,23 @@ class ExitRuleBacktestRunnerTest {
         assertFalse(ExitRuleBacktestRunner.BacktestReport.isEnableEligible(armStats(-0.05, 0.9), armStats(-0.20, 0.7)))
         // +EV and beats fixed but PF below the 1.2 floor → NOT eligible.
         assertFalse(ExitRuleBacktestRunner.BacktestReport.isEnableEligible(armStats(0.05, 1.1), armStats(0.01, 1.05)))
+    }
+
+    @Test
+    fun `fixed arm with infinite profit factor no longer blocks an eligible ATR arm`() {
+        // Regression for C.P0′: the old gate required atr.PF > fixed.PF; with fixed PF = +Infinity (its wide
+        // stop is rarely first-touch even after window-end marking) that was unsatisfiable. The relative bar
+        // is now risk-normalized avg-R only.
+        val atr = armStats(avgR = 0.30, profitFactor = 1.5)
+        assertTrue(
+            ExitRuleBacktestRunner.BacktestReport.isEnableEligible(atr, armStats(avgR = 0.10, profitFactor = Double.POSITIVE_INFINITY)),
+            "fixed +Infinity PF must NOT block an ATR arm that clears the floor and beats fixed avg-R",
+        )
+        // ATR must still BEAT fixed on avg-R: a higher fixed avg-R blocks even with the floor cleared.
+        assertFalse(
+            ExitRuleBacktestRunner.BacktestReport.isEnableEligible(atr, armStats(avgR = 0.40, profitFactor = Double.POSITIVE_INFINITY)),
+            "ATR must still beat fixed on avg-R",
+        )
     }
 
     // ---- Robustness ----

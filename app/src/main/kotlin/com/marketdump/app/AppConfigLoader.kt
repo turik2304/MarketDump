@@ -197,6 +197,18 @@ object AppConfigLoader {
             ?.let { parseLong("cooldownMinutes", it, base.cooldownMinutes) }
             ?: base.cooldownMinutes
 
+        // Outcome reconciliation tuning (C.P0′). Out-of-range values fall back to the default rather than
+        // crash boot; AppConfig's init require() is the belt-and-suspenders for programmatic construction.
+        val outcomeOrphanHours = parsed("MARKETDUMP_OUTCOME_ORPHAN_HOURS", "marketdump.outcomeOrphanHours")
+            ?.let { parseDouble("outcomeOrphanHours", it, base.outcomeOrphanHours) }
+            ?.takeIf { it > 0.0 }
+            ?: base.outcomeOrphanHours
+
+        val outcomePositionMatchGraceMinutes = parsed("MARKETDUMP_OUTCOME_POSITION_MATCH_GRACE_MINUTES", "marketdump.outcomePositionMatchGraceMinutes")
+            ?.let { parseLong("outcomePositionMatchGraceMinutes", it, base.outcomePositionMatchGraceMinutes) }
+            ?.takeIf { it >= 0 }
+            ?: base.outcomePositionMatchGraceMinutes
+
         val maxRiskPerTradePercent = parsed("MARKETDUMP_MAX_RISK_PER_TRADE_PERCENT", "marketdump.maxRiskPerTradePercent")
             ?.let { parseDouble("maxRiskPerTradePercent", it, base.maxRiskPerTradePercent) }
             ?: base.maxRiskPerTradePercent
@@ -326,6 +338,8 @@ object AppConfigLoader {
             maxDailyLossPercent = maxDailyLossPercent,
             maxWeeklyLossPercent = maxWeeklyLossPercent,
             cooldownMinutes = cooldownMinutes,
+            outcomeOrphanHours = outcomeOrphanHours,
+            outcomePositionMatchGraceMinutes = outcomePositionMatchGraceMinutes,
             maxRiskPerTradePercent = maxRiskPerTradePercent,
             maxPositionSizePercent = maxPositionSizePercent,
             reversalConfidenceThreshold = reversalConfidenceThreshold,
@@ -368,6 +382,7 @@ object AppConfigLoader {
                 "posSize:${resolved.maxPositionSizePercent}/dailyLoss:${resolved.maxDailyLossPercent}/" +
                 "weeklyLoss:${resolved.maxWeeklyLossPercent}/reversalConf:${resolved.reversalConfidenceThreshold}, " +
                 "exitAtr=${resolved.exitAtrEnabled}(int:${resolved.exitAtrInterval}/stopMult:${resolved.exitAtrStopMultiplier}/rr:${resolved.exitRewardRiskRatio}/fallbackFixed:${resolved.exitAtrFallbackToFixed}), " +
+                "orphan=${resolved.outcomeOrphanHours}h/matchGrace:${resolved.outcomePositionMatchGraceMinutes}m, " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
                 "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +

@@ -87,7 +87,9 @@ internal class BybitTradeExecutorImpl(
         }
     }
 
-    override suspend fun getOpenPositions(): List<Position> {
+    override suspend fun getOpenPositions(): List<Position> = getOpenPositionsOrNull() ?: emptyList()
+
+    override suspend fun getOpenPositionsOrNull(): List<Position>? {
         return try {
             val exchange = restClient.getPositions()
             exchange.list
@@ -106,8 +108,9 @@ internal class BybitTradeExecutorImpl(
                     )
                 }
         } catch (e: Exception) {
+            // null (not empty) so outcome reconciliation can tell a failed read from a confirmed-flat account.
             logger.warn { "Failed to fetch positions via REST: ${e.message}" }
-            emptyList()
+            null
         }
     }
 
@@ -129,32 +132,29 @@ internal class BybitTradeExecutorImpl(
     }
 
     override suspend fun fetchClosedTrades(symbol: String, sinceMs: Long): List<ClosedTrade> {
-        return try {
-            val result = restClient.getClosedPnl(symbol = symbol, startTime = sinceMs, limit = 50)
-            result.list.mapNotNull { item ->
-                val closedPnl = item.closedPnl.toDoubleOrNull() ?: return@mapNotNull null
-                val avgEntry = item.avgEntryPrice.toDoubleOrNull() ?: return@mapNotNull null
-                val avgExit = item.avgExitPrice.toDoubleOrNull() ?: return@mapNotNull null
-                val closedSize = item.closedSize.toDoubleOrNull() ?: return@mapNotNull null
-                val createdMs = item.createdTime.toLongOrNull() ?: return@mapNotNull null
-                val updatedMs = item.updatedTime.toLongOrNull() ?: return@mapNotNull null
-                ClosedTrade(
-                    symbol = item.symbol,
-                    side = BybitSide.toDirection(item.side),
-                    avgEntryPrice = avgEntry,
-                    avgExitPrice = avgExit,
-                    closedSize = closedSize,
-                    closedPnlUsd = closedPnl,
-                    createdTime = Instant.fromEpochMilliseconds(createdMs),
-                    updatedTime = Instant.fromEpochMilliseconds(updatedMs),
-                    execType = item.execType,
-                    // v5 /v5/position/closed-pnl does not return orderLinkId.
-                    orderLinkId = null,
-                )
-            }
-        } catch (e: Exception) {
-            logger.warn { "Failed to fetch closed trades for $symbol: ${e.message}" }
-            emptyList()
+        // A network/API failure THROWS so outcome reconciliation can distinguish "couldn't check" from "no
+        // close" and never fabricate an orphan outcome on a failed read. Empty = confirmed: no closed trade.
+        val result = restClient.getClosedPnl(symbol = symbol, startTime = sinceMs, limit = 50)
+        return result.list.mapNotNull { item ->
+            val closedPnl = item.closedPnl.toDoubleOrNull() ?: return@mapNotNull null
+            val avgEntry = item.avgEntryPrice.toDoubleOrNull() ?: return@mapNotNull null
+            val avgExit = item.avgExitPrice.toDoubleOrNull() ?: return@mapNotNull null
+            val closedSize = item.closedSize.toDoubleOrNull() ?: return@mapNotNull null
+            val createdMs = item.createdTime.toLongOrNull() ?: return@mapNotNull null
+            val updatedMs = item.updatedTime.toLongOrNull() ?: return@mapNotNull null
+            ClosedTrade(
+                symbol = item.symbol,
+                side = BybitSide.toDirection(item.side),
+                avgEntryPrice = avgEntry,
+                avgExitPrice = avgExit,
+                closedSize = closedSize,
+                closedPnlUsd = closedPnl,
+                createdTime = Instant.fromEpochMilliseconds(createdMs),
+                updatedTime = Instant.fromEpochMilliseconds(updatedMs),
+                execType = item.execType,
+                // v5 /v5/position/closed-pnl does not return orderLinkId.
+                orderLinkId = null,
+            )
         }
     }
 

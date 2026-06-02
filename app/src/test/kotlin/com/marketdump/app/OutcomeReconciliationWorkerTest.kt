@@ -45,6 +45,8 @@ class OutcomeReconciliationWorkerTest {
         val positions: List<Position> = emptyList(),
         val balanceUsd: Double = 10_000.0,
         val closedTrades: Map<String, List<ClosedTrade>> = emptyMap(),
+        val positionsReadFails: Boolean = false,
+        val closedReadFails: Boolean = false,
     ) : TradeExecutor {
         override suspend fun openPosition(decision: TradingDecision): ExecutionResult =
             ExecutionResult(status = ExecutionStatus.ACCEPTED)
@@ -55,12 +57,16 @@ class OutcomeReconciliationWorkerTest {
         override suspend fun setTakeProfit(symbol: String, price: Double): ExecutionResult =
             ExecutionResult(status = ExecutionStatus.ACCEPTED)
         override suspend fun getOpenPositions(): List<Position> = positions
+        // null = read FAILED (transient API error), distinct from an empty (confirmed-flat) account.
+        override suspend fun getOpenPositionsOrNull(): List<Position>? = if (positionsReadFails) null else positions
         override suspend fun getBalance(): PortfolioBalance = PortfolioBalance(
             totalEquityUsd = balanceUsd,
             availableBalanceUsd = balanceUsd,
         )
-        override suspend fun fetchClosedTrades(symbol: String, sinceMs: Long): List<ClosedTrade> =
-            closedTrades[symbol].orEmpty()
+        override suspend fun fetchClosedTrades(symbol: String, sinceMs: Long): List<ClosedTrade> {
+            if (closedReadFails) throw RuntimeException("simulated closed-pnl read failure")
+            return closedTrades[symbol].orEmpty()
+        }
     }
 
     private class FakeDecisionRepo(
@@ -334,18 +340,96 @@ class OutcomeReconciliationWorkerTest {
     }
 
     @Test
-    fun `orphan timeout writes UNKNOWN outcome and closes decision`() = runTest {
+    fun `true orphan (no live position, no closed trade) is marked closed with NO outcome`() = runTest {
+        // C.P0′: a fabricated 0-PnL UNKNOWN outcome poisons calibration. A true orphan is closed with no row.
         val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
         val repo = FakeDecisionRepo(listOf(oldDecision))
         val outcomes = FakeOutcomeRepo()
-        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList())) // no live position, no close
         worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
                config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
-        assertEquals(1, outcomes.saved.size)
-        val outcome = outcomes.saved.single()
-        assertEquals(ExitReason.UNKNOWN, outcome.exitReason)
-        assertEquals(0.0, outcome.pnlAbsolute)
-        assertEquals(1, repo.closedIds.size)
+        assertTrue(outcomes.saved.isEmpty(), "true orphan must NOT fabricate a 0-PnL outcome")
+        assertEquals(1, repo.closedIds.size, "but the decision is still marked closed")
+    }
+
+    @Test
+    fun `live position still open past the orphan window is left open with NO outcome`() = runTest {
+        // The wedge regression: the position filled a few seconds AFTER the decision (openedAt > timestamp),
+        // which the old `openedAt <= timestamp` guard mis-classified as orphaned. It must now stay open.
+        val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(
+            positions = listOf(livePosition(openedAt = oldDecision.timestamp + 5.seconds)),
+            closedTrades = mapOf("BTCUSDT" to emptyList()),
+        )
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty(), "a still-open position must not get a fabricated outcome")
+        assertTrue(repo.closedIds.isEmpty(), "a still-open position must NOT be orphan-closed")
+    }
+
+    @Test
+    fun `closed trade is recorded even when a newer same-side position is live`() = runTest {
+        // Closed-PnL-first: an older decision's real close is recorded, not shielded by a newer re-open.
+        val decision = openLong(timestamp = Clock.System.now() - 1.hours)
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val risk = RecordingRiskManager()
+        val trade = closedTrade(
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 30.seconds,
+        )
+        val exec = FakeTradeExecutor(
+            positions = listOf(livePosition(openedAt = Clock.System.now() - 5.minutes)), // newer same-side re-open
+            closedTrades = mapOf("BTCUSDT" to listOf(trade)),
+        )
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes, risk = risk).runCycleSafe()
+        assertEquals(1, outcomes.saved.size, "closed-pnl-first records the real outcome despite a newer live position")
+        assertEquals(50.0, risk.recorded.single().pnlAbsolute)
+    }
+
+    @Test
+    fun `zero portfolio equity defers the outcome write`() = runTest {
+        // Don't persist portfolioEquityAtClose=0 on a flaky balance read — defer to a later clean cycle.
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 30.seconds,
+        )
+        val exec = FakeTradeExecutor(balanceUsd = 0.0, closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty(), "must not persist a 0-equity outcome — defer until balance reads cleanly")
+        assertTrue(repo.closedIds.isEmpty(), "decision stays open for a later cycle")
+    }
+
+    @Test
+    fun `failed open-positions read skips the cycle without orphan-closing`() = runTest {
+        // A transient position-read failure must NOT be read as "no positions" → never orphan-close on it.
+        val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val risk = RecordingRiskManager()
+        val exec = FakeTradeExecutor(positionsReadFails = true, closedTrades = mapOf("BTCUSDT" to emptyList()))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes, risk = risk).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty())
+        assertTrue(repo.closedIds.isEmpty(), "a failed position read must NOT orphan-close a decision")
+        assertTrue(risk.recomputeCalls >= 1, "loss fallbacks are still recomputed on a skipped cycle")
+    }
+
+    @Test
+    fun `failed closed-trades read defers the decision without orphan-closing`() = runTest {
+        // A throwing closed-pnl read is "couldn't check", not "no close" — defer rather than fabricate.
+        val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(closedReadFails = true) // no live position, but the closed-pnl read throws
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty())
+        assertTrue(repo.closedIds.isEmpty(), "a failed closed-pnl read must NOT orphan-close")
     }
 
     @Test

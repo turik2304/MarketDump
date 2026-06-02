@@ -108,7 +108,14 @@ internal class OutcomeReconciliationWorker(
     }
 
     private suspend fun runCycle() {
-        val livePositions = tradeExecutor.getOpenPositions()
+        // CONFIRMED reads only: a FAILED open-positions read must NEVER look like "no positions" — that would
+        // let a transient API failure orphan-close still-open decisions. null = read failed → skip the cycle.
+        val livePositions = tradeExecutor.getOpenPositionsOrNull()
+        if (livePositions == null) {
+            logger.warn { "Open-positions read unavailable — skipping reconciliation this cycle (won't treat a failed read as flat)" }
+            riskManager.recomputeLossFallbacks()
+            return
+        }
         val portfolioEquity = tradeExecutor.getBalance().totalEquityUsd
         val cutoff = config.reconcileDecisionsAfter
         val openDecisions = decisionRepo.findOpen(limit = 500)
@@ -132,43 +139,61 @@ internal class OutcomeReconciliationWorker(
         val side = decision.openSide() ?: return
         val symbol = decision.symbol
 
-        // Live-position match requires openedAt <= decision.timestamp so a later re-open
-        // doesn't shield an older decision from reconciliation.
-        val matched = livePositions.firstOrNull { pos ->
-            pos.symbol == symbol &&
-                pos.side == side &&
-                (pos.openedAt == null || pos.openedAt!! <= decision.timestamp)
-        }
-        if (matched != null) return  // still running
-
-        // Crash-recovery: if we previously saved the outcome but died before markClosed,
-        // finish the job idempotently instead of short-circuiting. Otherwise the decision
-        // would stay is_open=true forever while an outcome row already exists.
+        // Crash-recovery: if we previously saved the outcome but died before markClosed, finish the job
+        // idempotently. Done first so an outcome row always reconciles the decision regardless of live state.
         if (decisionOutcomeRepo.findByDecisionId(decision.id) != null) {
             decisionRepo.markClosed(decision.id)
             return
         }
 
         val now = Clock.System.now()
+
+        // (1) CLOSED-PNL FIRST — the source of truth. A real close wins even if a newer same-side position is
+        // live, so an older closed decision still gets its real outcome (not shielded by a re-open). A read
+        // FAILURE (exception) is NOT "no close": defer the decision rather than risk a fabricated orphan-close.
         val slackMs = (config.outcomeLookbackMinutesSlack.minutes).inWholeMilliseconds
         val sinceMs = decision.timestamp.toEpochMilliseconds() - slackMs
-
-        val candidates = tradeExecutor.fetchClosedTrades(symbol, sinceMs)
+        val candidates = try {
+            tradeExecutor.fetchClosedTrades(symbol, sinceMs)
+        } catch (e: Exception) {
+            logger.warn(e) { "Closed-trades read failed for $symbol — deferring decision ${decision.id} (no orphan-close on a failed read)" }
+            return
+        }
         val match = candidates
             .filter { it.side == side && it.createdTime >= decision.timestamp }
             .minByOrNull { it.createdTime }
-
-        if (match == null) {
-            // Orphan guard — decisions older than outcomeOrphanHours get a placeholder outcome.
-            val ageMs = now.toEpochMilliseconds() - decision.timestamp.toEpochMilliseconds()
-            val orphanMs = (config.outcomeOrphanHours * 3_600_000.0).toLong()
-            if (ageMs >= orphanMs) {
-                writeOrphan(decision, portfolioEquity, now)
+        if (match != null) {
+            // Defer rather than persist portfolioEquityAtClose=0 when the balance read was unavailable.
+            if (portfolioEquity <= 0.0) {
+                logger.warn { "Portfolio equity unavailable (<=0) — deferring outcome for ${decision.id} until balance reads cleanly" }
+                return
             }
+            writeOutcome(decision, match, portfolioEquity)
             return
         }
 
-        writeOutcome(decision, match, portfolioEquity)
+        // (2) No close yet — is the position still live? Match by symbol+side and an openedAt at/after the
+        // decision (the fill lands a moment AFTER the decision; the grace window absorbs clock skew). The old
+        // `openedAt <= timestamp` guard inverted this and orphaned every freshly-opened position.
+        val graceFloor = decision.timestamp - config.outcomePositionMatchGraceMinutes.minutes
+        val live = livePositions.firstOrNull { pos ->
+            pos.symbol == symbol && pos.side == side &&
+                (pos.openedAt == null || pos.openedAt!! >= graceFloor)
+        }
+
+        val ageMs = now.toEpochMilliseconds() - decision.timestamp.toEpochMilliseconds()
+        val pastOrphanWindow = ageMs >= (config.outcomeOrphanHours * 3_600_000.0).toLong()
+
+        if (live != null) {
+            // (3) LIVE ORPHAN — open past the window but NOT closed. NEVER fabricate an outcome and NEVER close
+            // it; keep reconciling until it actually closes (then closed-pnl-first records the real outcome).
+            if (pastOrphanWindow) emitStillOpenOnce(decision)
+            return
+        }
+
+        // (4) TRUE ORPHAN — no closed-pnl record AND no live position (both reads confirmed). Mark the decision
+        // closed but write NO outcome — a fabricated 0-PnL UNKNOWN row poisons calibration and hides the truth.
+        if (pastOrphanWindow) markOrphanClosedNoOutcome(decision)
     }
 
     private suspend fun writeOutcome(
@@ -224,47 +249,53 @@ internal class OutcomeReconciliationWorker(
         )
     }
 
-    private suspend fun writeOrphan(
-        decision: TradingDecision,
-        portfolioEquity: Double,
-        now: Instant,
-    ) {
-        val entryPrice = decision.entryPriceOrZero()
-        val outcome = DecisionOutcome(
-            decisionId = decision.id,
-            tradingMode = decision.tradingMode,
-            autonomyPhase = decision.autonomyPhase,
-            entryPrice = entryPrice,
-            exitPrice = entryPrice,
-            pnlAbsolute = 0.0,
-            pnlPercent = 0.0,
-            duration = now - decision.timestamp,
-            maxDrawdown = 0.0,
-            maxProfit = 0.0,
-            exitReason = ExitReason.UNKNOWN,
-            marketConditions = "",
-            closedAt = now,
-            portfolioEquityAtClose = portfolioEquity,
-            currentRegime = MarketRegime.UNKNOWN,
-            signalTypes = decision.triggeringSignalIds,
-        )
+    /** Decisions already logged as still-open past the window — avoids per-cycle ORPHAN_STILL_OPEN spam (per process). */
+    private val stillOpenLogged = HashSet<String>()
+
+    /**
+     * (3) LIVE ORPHAN: a position still open past the orphan window. Telemetry only — NO outcome, NO close —
+     * emitted once per decision so a long-lived position doesn't spam every reconciliation cycle.
+     */
+    private fun emitStillOpenOnce(decision: TradingDecision) {
+        if (!stillOpenLogged.add(decision.id)) return
         logger.warn {
-            "Orphan decision ${decision.id} (${decision.symbol}) — no closed-pnl match after " +
-                "${config.outcomeOrphanHours}h. Writing UNKNOWN outcome."
+            "Decision ${decision.id} (${decision.symbol}) is past the ${config.outcomeOrphanHours}h orphan " +
+                "window but STILL OPEN on the exchange — leaving open, no outcome written."
         }
         telemetry?.event(
-            eventType = EventType.ORPHAN_CLOSED,
+            eventType = EventType.ORPHAN_STILL_OPEN,
             severity = Severity.WARN,
-            message = "Orphan decision closed as UNKNOWN — no closed-pnl match within window",
+            message = "Decision past orphan window but still OPEN on the exchange — not closed, no outcome",
             attrs = mapOf(
                 "decisionId" to decision.id,
                 "symbol" to decision.symbol,
                 "orphanHours" to config.outcomeOrphanHours.toString(),
             ),
         )
-        decisionOutcomeRepo.save(outcome)
+    }
+
+    /**
+     * (4) TRUE ORPHAN: no closed-pnl record AND no live position. Mark the decision closed but write NO
+     * DecisionOutcome — fabricating a 0-PnL UNKNOWN row poisons self-calibration and hides the real (unknown)
+     * result. The decision simply has no outcome, which is honest.
+     */
+    private suspend fun markOrphanClosedNoOutcome(decision: TradingDecision) {
+        logger.warn {
+            "Orphan decision ${decision.id} (${decision.symbol}) — no closed-pnl match and no live position " +
+                "after ${config.outcomeOrphanHours}h. Marking closed with NO outcome."
+        }
+        telemetry?.event(
+            eventType = EventType.ORPHAN_MARKED_CLOSED_NO_OUTCOME,
+            severity = Severity.WARN,
+            message = "Orphan decision marked closed with no outcome — no closed-pnl match and no live position",
+            attrs = mapOf(
+                "decisionId" to decision.id,
+                "symbol" to decision.symbol,
+                "orphanHours" to config.outcomeOrphanHours.toString(),
+            ),
+        )
         decisionRepo.markClosed(decision.id)
-        riskManager.recordOutcome(outcome)
+        stillOpenLogged.remove(decision.id)
     }
 
     private suspend fun inferExitReason(
