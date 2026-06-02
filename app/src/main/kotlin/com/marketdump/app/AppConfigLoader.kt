@@ -209,6 +209,53 @@ object AppConfigLoader {
             ?.let { parseDouble("reversalConfidenceThreshold", it, base.reversalConfidenceThreshold) }
             ?: base.reversalConfidenceThreshold
 
+        // --- Adaptive (ATR) exits (C.P0, flag-gated; OFF by default) ---
+        val exitAtrEnabled = parsed("MARKETDUMP_EXIT_ATR_ENABLED", "marketdump.exitAtrEnabled")
+            ?.let { parseBoolean("exitAtrEnabled", it, base.exitAtrEnabled) }
+            ?: base.exitAtrEnabled
+
+        val exitAtrInterval = parsed("MARKETDUMP_EXIT_ATR_INTERVAL", "marketdump.exitAtrInterval")
+            ?: base.exitAtrInterval
+
+        val exitAtrPeriod = parsed("MARKETDUMP_EXIT_ATR_PERIOD", "marketdump.exitAtrPeriod")
+            ?.let { parseInt("exitAtrPeriod", it, base.exitAtrPeriod) }
+            ?: base.exitAtrPeriod
+
+        val exitAtrStopMultiplier = parsed("MARKETDUMP_EXIT_ATR_STOP_MULTIPLIER", "marketdump.exitAtrStopMultiplier")
+            ?.let { parseDouble("exitAtrStopMultiplier", it, base.exitAtrStopMultiplier) }
+            ?: base.exitAtrStopMultiplier
+
+        val exitRewardRiskRatio = parsed("MARKETDUMP_EXIT_REWARD_RISK_RATIO", "marketdump.exitRewardRiskRatio")
+            ?.let { parseDouble("exitRewardRiskRatio", it, base.exitRewardRiskRatio) }
+            ?: base.exitRewardRiskRatio
+
+        val exitMinStopPercent = parsed("MARKETDUMP_EXIT_MIN_STOP_PERCENT", "marketdump.exitMinStopPercent")
+            ?.let { parseDouble("exitMinStopPercent", it, base.exitMinStopPercent) }
+            ?: base.exitMinStopPercent
+
+        val exitMaxStopPercent = parsed("MARKETDUMP_EXIT_MAX_STOP_PERCENT", "marketdump.exitMaxStopPercent")
+            ?.let { parseDouble("exitMaxStopPercent", it, base.exitMaxStopPercent) }
+            ?: base.exitMaxStopPercent
+
+        val exitAtrFallbackToFixed = parsed("MARKETDUMP_EXIT_ATR_FALLBACK_TO_FIXED", "marketdump.exitAtrFallbackToFixed")
+            ?.let { parseBoolean("exitAtrFallbackToFixed", it, base.exitAtrFallbackToFixed) }
+            ?: base.exitAtrFallbackToFixed
+
+        val exitBacktestLookbackDays = parsed("MARKETDUMP_EXIT_BACKTEST_LOOKBACK_DAYS", "marketdump.exitBacktestLookbackDays")
+            ?.let { parseInt("exitBacktestLookbackDays", it, base.exitBacktestLookbackDays) }
+            ?: base.exitBacktestLookbackDays
+
+        val exitBacktestPathInterval = parsed("MARKETDUMP_EXIT_BACKTEST_PATH_INTERVAL", "marketdump.exitBacktestPathInterval")
+            ?: base.exitBacktestPathInterval
+
+        val exitBacktestFeeBps = parsed("MARKETDUMP_EXIT_BACKTEST_FEE_BPS", "marketdump.exitBacktestFeeBps")
+            ?.let { parseDouble("exitBacktestFeeBps", it, base.exitBacktestFeeBps) }
+            ?: base.exitBacktestFeeBps
+
+        val exitBacktestSlippageBps = parsed("MARKETDUMP_EXIT_BACKTEST_SLIPPAGE_BPS", "marketdump.exitBacktestSlippageBps")
+            ?.let { parseDouble("exitBacktestSlippageBps", it, base.exitBacktestSlippageBps) }
+            ?: base.exitBacktestSlippageBps
+
         // --- Telemetry (Phase 3c-telemetry) ---
         val structuredLoggingEnabled = parsed("MARKETDUMP_STRUCTURED_LOGGING_ENABLED", "marketdump.structuredLoggingEnabled")
             ?.let { parseBoolean("structuredLoggingEnabled", it, base.structuredLoggingEnabled) }
@@ -282,6 +329,18 @@ object AppConfigLoader {
             maxRiskPerTradePercent = maxRiskPerTradePercent,
             maxPositionSizePercent = maxPositionSizePercent,
             reversalConfidenceThreshold = reversalConfidenceThreshold,
+            exitAtrEnabled = exitAtrEnabled,
+            exitAtrInterval = exitAtrInterval,
+            exitAtrPeriod = exitAtrPeriod,
+            exitAtrStopMultiplier = exitAtrStopMultiplier,
+            exitRewardRiskRatio = exitRewardRiskRatio,
+            exitMinStopPercent = exitMinStopPercent,
+            exitMaxStopPercent = exitMaxStopPercent,
+            exitAtrFallbackToFixed = exitAtrFallbackToFixed,
+            exitBacktestLookbackDays = exitBacktestLookbackDays,
+            exitBacktestPathInterval = exitBacktestPathInterval,
+            exitBacktestFeeBps = exitBacktestFeeBps,
+            exitBacktestSlippageBps = exitBacktestSlippageBps,
             structuredLoggingEnabled = structuredLoggingEnabled,
             telemetryDbEnabled = telemetryDbEnabled,
             telemetryRetentionInfoDays = telemetryRetentionInfoDays,
@@ -308,6 +367,7 @@ object AppConfigLoader {
                 "cooldownMin:${resolved.cooldownMinutes}/riskPerTrade:${resolved.maxRiskPerTradePercent}/" +
                 "posSize:${resolved.maxPositionSizePercent}/dailyLoss:${resolved.maxDailyLossPercent}/" +
                 "weeklyLoss:${resolved.maxWeeklyLossPercent}/reversalConf:${resolved.reversalConfidenceThreshold}, " +
+                "exitAtr=${resolved.exitAtrEnabled}(int:${resolved.exitAtrInterval}/stopMult:${resolved.exitAtrStopMultiplier}/rr:${resolved.exitRewardRiskRatio}/fallbackFixed:${resolved.exitAtrFallbackToFixed}), " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
                 "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +

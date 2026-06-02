@@ -33,6 +33,8 @@ internal class DecisionEngineImpl(
     private val reversalGuard: ReversalGuard,
     private val config: AppConfig,
     private val modelPerformanceRepo: ModelPerformanceRepository,
+    // C.P0: volatility-adaptive exits. Constructor-defaulted so existing tests/DI keep compiling.
+    private val atrExitPlanner: AtrExitPlanner = AtrExitPlanner(config),
 ) : DecisionEngine {
 
     /**
@@ -239,13 +241,47 @@ internal class DecisionEngineImpl(
             return DecisionEngineResult.BlockedByFallback(symbol, trigger)
         }
 
-        // Calculate SL from max risk per trade (ADR-001 §9.1)
-        // SL distance = entry * maxRiskPerTrade% / positionSize%
-        val slPercent = config.maxRiskPerTradePercent / config.maxPositionSizePercent
-        val stopLossPrice = when (consensusDirection) {
-            SignalDirection.LONG -> entryPrice * (1.0 - slPercent)
-            SignalDirection.SHORT -> entryPrice * (1.0 + slPercent)
+        // Exit geometry (SL + optional TP override).
+        // Fixed path (ADR-001 §9.1): SL distance = entry * maxRiskPerTrade% / positionSize% (~20%), TP +3%.
+        // C.P0 (flag-gated): when exitAtrEnabled, derive volatility-adaptive SL/TP from candle ATR instead.
+        val fixedSlPercent = config.maxRiskPerTradePercent / config.maxPositionSizePercent
+        val fixedStopLossPrice = when (consensusDirection) {
+            SignalDirection.LONG -> entryPrice * (1.0 - fixedSlPercent)
+            SignalDirection.SHORT -> entryPrice * (1.0 + fixedSlPercent)
             SignalDirection.NEUTRAL -> entryPrice
+        }
+
+        val stopLossPrice: Double
+        val targetPriceOverride: Double?
+        if (config.exitAtrEnabled) {
+            when (val exit = atrExitPlanner.plan(consensusDirection, entryPrice, context.marketSnapshot)) {
+                is AtrExitPlanner.Result.Plan -> {
+                    stopLossPrice = exit.stopLossPrice
+                    targetPriceOverride = exit.targetPrice
+                    logger.info {
+                        "ATR exit $symbol $consensusDirection: stop=${String.format("%.2f", exit.stopPercent)}% " +
+                            "(atr=${String.format("%.2f", exit.atrPercent)}% on ${exit.interval}), rr=${config.exitRewardRiskRatio}"
+                    }
+                }
+                is AtrExitPlanner.Result.Unavailable -> {
+                    if (config.exitAtrFallbackToFixed) {
+                        logger.warn { "ATR exit unavailable for $symbol (${exit.reason}); falling back to fixed exits" }
+                        stopLossPrice = fixedStopLossPrice
+                        targetPriceOverride = null
+                    } else {
+                        return DecisionEngineResult.NoAction(
+                            symbol = symbol,
+                            reason = "ATR exit unavailable: ${exit.reason}",
+                            signalConfidence = avgConfidence,
+                            consideredDirection = consensusDirection,
+                            hypotheticalEntryPrice = entryPrice.takeIf { it > 0 },
+                        )
+                    }
+                }
+            }
+        } else {
+            stopLossPrice = fixedStopLossPrice
+            targetPriceOverride = null
         }
 
         val proposed = ProposedDecision(
@@ -254,7 +290,7 @@ internal class DecisionEngineImpl(
             rationale = buildRationale(symbolSignals, consensusDirection),
             entryPrice = entryPrice,
             stopLossPrice = stopLossPrice,
-            targetPrice = null,
+            targetPrice = targetPriceOverride,
             requestedPositionSizePercent = config.maxPositionSizePercent,
             timeHorizon = bestSignal.timeHorizon,
             triggeredRules = symbolSignals.mapNotNull { it.signalType },

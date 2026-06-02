@@ -27,8 +27,14 @@ class AnalysisContextBuilderTest {
     private class MapKlineProvider(
         private val byInterval: Map<String, List<MarketEvent.CandleUpdate>>,
     ) : KlineProvider {
-        override suspend fun getKlines(symbol: String, interval: String, limit: Int, category: String) =
-            byInterval[interval] ?: emptyList()
+        override suspend fun getKlines(
+            symbol: String,
+            interval: String,
+            limit: Int,
+            category: String,
+            startTimeMs: Long?,
+            endTimeMs: Long?,
+        ) = byInterval[interval] ?: emptyList()
     }
 
     private class FakeRepo(private val byType: Map<MarketEventType, List<MarketEvent>>) : MarketEventRepository {

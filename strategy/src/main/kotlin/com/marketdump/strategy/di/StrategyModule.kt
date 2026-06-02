@@ -7,6 +7,7 @@ import com.marketdump.core.config.AppConfig
 import com.marketdump.core.config.StaticTradingUniverse
 import com.marketdump.core.logging.TelemetryEmitter
 import com.marketdump.strategy.AssetEligibilityService
+import com.marketdump.strategy.AtrExitPlanner
 import com.marketdump.strategy.DecisionEngineImpl
 import com.marketdump.strategy.FallbackStateRegistry
 import com.marketdump.strategy.PositionSizer
@@ -37,8 +38,10 @@ val strategyModule = module {
         ReversalGuard(config, get())
     }
 
+    single { AtrExitPlanner(getOrNull<AppConfig>() ?: AppConfig.DEFAULT) }
+
     single<DecisionEngine> {
         val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
-        DecisionEngineImpl(get(), get(), config, get())
+        DecisionEngineImpl(get(), get(), config, get(), get())
     }
 }

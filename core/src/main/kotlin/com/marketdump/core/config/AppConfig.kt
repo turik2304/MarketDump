@@ -37,6 +37,23 @@ data class AppConfig(
     val maxLeverage: Double = 3.0,
     val degradedModeMinConfidence: Double = 0.8,
 
+    // --- Adaptive (ATR) exits (C.P0, flag-gated; OFF by default → fixed +3% TP / 20% SL unchanged) ---
+    // When enabled, SL/TP are derived from candle ATR instead of the fixed ratios. Enable ONLY in
+    // DEMO/paper after the ExitRuleBacktestRunner pre-check shows the ATR rule beats fixed (+EV).
+    val exitAtrEnabled: Boolean = false,
+    val exitAtrInterval: String = "60",          // exchange interval code for ATR candles
+    val exitAtrPeriod: Int = 14,                 // ATR lookback (needs >= period+1 confirmed candles)
+    val exitAtrStopMultiplier: Double = 1.25,    // SL distance = ATR% * this multiplier
+    val exitRewardRiskRatio: Double = 1.6,       // TP distance = SL distance * this (reward:risk)
+    val exitMinStopPercent: Double = 0.8,        // clamp floor for SL distance (% of entry)
+    val exitMaxStopPercent: Double = 8.0,        // clamp ceiling for SL distance (% of entry)
+    val exitAtrFallbackToFixed: Boolean = false, // when enabled+ATR unavailable: false→NoAction, true→fixed
+    // ExitRuleBacktestRunner pre-check tuning:
+    val exitBacktestLookbackDays: Int = 21,
+    val exitBacktestPathInterval: String = "5",  // finer interval for TP/SL touch detection
+    val exitBacktestFeeBps: Double = 5.5,        // round-trip taker fee (bps)
+    val exitBacktestSlippageBps: Double = 2.0,
+
     // --- Self-teaching bounds (ADR-001 §11.5) ---
     val minOutcomesForSelfTeaching: Int = 50,
     val maxCalibrationDriftPercent: Double = 30.0,

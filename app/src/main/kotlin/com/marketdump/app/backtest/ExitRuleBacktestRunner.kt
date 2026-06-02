@@ -1,0 +1,565 @@
+package com.marketdump.app.backtest
+
+import com.marketdump.app.AppConfigLoader
+import com.marketdump.bybit.market.bybitPublicKlineProvider
+import com.marketdump.core.api.AnalysisResultRepository
+import com.marketdump.core.api.KlineProvider
+import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.AnalysisMarketSnapshot
+import com.marketdump.core.model.AnalysisResult
+import com.marketdump.core.model.MarketEvent
+import com.marketdump.core.model.SignalDirection
+import com.marketdump.storage.di.storageModule
+import com.marketdump.strategy.AtrExitPlanner
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import kotlinx.coroutines.runBlocking
+import org.koin.dsl.koinApplication
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * C.P0 pre-check (MANDATORY before enabling `exitAtrEnabled`): a lookahead-free kline backtest that
+ * measures the ATR exit rule against the current fixed +3% TP / 20% SL geometry over recent history,
+ * on IDENTICAL entries, so we never flip the flag on faith.
+ *
+ * Lookahead-free by construction:
+ *  - Each entry's ATR is computed from candles up to and INCLUDING the entry candle (all closed at the
+ *    decision instant) and NOTHING after — the post-entry path cannot leak into the entry's stop sizing.
+ *  - Path simulation begins strictly AFTER the entry candle closes; fetches are capped to the last
+ *    fully-closed interval so a still-forming live-edge candle never enters the simulation.
+ *
+ * It reuses the production [AtrExitPlanner] verbatim, so what it measures is exactly what enabling the
+ * flag would trade. Both-touched-in-one-candle is genuinely ambiguous at this resolution, so every arm
+ * is reported under BOTH tie-break policies (SL-first = pessimistic, TP-first = optimistic), and the
+ * verdict is taken on the risk-normalized R-multiple (ATR and fixed have very different stop distances,
+ * so raw notional expectancy is not comparable).
+ *
+ * Entries are sourced from [AnalysisResultRepository] when enough signal-conditioned entries exist;
+ * otherwise it falls back to a deterministic long/short GRID at analysis cadence — which stresses EXIT
+ * GEOMETRY ONLY, not signal quality. The active source is printed with the table and must be carried
+ * into the ledger.
+ */
+internal class ExitRuleBacktestRunner(
+    private val config: AppConfig,
+    private val klineProvider: KlineProvider,
+    private val analysisResultRepo: AnalysisResultRepository? = null,
+) {
+    private val atrPlanner = AtrExitPlanner(config)
+
+    enum class Arm { FIXED, ATR }
+    enum class TieBreak { SL_FIRST, TP_FIRST }
+
+    data class ArmStats(
+        val arm: Arm,
+        val tieBreak: TieBreak,
+        val trades: Int,
+        val wins: Int,
+        val losses: Int,
+        val unresolved: Int,
+        val winRatePct: Double,
+        val avgWinPct: Double,
+        val avgLossPct: Double,
+        val profitFactor: Double,
+        val expectancyPct: Double,
+        val avgRMultiple: Double,   // risk-normalized: mean(netPnl% / stop-distance%) over resolved trades
+        val unresolvedRatePct: Double,
+        val avgMaePct: Double,
+    )
+
+    data class BacktestReport(
+        val symbols: List<String>,
+        val windowDays: Int,
+        val atrInterval: String,
+        val atrPeriod: Int,
+        val stopMultiplier: Double,
+        val rewardRiskRatio: Double,
+        val pathInterval: String,
+        val feeBps: Double,
+        val slippageBps: Double,
+        val entrySource: String,
+        val signalConditioned: Boolean,
+        val tradesEvaluated: Int,
+        val skippedNoAtr: Int,
+        val perSymbolTrades: Map<String, Int>,
+        val degraded: List<String>,
+        val stats: List<ArmStats>,
+    ) {
+        fun stat(arm: Arm, tieBreak: TieBreak): ArmStats =
+            stats.first { it.arm == arm && it.tieBreak == tieBreak }
+
+        fun render(): String = buildString {
+            appendLine("=== Exit-rule backtest (C.P0 pre-check) ===")
+            appendLine("symbols=$symbols  window=${windowDays}d  atr=$atrInterval×$atrPeriod " +
+                "stopMult=$stopMultiplier rr=$rewardRiskRatio  path=$pathInterval  fees=${feeBps}bps slip=${slippageBps}bps")
+            appendLine("entries: $entrySource")
+            appendLine("trades=$tradesEvaluated (long+short per entry)  skipped(no-ATR)=$skippedNoAtr  perSymbol=$perSymbolTrades")
+            if (degraded.isNotEmpty()) appendLine("DEGRADED (fetch failed, excluded): $degraded")
+            appendLine()
+            appendLine(ROW_FMT.format("arm/tie-break", "N", "win%", "avgWin%", "avgLoss%", "PF", "expect%", "avgR", "unres%", "MAE%"))
+            appendLine("-".repeat(98))
+            for (arm in Arm.entries) for (tb in TieBreak.entries) {
+                val s = stat(arm, tb)
+                appendLine(ROW_FMT.format(
+                    "${arm.name.lowercase()}/${tb.name.lowercase()}",
+                    s.trades.toString(),
+                    fmt(s.winRatePct), fmt(s.avgWinPct), fmt(s.avgLossPct),
+                    pf(s.profitFactor), fmt(s.expectancyPct), fmt(s.avgRMultiple),
+                    fmt(s.unresolvedRatePct), fmt(s.avgMaePct),
+                ))
+            }
+            appendLine()
+            // Verdict on the CONSERVATIVE (SL-first) policy, judged on risk-normalized R (not raw %), since
+            // the ATR and fixed arms risk very different amounts per trade. ENABLE requires an ABSOLUTE floor
+            // (ATR must itself be +EV and clear the PF floor) — not merely beating a possibly-worse fixed arm.
+            val atr = stat(Arm.ATR, TieBreak.SL_FIRST)
+            val fixed = stat(Arm.FIXED, TieBreak.SL_FIRST)
+            val clearsFloor = atr.avgRMultiple > MIN_AVG_R && atr.profitFactor >= MIN_PROFIT_FACTOR
+            val beatsFixed = atr.avgRMultiple > fixed.avgRMultiple && atr.profitFactor > fixed.profitFactor
+            appendLine("Verdict (SL-first, conservative; ENABLE floor: avg-R > ${fmt(MIN_AVG_R)} AND PF >= ${fmt(MIN_PROFIT_FACTOR)}):")
+            appendLine(
+                if (isEnableEligible(atr, fixed))
+                    "  ENABLE-ELIGIBLE — ATR is +EV and clears the floor (avg-R ${fmt(atr.avgRMultiple)}, PF ${pf(atr.profitFactor)}) " +
+                        "and beats fixed (avg-R ${fmt(fixed.avgRMultiple)}, PF ${pf(fixed.profitFactor)}). Re-confirm on " +
+                        "signal-conditioned entries before flipping MARKETDUMP_EXIT_ATR_ENABLED."
+                else "  DO NOT ENABLE — " +
+                    (if (!clearsFloor) "ATR below the absolute floor (avg-R ${fmt(atr.avgRMultiple)}, PF ${pf(atr.profitFactor)}); " else "") +
+                    (if (!beatsFixed) "ATR does not beat fixed (avg-R ${fmt(fixed.avgRMultiple)}, PF ${pf(fixed.profitFactor)}); " else "") +
+                    "re-tune multipliers (still pre-enable, zero risk) or abort.",
+            )
+            if (!signalConditioned) {
+                appendLine("NOTE: GRID entries test exit geometry, not entry edge — do NOT read win% as live performance.")
+            }
+        }
+
+        private fun fmt(v: Double): String = String.format("%.3f", v)
+        private fun pf(v: Double): String = if (v.isInfinite()) "inf" else String.format("%.3f", v)
+
+        companion object {
+            private const val ROW_FMT = "%-20s %5s %7s %8s %9s %6s %8s %7s %7s %7s"
+
+            /** ATR must itself be +EV (risk-normalized) … */
+            internal const val MIN_AVG_R = 0.0
+            /** … and clear this profit-factor floor — an absolute bar, on top of beating fixed. */
+            internal const val MIN_PROFIT_FACTOR = 1.2
+
+            /**
+             * ENABLE gate (conservative SL-first arm): ATR must clear the absolute floor AND beat fixed.
+             * Beating a worse fixed arm is necessary but NOT sufficient — a negative-EV ATR never enables.
+             */
+            internal fun isEnableEligible(atr: ArmStats, fixed: ArmStats): Boolean =
+                atr.avgRMultiple > MIN_AVG_R && atr.profitFactor >= MIN_PROFIT_FACTOR &&
+                    atr.avgRMultiple > fixed.avgRMultiple && atr.profitFactor > fixed.profitFactor
+        }
+    }
+
+    suspend fun run(symbols: List<String>, nowMs: Long): BacktestReport {
+        val startMs = nowMs - config.exitBacktestLookbackDays.toLong() * MS_PER_DAY
+        val fetched = LinkedHashMap<String, Fetched>()
+        val degraded = ArrayList<String>()
+
+        for (symbol in symbols) {
+            runCatching {
+                val atrCandles = fetchRange(symbol, config.exitAtrInterval, startMs, nowMs)
+                val pathCandles = fetchRange(symbol, config.exitBacktestPathInterval, startMs, nowMs)
+                val signal = if (analysisResultRepo != null) {
+                    val results = analysisResultRepo.findRecent(symbol, SIGNAL_FETCH_LIMIT)
+                        .filter { it.timestamp.toEpochMilliseconds() >= startMs }
+                    signalEntries(symbol, results, atrCandles)
+                } else {
+                    emptyList()
+                }
+                Fetched(atrCandles, pathCandles, signal)
+            }.fold(
+                onSuccess = { f -> fetched[symbol] = f },
+                onFailure = { degraded += symbol },
+            )
+        }
+
+        // Decide the entry source PER SYMBOL: a symbol with enough signal history uses signal-conditioned
+        // entries, others fall back to the grid — so a thin-history symbol is still covered (not skipped).
+        val all = ArrayList<TradeEval>()
+        var skipped = 0
+        val perSymbol = LinkedHashMap<String, Int>()
+        val sourceBySymbol = LinkedHashMap<String, String>()
+        var anySignal = false
+        var anyGrid = false
+        for ((symbol, f) in fetched) {
+            val signalCount = f.signalEntries.size
+            val useSignal = analysisResultRepo != null && signalCount >= MIN_SIGNAL_ENTRIES
+            val entries = if (useSignal) f.signalEntries else gridEntries(f.atrCandles)
+            sourceBySymbol[symbol] = when {
+                useSignal -> { anySignal = true; "signal-conditioned($signalCount)" }
+                analysisResultRepo == null -> { anyGrid = true; "grid(no-repo)" }
+                else -> { anyGrid = true; "grid($signalCount signals<$MIN_SIGNAL_ENTRIES)" }
+            }
+            val se = evaluateEntries(symbol, entries, f.atrCandles, f.pathCandles)
+            all += se.evals
+            skipped += se.skipped
+            perSymbol[symbol] = se.evals.size
+        }
+        val signalConditioned = anySignal && !anyGrid
+        val entrySource = sourceBySymbol.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            .ifEmpty { "no entries" } + if (anyGrid) "  [grid = exit geometry only]" else ""
+
+        val stats = buildList {
+            for (arm in Arm.entries) for (tb in TieBreak.entries) add(aggregate(all, arm, tb))
+        }
+        return BacktestReport(
+            symbols = symbols,
+            windowDays = config.exitBacktestLookbackDays,
+            atrInterval = config.exitAtrInterval,
+            atrPeriod = config.exitAtrPeriod,
+            stopMultiplier = config.exitAtrStopMultiplier,
+            rewardRiskRatio = config.exitRewardRiskRatio,
+            pathInterval = config.exitBacktestPathInterval,
+            feeBps = config.exitBacktestFeeBps,
+            slippageBps = config.exitBacktestSlippageBps,
+            entrySource = entrySource,
+            signalConditioned = signalConditioned,
+            tradesEvaluated = all.size,
+            skippedNoAtr = skipped,
+            perSymbolTrades = perSymbol,
+            degraded = degraded,
+            stats = stats,
+        )
+    }
+
+    // --- internals (visible for tests in the same module) ---
+
+    /**
+     * [atrIndex] = the last ATR candle fully closed at the decision instant → ATR uses `[0..atrIndex]`.
+     * [entryTimeMs] = when the decision is actionable; the fill and the path both start at/after it (never
+     * at a price from before the signal). For grid entries this is the ATR candle's close; for signal
+     * entries it is the signal timestamp.
+     */
+    internal data class EntryPoint(val atrIndex: Int, val direction: SignalDirection, val entryTimeMs: Long)
+
+    internal data class ExitPlan(val stopLossPrice: Double, val targetPrice: Double)
+
+    internal data class TradeEval(
+        val symbol: String,
+        val direction: SignalDirection,
+        val entryPrice: Double,
+        val atr: ExitPlan,
+        val fixed: ExitPlan,
+        val atrTouch: Touch,
+        val fixedTouch: Touch,
+    )
+
+    internal data class SymbolEval(val evals: List<TradeEval>, val skipped: Int)
+
+    private class Fetched(
+        val atrCandles: List<MarketEvent.CandleUpdate>,
+        val pathCandles: List<MarketEvent.CandleUpdate>,
+        val signalEntries: List<EntryPoint>,
+    )
+
+    internal sealed class Touch(val maePct: Double) {
+        class Tp(mae: Double) : Touch(mae)
+        class Sl(mae: Double) : Touch(mae)
+        class Both(mae: Double) : Touch(mae)
+        class Unresolved(mae: Double) : Touch(mae)
+    }
+
+    /** Deterministic long/short grid: both directions at each ATR candle from `period`, stepped by cadence. */
+    internal fun gridEntries(atrCandles: List<MarketEvent.CandleUpdate>): List<EntryPoint> {
+        val atrIntervalMs = intervalToMinutes(config.exitAtrInterval)?.times(MS_PER_MINUTE) ?: return emptyList()
+        val stride = entryStride()
+        val out = ArrayList<EntryPoint>()
+        var i = config.exitAtrPeriod // smallest index where [0..i] holds period+1 candles
+        while (i in 0..atrCandles.lastIndex) {
+            // Grid decision lands at the candle's close — the moment its OHLC is known.
+            val entryTimeMs = atrCandles[i].timestamp.toEpochMilliseconds() + atrIntervalMs
+            for (direction in DIRECTIONS) out += EntryPoint(i, direction, entryTimeMs)
+            i += stride
+        }
+        return out
+    }
+
+    /**
+     * Signal-conditioned entries: each analysis result with a directional signal for [symbol] becomes an
+     * entry at the ATR candle in effect at the result's timestamp (the last candle that had closed by then),
+     * taking the signal's own direction. Requires the entry candle to be late enough for ATR to compute.
+     */
+    internal fun signalEntries(symbol: String, results: List<AnalysisResult>, atrCandles: List<MarketEvent.CandleUpdate>): List<EntryPoint> {
+        if (atrCandles.isEmpty()) return emptyList()
+        val atrIntervalMs = intervalToMinutes(config.exitAtrInterval)?.times(MS_PER_MINUTE) ?: return emptyList()
+        val out = ArrayList<EntryPoint>()
+        for (result in results) {
+            val direction = result.signals
+                .firstOrNull { it.symbol == symbol && (it.direction == SignalDirection.LONG || it.direction == SignalDirection.SHORT) }
+                ?.direction ?: continue
+            val tMs = result.timestamp.toEpochMilliseconds()
+            // ATR uses the last candle FULLY CLOSED by the analysis instant (start + interval <= t); the
+            // entry time is the signal timestamp itself, so the fill and path begin at/after the signal —
+            // never inside the candle still forming around it.
+            val idx = atrCandles.indexOfLast { it.timestamp.toEpochMilliseconds() + atrIntervalMs <= tMs }
+            if (idx >= config.exitAtrPeriod) out += EntryPoint(idx, direction, tMs)
+        }
+        return out
+    }
+
+    /**
+     * Evaluate the given [entries] for one symbol. [atrCandles] and [pathCandles] are OLDEST→NEWEST.
+     * Each entry's ATR plan uses candles `[0..entryIndex]` (inclusive) and the path uses candles strictly
+     * after the entry candle closes — the lookahead-free contract.
+     */
+    internal fun evaluateEntries(
+        symbol: String,
+        entries: List<EntryPoint>,
+        atrCandles: List<MarketEvent.CandleUpdate>,
+        pathCandles: List<MarketEvent.CandleUpdate>,
+    ): SymbolEval {
+        val evals = ArrayList<TradeEval>()
+        var skipped = 0
+        for (entry in entries) {
+            if (entry.atrIndex !in atrCandles.indices) continue
+            // Fill at the FIRST path candle at/after the decision time (the next obtainable price, never one
+            // from before the signal); walk the path — TP/SL touches and MAE — from that same candle. ATR
+            // uses only candles [0..atrIndex], all closed by the decision time. Together: lookahead-free.
+            val entryCandleIdx = pathCandles.indexOfFirst { it.timestamp.toEpochMilliseconds() >= entry.entryTimeMs }
+            if (entryCandleIdx < 0) continue
+            val entryPrice = pathCandles[entryCandleIdx].open
+            if (entryPrice <= 0.0) continue
+            val path = pathCandles.subList(entryCandleIdx, pathCandles.size)
+            val preEntry = atrCandles.subList(0, entry.atrIndex + 1)
+            val atrPlan = atrPlanFor(entry.direction, entryPrice, preEntry)
+            if (atrPlan == null) {
+                skipped++
+                continue
+            }
+            val fixedPlan = fixedPlanFor(entry.direction, entryPrice)
+            evals += TradeEval(
+                symbol = symbol,
+                direction = entry.direction,
+                entryPrice = entryPrice,
+                atr = atrPlan,
+                fixed = fixedPlan,
+                atrTouch = simulate(entry.direction, entryPrice, atrPlan, path),
+                fixedTouch = simulate(entry.direction, entryPrice, fixedPlan, path),
+            )
+        }
+        return SymbolEval(evals, skipped)
+    }
+
+    /** Grid evaluation (used by the no-repo path and by tests). */
+    internal fun evaluate(symbol: String, atrCandles: List<MarketEvent.CandleUpdate>, pathCandles: List<MarketEvent.CandleUpdate>): SymbolEval =
+        evaluateEntries(symbol, gridEntries(atrCandles), atrCandles, pathCandles)
+
+    /** Reuse the production planner so the backtest measures exactly what ENABLE would trade. */
+    internal fun atrPlanFor(direction: SignalDirection, entryPrice: Double, preEntryAtrCandles: List<MarketEvent.CandleUpdate>): ExitPlan? {
+        val snapshot = AnalysisMarketSnapshot(candlesByInterval = mapOf(config.exitAtrInterval to preEntryAtrCandles))
+        return when (val r = atrPlanner.plan(direction, entryPrice, snapshot)) {
+            is AtrExitPlanner.Result.Plan -> ExitPlan(r.stopLossPrice, r.targetPrice)
+            is AtrExitPlanner.Result.Unavailable -> null
+        }
+    }
+
+    /** Current production fixed geometry: SL = entry × (maxRisk%/maxPos%) (~20%), TP = ±3% (DecisionEngineImpl). */
+    internal fun fixedPlanFor(direction: SignalDirection, entryPrice: Double): ExitPlan {
+        val slFraction = config.maxRiskPerTradePercent / config.maxPositionSizePercent
+        return when (direction) {
+            SignalDirection.SHORT -> ExitPlan(entryPrice * (1.0 + slFraction), entryPrice * 0.97)
+            else -> ExitPlan(entryPrice * (1.0 - slFraction), entryPrice * 1.03)
+        }
+    }
+
+    /** First-touch walk over the post-entry path; tracks max adverse excursion until resolution. */
+    internal fun simulate(direction: SignalDirection, entryPrice: Double, plan: ExitPlan, path: List<MarketEvent.CandleUpdate>): Touch {
+        var worstAdverse = 0.0
+        for (c in path) {
+            val adverse = if (direction == SignalDirection.SHORT) {
+                (c.high - entryPrice) / entryPrice * 100.0
+            } else {
+                (entryPrice - c.low) / entryPrice * 100.0
+            }
+            if (adverse > worstAdverse) worstAdverse = adverse
+
+            val tpHit: Boolean
+            val slHit: Boolean
+            if (direction == SignalDirection.SHORT) {
+                tpHit = c.low <= plan.targetPrice
+                slHit = c.high >= plan.stopLossPrice
+            } else {
+                tpHit = c.high >= plan.targetPrice
+                slHit = c.low <= plan.stopLossPrice
+            }
+            if (tpHit && slHit) return Touch.Both(worstAdverse)
+            if (tpHit) return Touch.Tp(worstAdverse)
+            if (slHit) return Touch.Sl(worstAdverse)
+        }
+        return Touch.Unresolved(worstAdverse)
+    }
+
+    /** Net % return on notional after round-trip fees and per-leg slippage. */
+    internal fun netPnlPercent(direction: SignalDirection, entryPrice: Double, exitPrice: Double): Double {
+        val slip = config.exitBacktestSlippageBps / BPS_PER_UNIT
+        val roundTripFeePct = 2.0 * config.exitBacktestFeeBps / BPS_PER_UNIT * 100.0
+        return if (direction == SignalDirection.SHORT) {
+            val fillEntry = entryPrice * (1.0 - slip) // sell lower
+            val fillExit = exitPrice * (1.0 + slip)   // buy back higher
+            (fillEntry - fillExit) / fillEntry * 100.0 - roundTripFeePct
+        } else {
+            val fillEntry = entryPrice * (1.0 + slip) // buy higher
+            val fillExit = exitPrice * (1.0 - slip)   // sell lower
+            (fillExit - fillEntry) / fillEntry * 100.0 - roundTripFeePct
+        }
+    }
+
+    private fun aggregate(evals: List<TradeEval>, arm: Arm, tieBreak: TieBreak): ArmStats {
+        val winPnls = ArrayList<Double>()
+        val lossPnls = ArrayList<Double>()
+        val rMultiples = ArrayList<Double>()
+        val maes = ArrayList<Double>()
+        var unresolved = 0
+        for (e in evals) {
+            val plan = if (arm == Arm.FIXED) e.fixed else e.atr
+            val touch = if (arm == Arm.FIXED) e.fixedTouch else e.atrTouch
+            maes += touch.maePct
+            val riskPct = abs(e.entryPrice - plan.stopLossPrice) / e.entryPrice * 100.0
+            when (resolve(touch, tieBreak)) {
+                Outcome.WIN -> {
+                    val pnl = netPnlPercent(e.direction, e.entryPrice, plan.targetPrice)
+                    winPnls += pnl
+                    if (riskPct > 0.0) rMultiples += pnl / riskPct
+                }
+                Outcome.LOSS -> {
+                    val pnl = netPnlPercent(e.direction, e.entryPrice, plan.stopLossPrice)
+                    lossPnls += pnl
+                    if (riskPct > 0.0) rMultiples += pnl / riskPct
+                }
+                Outcome.UNRESOLVED -> unresolved++
+            }
+        }
+        val grossWin = winPnls.sum()
+        val grossLoss = lossPnls.sum() // <= 0
+        val profitFactor = when {
+            grossLoss < 0.0 -> grossWin / -grossLoss
+            grossWin > 0.0 -> Double.POSITIVE_INFINITY
+            else -> 0.0
+        }
+        val resolved = winPnls.size + lossPnls.size
+        return ArmStats(
+            arm = arm,
+            tieBreak = tieBreak,
+            trades = evals.size,
+            wins = winPnls.size,
+            losses = lossPnls.size,
+            unresolved = unresolved,
+            winRatePct = if (resolved > 0) winPnls.size.toDouble() / resolved * 100.0 else 0.0,
+            avgWinPct = if (winPnls.isNotEmpty()) winPnls.average() else 0.0,
+            avgLossPct = if (lossPnls.isNotEmpty()) lossPnls.average() else 0.0,
+            profitFactor = profitFactor,
+            expectancyPct = if (resolved > 0) (grossWin + grossLoss) / resolved else 0.0,
+            avgRMultiple = if (rMultiples.isNotEmpty()) rMultiples.average() else 0.0,
+            unresolvedRatePct = if (evals.isNotEmpty()) unresolved.toDouble() / evals.size * 100.0 else 0.0,
+            avgMaePct = if (maes.isNotEmpty()) maes.average() else 0.0,
+        )
+    }
+
+    private enum class Outcome { WIN, LOSS, UNRESOLVED }
+
+    private fun resolve(touch: Touch, tieBreak: TieBreak): Outcome = when (touch) {
+        is Touch.Tp -> Outcome.WIN
+        is Touch.Sl -> Outcome.LOSS
+        is Touch.Both -> if (tieBreak == TieBreak.TP_FIRST) Outcome.WIN else Outcome.LOSS
+        is Touch.Unresolved -> Outcome.UNRESOLVED
+    }
+
+    private fun entryStride(): Int {
+        val atrMinutes = intervalToMinutes(config.exitAtrInterval) ?: 1
+        return max(1, (config.analysisCycleIntervalMinutes / atrMinutes).toInt())
+    }
+
+    /**
+     * Page Bybit history backwards through [KlineProvider] (limit-capped per call) until the window
+     * `[startMs, endMs]` is covered. [endMs] is first capped to the last fully-closed interval so the
+     * current still-forming candle is never requested (it would otherwise be returned and — with
+     * `endTimeMs` set — wrongly marked confirmed, per F6). De-duplicates by start time; OLDEST→NEWEST.
+     */
+    internal suspend fun fetchRange(symbol: String, interval: String, startMs: Long, endMs: Long): List<MarketEvent.CandleUpdate> {
+        val intervalMs = intervalToMinutes(interval)?.times(MS_PER_MINUTE)
+        // Last instant strictly before the currently-forming candle of this interval begins.
+        val safeEnd = if (intervalMs != null && intervalMs > 0) (endMs / intervalMs) * intervalMs - 1 else endMs
+        if (safeEnd < startMs) return emptyList()
+
+        val byStart = sortedMapOf<Long, MarketEvent.CandleUpdate>()
+        var cursorEnd = safeEnd
+        var pages = 0
+        while (cursorEnd > startMs && pages < MAX_PAGES) {
+            pages++
+            val page = klineProvider.getKlines(
+                symbol = symbol,
+                interval = interval,
+                limit = PAGE_LIMIT,
+                startTimeMs = startMs,
+                endTimeMs = cursorEnd,
+            )
+            if (page.isEmpty()) break
+            // Store only CONFIRMED (closed) candles — the backtest must never size ATR or walk a path on a
+            // still-forming candle. The provider marks confirmation by the EXCHANGE clock, so even if the
+            // host-clock-derived end-cap let the forming candle slip through, it arrives confirmed=false and
+            // is dropped here. (The cursor below still uses the raw page, so pagination is unaffected.)
+            for (c in page) if (c.confirmed) byStart[c.timestamp.toEpochMilliseconds()] = c
+            val oldest = page.first().timestamp.toEpochMilliseconds() // page is oldest→newest
+            if (oldest <= startMs || page.size < PAGE_LIMIT) break
+            val nextEnd = oldest - 1
+            if (nextEnd >= cursorEnd) break // no progress guard
+            cursorEnd = nextEnd
+        }
+        return byStart.values.toList()
+    }
+
+    // Exact interval → minutes: numeric codes, "D" (1440), "W" (10080). "M" is intentionally absent —
+    // calendar months are variable-length, so a monthly ATR/path interval is unsupported and the guarded
+    // callers (gridEntries / signalEntries / fetchRange) safely yield nothing rather than approximate.
+    private fun intervalToMinutes(code: String): Int? = when (code.uppercase()) {
+        "D" -> 1_440
+        "W" -> 10_080
+        else -> code.toIntOrNull()
+    }
+
+    private companion object {
+        val DIRECTIONS = listOf(SignalDirection.LONG, SignalDirection.SHORT)
+        const val MS_PER_MINUTE = 60_000L
+        const val MS_PER_DAY = 24L * 60L * 60L * 1_000L
+        const val BPS_PER_UNIT = 10_000.0
+        const val PAGE_LIMIT = 1_000   // Bybit linear kline max per request
+        const val MAX_PAGES = 60       // backstop: 60×1000 candles ≫ 21d at 1m
+        const val SIGNAL_FETCH_LIMIT = 500
+        const val MIN_SIGNAL_ENTRIES = 20 // below this, signal history is too thin → grid (mechanics-only)
+    }
+}
+
+/**
+ * CLI entry for `./gradlew :app:exitBacktest`. Reads tuning from the same `MARKETDUMP_EXIT_*` env/props
+ * as the app (so operators re-tune multipliers and re-run with zero trading risk), fetches PUBLIC klines
+ * only (no credentials, paper-safe by construction), and prints the comparison table.
+ *
+ * If a database is reachable (DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD) it sources signal-conditioned
+ * entries from analysis history; otherwise it falls back to the deterministic grid (mechanics-only) and
+ * says so. Optional program args override the symbol list (default BTCUSDT, ETHUSDT).
+ */
+fun main(args: Array<String>) = runBlocking {
+    val config = AppConfigLoader.load()
+    val symbols = if (args.isNotEmpty()) args.toList() else listOf("BTCUSDT", "ETHUSDT")
+
+    // Isolated Koin so storage's createdAtStart DB init runs here; if no DB is reachable we fall back to grid.
+    val koinApp = runCatching { koinApplication { modules(storageModule) } }.getOrNull()
+    if (koinApp == null) {
+        println("exitBacktest: no DB reachable — using deterministic GRID entries (mechanics-only). " +
+            "Set DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD to source signal-conditioned entries.")
+    }
+    val repo = koinApp?.koin?.get<AnalysisResultRepository>()
+
+    val httpClient = HttpClient(CIO)
+    try {
+        val klineProvider = bybitPublicKlineProvider(httpClient, config.bybitMode)
+        val report = ExitRuleBacktestRunner(config, klineProvider, repo).run(symbols, System.currentTimeMillis())
+        println(report.render())
+    } finally {
+        httpClient.close()
+        koinApp?.close()
+    }
+}

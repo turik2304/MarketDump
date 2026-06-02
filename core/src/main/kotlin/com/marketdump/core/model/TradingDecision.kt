@@ -142,6 +142,8 @@ data class DecisionContext(
     val activeFallbacks: List<FallbackState> = emptyList(),
     val currentRegime: MarketRegime = MarketRegime.UNKNOWN,
     val cycleId: String? = null,
+    /** Higher-timeframe candle/structure snapshot (same one fed to the AI); used by ATR exits. Nullable/defaulted. */
+    val marketSnapshot: AnalysisMarketSnapshot? = null,
 )
 
 /**

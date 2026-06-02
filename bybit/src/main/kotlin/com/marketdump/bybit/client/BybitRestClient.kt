@@ -81,8 +81,21 @@ internal class BybitRestClient(
         return decodeResponse(publicGet("/v5/market/tickers?$params"))
     }
 
-    suspend fun getKlines(category: String = "linear", symbol: String, interval: String, limit: Int = 200): BybitKlineResult {
-        return decodeResponse(publicGet("/v5/market/kline?category=$category&symbol=$symbol&interval=$interval&limit=$limit"))
+    /** Returns the kline result paired with Bybit's server time (envelope `time`) for close-time reasoning. */
+    suspend fun getKlines(
+        category: String = "linear",
+        symbol: String,
+        interval: String,
+        limit: Int = 200,
+        startTimeMs: Long? = null,
+        endTimeMs: Long? = null,
+    ): Pair<BybitKlineResult, Long> {
+        val params = buildString {
+            append("category=$category&symbol=$symbol&interval=$interval&limit=$limit")
+            if (startTimeMs != null) append("&start=$startTimeMs")
+            if (endTimeMs != null) append("&end=$endTimeMs")
+        }
+        return decodeEnvelope(publicGet("/v5/market/kline?$params"))
     }
 
     // --- Private endpoints (signed) ---
@@ -315,13 +328,21 @@ internal class BybitRestClient(
      * [BybitApiException] with the raw body snippet on error, and only deserializes the
      * typed result once `retCode == 0`.
      */
-    private inline fun <reified T> decodeResponse(body: String): T {
+    private inline fun <reified T> decodeResponse(body: String): T = decodeEnvelope<T>(body).first
+
+    /**
+     * Decode the typed [result] AND the envelope `time` (Bybit's server clock at response). The server
+     * time lets callers reason about candle close-times without trusting the host clock (e.g. the kline
+     * provider's confirmed-candle determination, which must not admit a still-forming candle on skew).
+     */
+    private inline fun <reified T> decodeEnvelope(body: String): Pair<T, Long> {
         val ack = json.decodeFromString<BybitAckResponse>(body)
         if (ack.retCode != 0) {
             logger.warn { "Bybit API error ${ack.retCode}: ${ack.retMsg} (body: ${body.take(500)})" }
             throw BybitApiException(ack.retCode, ack.retMsg)
         }
-        return json.decodeFromString<BybitResponse<T>>(body).result
+        val envelope = json.decodeFromString<BybitResponse<T>>(body)
+        return envelope.result to envelope.time
     }
 
     private fun checkAckResponse(body: String) {

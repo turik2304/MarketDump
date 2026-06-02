@@ -231,6 +231,7 @@ internal class AnalysisCycleWorker(
                         autonomyPhase = config.operatingPhase,
                         activeFallbacks = fallbacks,
                         cycleId = cycleId,
+                        marketSnapshot = inputs.context.marketSnapshot,
                     )
 
                     val outcome = decisionEngine.evaluate(decisionContext)

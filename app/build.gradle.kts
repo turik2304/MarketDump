@@ -27,10 +27,23 @@ dependencies {
     implementation(libs.slf4j.api)
     implementation(libs.koin.core)
     implementation(libs.ktor.client.core)
+    implementation(libs.ktor.client.cio) // CIO engine for the exitBacktest CLI's public kline HttpClient
     implementation(libs.logstash.logback.encoder)
     runtimeOnly(libs.logback.classic)
 
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.kotlinx.coroutines.test)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.12.3")
+}
+
+// C.P0 pre-check: run the lookahead-free ATR-vs-fixed exit backtest over recent Bybit history.
+// Reads only PUBLIC market klines (no API keys, no orders) and reads MARKETDUMP_EXIT_* tuning from
+// the environment, so multipliers can be re-tuned and re-run with zero trading risk before ENABLE.
+//   ./gradlew :app:exitBacktest                      # default BTCUSDT, ETHUSDT
+//   ./gradlew :app:exitBacktest --args="BTCUSDT"     # custom symbols
+tasks.register<JavaExec>("exitBacktest") {
+    group = "verification"
+    description = "C.P0 pre-check: ATR-vs-fixed exit-rule backtest over recent Bybit klines (public data only)."
+    mainClass.set("com.marketdump.app.backtest.ExitRuleBacktestRunnerKt")
+    classpath = sourceSets["main"].runtimeClasspath
 }

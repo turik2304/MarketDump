@@ -173,6 +173,8 @@ class AnalysisCycleWorkerTest {
             interval: String,
             limit: Int,
             category: String,
+            startTimeMs: Long?,
+            endTimeMs: Long?,
         ): List<MarketEvent.CandleUpdate> = candles
     }
 

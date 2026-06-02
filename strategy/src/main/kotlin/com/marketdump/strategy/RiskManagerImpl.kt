@@ -67,35 +67,47 @@ internal class RiskManagerImpl(
             blockingRules.add("Stop-loss price required")
         }
 
-        // Rule 5: Max risk per trade (1% portfolio)
-        val slDistance = abs(decision.entryPrice - decision.stopLossPrice)
-        if (slDistance > 0 && decision.entryPrice > 0) {
-            val riskPercent = (slDistance / decision.entryPrice) * (decision.requestedPositionSizePercent)
-            if (riskPercent > config.maxRiskPerTradePercent) {
-                blockingRules.add("Risk per trade ${String.format("%.2f", riskPercent)}% exceeds max ${config.maxRiskPerTradePercent}%")
-            }
-        }
-
-        // Rule 6: Max position size (5% portfolio)
+        // Effective size: PositionSizer sizes by stop distance and caps at maxPositionSize; the actual
+        // order uses this, so the risk / exposure / leverage rules below are evaluated against it (not the
+        // raw requested size). A wide SL shrinks the position to hold risk at target; a tight (ATR) SL
+        // caps at maxPositionSize.
         val recommendedSize = positionSizer.calculate(
             portfolioBalance.totalEquityUsd,
             decision.entryPrice,
             decision.stopLossPrice,
         )
+        val effectiveSize = minOf(
+            decision.requestedPositionSizePercent,
+            recommendedSize,
+            config.maxPositionSizePercent,
+        )
+
+        // Rule 5: Max risk per trade (1% portfolio). Compare the EFFECTIVE size with a float epsilon so a
+        // trade whose risk lands exactly on the cap (e.g. 20% SL × 5% size = 1.00%) is not spuriously
+        // rejected by binary-float noise.
+        val slDistance = abs(decision.entryPrice - decision.stopLossPrice)
+        if (slDistance > 0 && decision.entryPrice > 0) {
+            val riskPercent = (slDistance / decision.entryPrice) * effectiveSize
+            if (riskPercent - config.maxRiskPerTradePercent > RISK_EPSILON) {
+                blockingRules.add("Risk per trade ${String.format("%.2f", riskPercent)}% exceeds max ${config.maxRiskPerTradePercent}%")
+            }
+        }
+
+        // Rule 6: Max position size (5% portfolio)
         if (decision.requestedPositionSizePercent > config.maxPositionSizePercent) {
             reasons.add("Position size capped from ${decision.requestedPositionSizePercent}% to ${config.maxPositionSizePercent}%")
         }
 
         // Rule 7: Max total exposure (30% portfolio)
         val currentExposure = openPositions.sumOf { it.size * it.entryPrice } / portfolioBalance.totalEquityUsd * 100
-        val newExposure = currentExposure + recommendedSize
+        val newExposure = currentExposure + effectiveSize
         if (newExposure > config.maxTotalExposurePercent) {
             blockingRules.add("Total exposure ${String.format("%.1f", newExposure)}% would exceed max ${config.maxTotalExposurePercent}%")
         }
 
         // Rule 8: Max leverage
         val requestedLeverage = if (decision.entryPrice > 0) {
-            (decision.requestedPositionSizePercent / 100.0) * portfolioBalance.totalEquityUsd / (portfolioBalance.availableBalanceUsd.coerceAtLeast(1.0))
+            (effectiveSize / 100.0) * portfolioBalance.totalEquityUsd / (portfolioBalance.availableBalanceUsd.coerceAtLeast(1.0))
         } else 0.0
         if (requestedLeverage > config.maxLeverage) {
             blockingRules.add("Effective leverage ${String.format("%.1f", requestedLeverage)}x exceeds max ${config.maxLeverage}x")
@@ -123,14 +135,14 @@ internal class RiskManagerImpl(
         }
 
         val requiresManualApproval = config.operatingPhase == com.marketdump.core.model.OperatingPhase.SUPERVISED_LIVE &&
-            recommendedSize > config.manualApprovalThresholdPercent
+            effectiveSize > config.manualApprovalThresholdPercent
 
         return RiskAssessment(
             approved = approved,
             riskScore = riskScore,
             level = level,
             reasons = reasons + blockingRules,
-            recommendedPositionSizePercent = recommendedSize.coerceAtMost(config.maxPositionSizePercent),
+            recommendedPositionSizePercent = effectiveSize,
             blockingRules = blockingRules,
             requiresManualApproval = requiresManualApproval,
         )
@@ -241,5 +253,10 @@ internal class RiskManagerImpl(
 
     override suspend fun setCooldown(symbol: String) = mutex.withLock {
         cooldowns[symbol] = Clock.System.now() + kotlin.time.Duration.parse("${config.cooldownMinutes}m")
+    }
+
+    private companion object {
+        /** Float tolerance so a risk-per-trade that equals the cap (e.g. 1.00% vs 1.0%) isn't false-blocked. */
+        const val RISK_EPSILON = 1e-9
     }
 }
