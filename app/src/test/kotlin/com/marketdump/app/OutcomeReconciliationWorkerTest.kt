@@ -177,6 +177,30 @@ class OutcomeReconciliationWorkerTest {
         timeHorizon = TimeHorizon.MEDIUM,
     )
 
+    private fun openShort(
+        id: String = "s1",
+        symbol: String = "BTCUSDT",
+        timestamp: Instant = Clock.System.now() - 10.minutes,
+        entryPrice: Double = 100.0,
+        stopLossPrice: Double = 105.0,
+        targetPrice: Double = 90.0,
+    ) = TradingDecision.OpenShort(
+        id = id,
+        timestamp = timestamp,
+        symbol = symbol,
+        rationale = "test",
+        consensusScore = 1.0,
+        riskScore = 0.1,
+        triggeringSignalIds = listOf("STUB"),
+        autonomyPhase = OperatingPhase.PAPER_SUPPORT,
+        tradingMode = TradingMode.PAPER,
+        entryPrice = entryPrice,
+        targetPrice = targetPrice,
+        stopLossPrice = stopLossPrice,
+        positionSizePercent = 5.0,
+        timeHorizon = TimeHorizon.MEDIUM,
+    )
+
     private fun livePosition(
         symbol: String = "BTCUSDT",
         side: SignalDirection = SignalDirection.LONG,
@@ -198,6 +222,7 @@ class OutcomeReconciliationWorkerTest {
         closedPnlUsd: Double = 50.0,
         createdTime: Instant = Clock.System.now() - 2.minutes,
         updatedTime: Instant = Clock.System.now() - 1.minutes,
+        orderId: String? = null,
     ) = ClosedTrade(
         symbol = symbol,
         side = side,
@@ -209,6 +234,7 @@ class OutcomeReconciliationWorkerTest {
         updatedTime = updatedTime,
         execType = "Trade",
         orderLinkId = null,
+        orderId = orderId,
     )
 
     private fun worker(
@@ -219,6 +245,87 @@ class OutcomeReconciliationWorkerTest {
         risk: RiskManager = RecordingRiskManager(),
         config: AppConfig = AppConfig(outcomeOrphanHours = 6.0),
     ) = OutcomeReconciliationWorker(config, executor, decisionRepo, outcomeRepo, eventRepo, risk)
+
+    @Test
+    fun `closed SHORT records outcome even though closed-pnl side is the closing side (Buy maps to LONG)`() = runTest {
+        // C.P0″ regression (the exact prod bug): Bybit /v5/position/closed-pnl `side` is the CLOSING-order side.
+        // A SHORT is closed by BUYING → side="Buy" → toDirection → LONG. The match must NOT gate on side equality,
+        // or every real outcome is dropped (decisions f7f938f1/7b9b4824 stayed is_open=true with 0 outcomes).
+        val decision = openShort()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val risk = RecordingRiskManager()
+        val trade = closedTrade(
+            side = SignalDirection.LONG, // closing a SHORT = Buy = LONG (the real Bybit closed-pnl payload)
+            avgExitPrice = 90.2,
+            closedPnlUsd = 40.0,
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 30.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes, risk = risk).runCycleSafe()
+        assertEquals(1, outcomes.saved.size, "closing-side closed-pnl must still match once the side gate is removed")
+        assertEquals(1, repo.closedIds.size)
+        assertEquals(40.0, risk.recorded.single().pnlAbsolute)
+    }
+
+    @Test
+    fun `closed LONG records outcome even though closed-pnl side is the closing side (Sell maps to SHORT)`() = runTest {
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            side = SignalDirection.SHORT, // closing a LONG = Sell = SHORT
+            createdTime = decision.timestamp + 1.seconds,
+            updatedTime = decision.timestamp + 30.seconds,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertEquals(1, outcomes.saved.size, "side gate removed: a long closed by selling still matches")
+    }
+
+    @Test
+    fun `match uses updatedTime so a trade created before the decision but closed after still matches`() = runTest {
+        // The match keys on the CLOSE time (updatedTime), not createdTime: a position whose closed-pnl createdTime
+        // predates the decision row must still match as long as it CLOSED after the decision opened.
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val trade = closedTrade(
+            createdTime = decision.timestamp - 5.minutes, // before the decision timestamp (old createdTime gate would drop it)
+            updatedTime = decision.timestamp + 30.seconds, // but closed after — matches on updatedTime
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(trade)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertEquals(1, outcomes.saved.size)
+    }
+
+    @Test
+    fun `two stale same-symbol decisions consume distinct closed-pnl rows (no double-attribution)`() = runTest {
+        // Oldest-first + per-cycle used-set + exclusive upper bound: each decision gets its OWN close, and one
+        // close is never attributed to two decisions. Passed unsorted to prove runCycle sorts oldest-first.
+        val now = Clock.System.now()
+        val older = openLong(id = "older", timestamp = now - 3.hours)
+        val newer = openLong(id = "newer", timestamp = now - 1.hours)
+        val repo = FakeDecisionRepo(listOf(newer, older))
+        val outcomes = FakeOutcomeRepo()
+        val risk = RecordingRiskManager()
+        // One-way mode: older's position closed before newer opened; newer's closed after.
+        val olderClose = closedTrade(
+            side = SignalDirection.SHORT, orderId = "close-older", closedPnlUsd = 11.0,
+            createdTime = older.timestamp + 1.minutes, updatedTime = older.timestamp + 2.minutes,
+        )
+        val newerClose = closedTrade(
+            side = SignalDirection.SHORT, orderId = "close-newer", closedPnlUsd = 22.0,
+            createdTime = newer.timestamp + 1.minutes, updatedTime = newer.timestamp + 2.minutes,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(newerClose, olderClose)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes, risk = risk).runCycleSafe()
+        assertEquals(2, outcomes.saved.size, "each decision gets its own distinct close")
+        val byDecision = outcomes.saved.associateBy { it.decisionId }
+        assertEquals(11.0, byDecision["older"]?.pnlAbsolute, "oldest decision ↔ earliest close")
+        assertEquals(22.0, byDecision["newer"]?.pnlAbsolute, "newer decision ↔ later close")
+    }
 
     @Test
     fun `live position with matching openedAt skips reconciliation`() = runTest {

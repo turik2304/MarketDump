@@ -121,9 +121,13 @@ internal class OutcomeReconciliationWorker(
         val openDecisions = decisionRepo.findOpen(limit = 500)
             .filter { cutoff == null || it.timestamp >= cutoff }
             .filter { it is TradingDecision.OpenLong || it is TradingDecision.OpenShort }
+            .sortedBy { it.timestamp } // oldest-first: an older decision claims its own close before a newer one
 
+        // Per-cycle guard: one closed-PnL row reconciles AT MOST one decision — prevents a single close from
+        // being attributed to multiple stale same-symbol open decisions.
+        val usedClosedTradeKeys = HashSet<String>()
         for (decision in openDecisions) {
-            reconcileDecision(decision, livePositions, portfolioEquity)
+            reconcileDecision(decision, livePositions, portfolioEquity, openDecisions, usedClosedTradeKeys)
         }
 
         // Sliding-window losses can age out without any close firing recordOutcome —
@@ -135,6 +139,8 @@ internal class OutcomeReconciliationWorker(
         decision: TradingDecision,
         livePositions: List<Position>,
         portfolioEquity: Double,
+        openDecisions: List<TradingDecision>,
+        usedClosedTradeKeys: MutableSet<String>,
     ) {
         val side = decision.openSide() ?: return
         val symbol = decision.symbol
@@ -159,10 +165,11 @@ internal class OutcomeReconciliationWorker(
             logger.warn(e) { "Closed-trades read failed for $symbol — deferring decision ${decision.id} (no orphan-close on a failed read)" }
             return
         }
-        val match = candidates
-            .filter { it.side == side && it.createdTime >= decision.timestamp }
-            .minByOrNull { it.createdTime }
+        val match = findClosedPnlMatch(decision, side, candidates, openDecisions, usedClosedTradeKeys)
         if (match != null) {
+            // Reserve this closed-pnl row so a sibling same-symbol decision can't claim it this cycle (even if
+            // we defer the write below). usedKeys is per-cycle, so a deferred decision is re-evaluated next cycle.
+            usedClosedTradeKeys.add(closedTradeKey(match))
             // Defer rather than persist portfolioEquityAtClose=0 when the balance read was unavailable.
             if (portfolioEquity <= 0.0) {
                 logger.warn { "Portfolio equity unavailable (<=0) — deferring outcome for ${decision.id} until balance reads cleanly" }
@@ -195,6 +202,60 @@ internal class OutcomeReconciliationWorker(
         // closed but write NO outcome — a fabricated 0-PnL UNKNOWN row poisons calibration and hides the truth.
         if (pastOrphanWindow) markOrphanClosedNoOutcome(decision)
     }
+
+    /**
+     * Match a closed-PnL row to [decision] WITHOUT gating on side. Bybit `/v5/position/closed-pnl` reports the
+     * CLOSING-order side (a short closed by buying → "Buy" → LONG), so `side` equality would drop every real
+     * match — the root cause of the dropped-outcome bug. One position per symbol-side + per-symbol fetch means
+     * symbol + close-time ordering identify the close; `closedPnl` is already position-signed and
+     * [writeOutcome]/[inferExitReason] use the decision's own side/entry/SL/TP, so [ClosedTrade.side] is unused
+     * for correctness here (diagnostic only).
+     *
+     * Selection: among candidates whose CLOSE time ([ClosedTrade.updatedTime]) is at/after the decision (minus
+     * the existing lookback slack, to absorb clock skew) and STRICTLY BEFORE the next same-symbol open
+     * decision's timestamp (an exclusive upper bound — a new position opens only after the prior closed in
+     * one-way mode, so this stops an older decision whose own close-row is missing from stealing a newer
+     * decision's close), and whose de-dupe key has not been consumed this cycle, pick the earliest close.
+     */
+    private fun findClosedPnlMatch(
+        decision: TradingDecision,
+        side: SignalDirection,
+        candidates: List<ClosedTrade>,
+        openDecisions: List<TradingDecision>,
+        usedKeys: Set<String>,
+    ): ClosedTrade? {
+        val slackMs = (config.outcomeLookbackMinutesSlack.minutes).inWholeMilliseconds
+        val floorMs = decision.timestamp.toEpochMilliseconds() - slackMs
+        val upperBoundMs = openDecisions
+            .filter { it.symbol == decision.symbol && it.timestamp > decision.timestamp }
+            .minByOrNull { it.timestamp }
+            ?.timestamp?.toEpochMilliseconds()
+            ?: Long.MAX_VALUE
+        val match = candidates
+            .filter {
+                val t = it.updatedTime.toEpochMilliseconds()
+                t >= floorMs && t < upperBoundMs && closedTradeKey(it) !in usedKeys
+            }
+            .minByOrNull { it.updatedTime }
+        if (match != null) {
+            logger.info {
+                "Closed-pnl match: decision=${decision.id} symbol=${decision.symbol} decisionSide=$side " +
+                    "closedPnlSide=${match.side} closedPnl=${match.closedPnlUsd} updatedTime=${match.updatedTime} " +
+                    "(side gate intentionally ignored — Bybit closed-pnl side is the closing-order side)"
+            }
+        } else if (candidates.isNotEmpty()) {
+            logger.warn {
+                "No closed-pnl match for decision=${decision.id} (${decision.symbol}) despite ${candidates.size} " +
+                    "candidate(s): " + candidates.joinToString { "side=${it.side},updated=${it.updatedTime},pnl=${it.closedPnlUsd}" }
+            }
+        }
+        return match
+    }
+
+    /** Stable de-dupe key for a closed-PnL row: Bybit's closing-order [ClosedTrade.orderId] when present, else a content key. */
+    private fun closedTradeKey(t: ClosedTrade): String =
+        t.orderId ?: "${t.symbol}:${t.createdTime.toEpochMilliseconds()}:${t.updatedTime.toEpochMilliseconds()}:" +
+            "${t.closedPnlUsd}:${t.closedSize}:${t.avgEntryPrice}:${t.avgExitPrice}"
 
     private suspend fun writeOutcome(
         decision: TradingDecision,

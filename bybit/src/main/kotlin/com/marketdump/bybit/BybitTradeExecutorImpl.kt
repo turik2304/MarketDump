@@ -135,6 +135,17 @@ internal class BybitTradeExecutorImpl(
         // A network/API failure THROWS so outcome reconciliation can distinguish "couldn't check" from "no
         // close" and never fabricate an orphan outcome on a failed read. Empty = confirmed: no closed trade.
         val result = restClient.getClosedPnl(symbol = symbol, startTime = sinceMs, limit = 50)
+        // Diagnostic: closed-pnl `side` is the CLOSING-order side (a short closes by BUYING → "Buy"), which is
+        // exactly why outcome matching must NOT gate on it. Log the raw rows so any capture mismatch is debuggable.
+        if (result.list.isNotEmpty()) {
+            logger.info {
+                "closed-pnl[$symbol] fetched ${result.list.size} row(s): " +
+                    result.list.joinToString {
+                        "side=${it.side},created=${it.createdTime},updated=${it.updatedTime}," +
+                            "pnl=${it.closedPnl},size=${it.closedSize},orderId=${it.orderId}"
+                    }
+            }
+        }
         return result.list.mapNotNull { item ->
             val closedPnl = item.closedPnl.toDoubleOrNull() ?: return@mapNotNull null
             val avgEntry = item.avgEntryPrice.toDoubleOrNull() ?: return@mapNotNull null
@@ -154,6 +165,8 @@ internal class BybitTradeExecutorImpl(
                 execType = item.execType,
                 // v5 /v5/position/closed-pnl does not return orderLinkId.
                 orderLinkId = null,
+                // orderId IS returned (the closing order) — used only as a stable de-dupe key in the reconciler.
+                orderId = item.orderId,
             )
         }
     }
