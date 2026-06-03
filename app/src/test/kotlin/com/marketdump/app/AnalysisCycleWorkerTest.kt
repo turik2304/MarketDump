@@ -195,6 +195,7 @@ class AnalysisCycleWorkerTest {
         override suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision? = null
         override suspend fun markClosed(decisionId: String) = Unit
         override suspend fun findLatestCloseForOriginalDecision(originalDecisionId: String): TradingDecision? = null
+        override suspend fun findNextPositionOpenTimestampAfter(symbol: String, after: Instant): Instant? = null
     }
 
     private val noopNonActionRepo = object : NonActionRepository {

@@ -72,6 +72,12 @@ class OutcomeReconciliationWorkerTest {
     private class FakeDecisionRepo(
         openDecisions: List<TradingDecision> = emptyList(),
         private val closeForOriginal: Map<String, TradingDecision> = emptyMap(),
+        // C.P1: same-symbol opens that are CLOSED but outcome-proven (have a DecisionOutcome). Together with the
+        // currently-open `open` list they are the "realized" opens that bound closed-pnl attribution.
+        private val outcomeProvenDecisions: List<TradingDecision> = emptyList(),
+        // C.P1: CLOSED same-symbol OPEN_* rows with NO outcome (failed/no-fill "phantom" opens). They EXIST in the
+        // table but are NOT realized, so they must NEVER bound — modeled so the phantom regression isn't vacuous.
+        private val phantomDecisions: List<TradingDecision> = emptyList(),
     ) : DecisionRepository {
         private val open = openDecisions.toMutableList()
         val closedIds = mutableListOf<String>()
@@ -86,6 +92,19 @@ class OutcomeReconciliationWorkerTest {
         }
         override suspend fun findLatestCloseForOriginalDecision(originalDecisionId: String): TradingDecision? =
             closeForOriginal[originalDecisionId]
+        override suspend fun findNextPositionOpenTimestampAfter(symbol: String, after: Instant): Instant? {
+            // Mirror the Exposed impl: scan ALL same-symbol OPEN_* rows (open + closed) but bound only on the
+            // REALIZED ones — currently open (`open`, i.e. is_open=true) OR outcome-proven. Phantoms are scanned
+            // yet excluded by the realizedIds filter, exactly as the real `is_open OR EXISTS(outcome)` query does.
+            val realizedIds = (open.map { it.id } + outcomeProvenDecisions.map { it.id }).toSet()
+            return (open + outcomeProvenDecisions + phantomDecisions)
+                .filter {
+                    (it is TradingDecision.OpenLong || it is TradingDecision.OpenShort) &&
+                        it.symbol == symbol && it.timestamp > after && it.id in realizedIds
+                }
+                .minByOrNull { it.timestamp }
+                ?.timestamp
+        }
     }
 
     private class FakeOutcomeRepo(
@@ -345,7 +364,7 @@ class OutcomeReconciliationWorkerTest {
     }
 
     @Test
-    fun `live position with matching openedAt skips reconciliation`() = runTest {
+    fun `live same-symbol-side position skips reconciliation`() = runTest {
         val decision = openLong()
         val repo = FakeDecisionRepo(listOf(decision))
         val outcomes = FakeOutcomeRepo()
@@ -478,8 +497,8 @@ class OutcomeReconciliationWorkerTest {
 
     @Test
     fun `live position still open past the orphan window is left open with NO outcome`() = runTest {
-        // The wedge regression: the position filled a few seconds AFTER the decision (openedAt > timestamp),
-        // which the old `openedAt <= timestamp` guard mis-classified as orphaned. It must now stay open.
+        // The wedge regression: a live same-symbol-side position past the orphan window must stay open. (openedAt
+        // is no longer consulted — C.P1 — but this still pins "a live position ⇒ never orphan-close".)
         val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
         val repo = FakeDecisionRepo(listOf(oldDecision))
         val outcomes = FakeOutcomeRepo()
@@ -494,10 +513,10 @@ class OutcomeReconciliationWorkerTest {
     }
 
     @Test
-    fun `older aggregated live position past orphan window is left open (openedAt before grace)`() = runTest {
-        // C.P0‴ repro (fd8005ed): a live same-symbol-side position whose openedAt is BEFORE the attribution grace
-        // (e.g. this OPEN_SHORT ADDED to a pre-existing aggregated one-way position) must NOT be terminal-closed.
-        // The old openedAt-grace-only guard wrongly classified it as a true orphan and closed a live decision.
+    fun `older (sticky-createdTime) live position past orphan window is left open`() = runTest {
+        // C.P0‴ repro (fd8005ed) / C.P1: a live same-symbol-side position whose Bybit openedAt (createdTime) is
+        // OLDER than the decision must NOT be terminal-closed. createdTime is sticky (the first-ever open, not the
+        // current position's), so it is no longer consulted at all — symbol+side liveness alone keeps it open.
         val oldDecision = openShort(symbol = "ETHUSDT", timestamp = Clock.System.now() - 7.hours)
         val repo = FakeDecisionRepo(listOf(oldDecision))
         val outcomes = FakeOutcomeRepo()
@@ -506,7 +525,7 @@ class OutcomeReconciliationWorkerTest {
                 livePosition(
                     symbol = "ETHUSDT",
                     side = SignalDirection.SHORT,
-                    openedAt = oldDecision.timestamp - 30.minutes, // OLDER than decision − grace ⇒ fails attribution match
+                    openedAt = oldDecision.timestamp - 30.minutes, // OLDER than the decision (sticky createdTime) — no longer consulted
                 ),
             ),
             closedTrades = mapOf("ETHUSDT" to emptyList()),
@@ -712,6 +731,117 @@ class OutcomeReconciliationWorkerTest {
         // Only 'new' reconciles; 'old' is below the cutoff.
         assertEquals(1, outcomes.saved.size)
         assertEquals("new", outcomes.saved.single().decisionId)
+    }
+
+    @Test
+    fun `re-armed decision does not steal a newer outcome-proven decision's close (C P1 upper bound)`() = runTest {
+        // C.P1 / Task #75: an older decision RE-ARMED (is_open=true) for retro-capture, whose OWN close has aged
+        // out of Bybit's window, must NOT grab a NEWER same-symbol decision's close. The newer decision is closed
+        // WITH an outcome ("outcome-proven"), so it bounds the older's match window from above.
+        val now = Clock.System.now()
+        val older = openShort(id = "older", symbol = "ETHUSDT", timestamp = now - 10.hours)
+        val newer = openShort(id = "newer", symbol = "ETHUSDT", timestamp = now - 2.hours)
+        val repo = FakeDecisionRepo(
+            openDecisions = listOf(older),           // older is re-armed (open); newer is already closed
+            outcomeProvenDecisions = listOf(newer),  // newer is outcome-proven → it bounds older
+        )
+        val outcomes = FakeOutcomeRepo()
+        // Only the NEWER decision's close survives in Bybit's window; older's own close is gone.
+        val newerClose = closedTrade(
+            symbol = "ETHUSDT", side = SignalDirection.LONG, closedPnlUsd = 99.0,
+            createdTime = newer.timestamp + 1.minutes, updatedTime = newer.timestamp + 2.minutes,
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("ETHUSDT" to listOf(newerClose)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty(), "older must NOT capture the newer decision's close (bounded out)")
+    }
+
+    @Test
+    fun `an outcome-proven next decision bounds the match without shadowing the older's own close`() = runTest {
+        // The bound comes from the repo query (open OR outcome-proven), NOT the in-memory open list: the newer
+        // decision is already CLOSED (absent from findOpen) yet still bounds. The older decision matches its OWN
+        // close and never the newer's.
+        val now = Clock.System.now()
+        val older = openShort(id = "older", symbol = "ETHUSDT", timestamp = now - 10.hours)
+        val newer = openShort(id = "newer", symbol = "ETHUSDT", timestamp = now - 3.hours)
+        val repo = FakeDecisionRepo(
+            openDecisions = listOf(older),
+            outcomeProvenDecisions = listOf(newer),
+        )
+        val outcomes = FakeOutcomeRepo()
+        val olderClose = closedTrade(
+            symbol = "ETHUSDT", side = SignalDirection.LONG, orderId = "older-close", closedPnlUsd = 11.0,
+            createdTime = older.timestamp + 1.minutes, updatedTime = older.timestamp + 2.minutes, // within [older, newer)
+        )
+        val newerClose = closedTrade(
+            symbol = "ETHUSDT", side = SignalDirection.LONG, orderId = "newer-close", closedPnlUsd = 99.0,
+            createdTime = newer.timestamp + 1.minutes, updatedTime = newer.timestamp + 2.minutes, // at/after the bound
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("ETHUSDT" to listOf(olderClose, newerClose)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertEquals(1, outcomes.saved.size)
+        assertEquals(11.0, outcomes.saved.single().pnlAbsolute, "older matches its OWN close, not the newer's")
+    }
+
+    @Test
+    fun `a phantom no-fill OPEN decision (closed, no outcome) does not bound the match`() = runTest {
+        // Codex P1 guard: a decision row is persisted BEFORE execution; a failed/no-fill open is later markClosed
+        // but keeps decision_type=OPEN_* with NO outcome. It is NOT "realized" (neither open nor outcome-proven),
+        // so it must NOT bound — else it would truncate an older decision's window and drop its valid close.
+        val now = Clock.System.now()
+        val older = openShort(id = "older", symbol = "ETHUSDT", timestamp = now - 10.hours)
+        // The phantom EXISTS in the table (OPEN_* at now-3h) but never filled → closed, no outcome. A buggy
+        // any-status bound would pick it (now-3h) and drop older's later close; the realized filter must skip it.
+        val phantom = openShort(id = "phantom", symbol = "ETHUSDT", timestamp = now - 3.hours)
+        val repo = FakeDecisionRepo(openDecisions = listOf(older), phantomDecisions = listOf(phantom))
+        val outcomes = FakeOutcomeRepo()
+        val olderClose = closedTrade(
+            symbol = "ETHUSDT", side = SignalDirection.LONG, closedPnlUsd = 11.0,
+            createdTime = older.timestamp + 1.minutes,
+            updatedTime = now - 2.hours, // AFTER the phantom's now-3h — dropped if the phantom wrongly bounded
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("ETHUSDT" to listOf(olderClose)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertEquals(1, outcomes.saved.size, "the phantom must not bound — older still matches its later close")
+        assertEquals(11.0, outcomes.saved.single().pnlAbsolute)
+    }
+
+    @Test
+    fun `a Close decision between opens does not bound the match (OPEN-type filter)`() = runTest {
+        // The bound considers only OPEN_* decisions. A SIGNAL_REVERSAL CloseShort sitting between an open and its
+        // closed-pnl must NOT bound (its timestamp would wrongly truncate the window). It is injected into the
+        // realized set to prove the OPEN_* type filter excludes it.
+        val now = Clock.System.now()
+        val older = openShort(id = "older", symbol = "ETHUSDT", timestamp = now - 10.hours)
+        val closeBetween = TradingDecision.CloseShort(
+            id = "close-between",
+            timestamp = now - 6.hours,
+            symbol = "ETHUSDT",
+            rationale = "reversal",
+            consensusScore = 1.0,
+            riskScore = 0.0,
+            exitPrice = 100.0,
+            originalDecisionId = "x",
+            positionId = "ETHUSDT_SHORT",
+        )
+        val repo = FakeDecisionRepo(
+            openDecisions = listOf(older),
+            outcomeProvenDecisions = listOf(closeBetween), // a CloseShort — must be ignored by the OPEN_* filter
+        )
+        val outcomes = FakeOutcomeRepo()
+        val olderClose = closedTrade(
+            symbol = "ETHUSDT", side = SignalDirection.LONG, closedPnlUsd = 11.0,
+            createdTime = older.timestamp + 1.minutes,
+            updatedTime = now - 2.hours, // AFTER the CloseShort's now-6h — dropped if the CloseShort wrongly bounded
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("ETHUSDT" to listOf(olderClose)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertEquals(1, outcomes.saved.size, "a CloseShort must not bound — older still matches its later close")
+        assertEquals(11.0, outcomes.saved.single().pnlAbsolute)
     }
 
     private fun priceEvent(symbol: String, price: Double, timestamp: Instant) =

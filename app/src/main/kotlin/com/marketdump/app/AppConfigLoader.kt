@@ -204,10 +204,11 @@ object AppConfigLoader {
             ?.takeIf { it > 0.0 }
             ?: base.outcomeOrphanHours
 
-        val outcomePositionMatchGraceMinutes = parsed("MARKETDUMP_OUTCOME_POSITION_MATCH_GRACE_MINUTES", "marketdump.outcomePositionMatchGraceMinutes")
-            ?.let { parseLong("outcomePositionMatchGraceMinutes", it, base.outcomePositionMatchGraceMinutes) }
-            ?.takeIf { it >= 0 }
-            ?: base.outcomePositionMatchGraceMinutes
+        // C.P1: outcomePositionMatchGraceMinutes is retired — Bybit one-way position.createdTime is sticky, so the
+        // openedAt-grace attribution match was dead code. Warn once if the retired knob is still set, then ignore.
+        if (parsed("MARKETDUMP_OUTCOME_POSITION_MATCH_GRACE_MINUTES", "marketdump.outcomePositionMatchGraceMinutes") != null) {
+            logger.warn { "MARKETDUMP_OUTCOME_POSITION_MATCH_GRACE_MINUTES retired and ignored (C.P1)" }
+        }
 
         val maxRiskPerTradePercent = parsed("MARKETDUMP_MAX_RISK_PER_TRADE_PERCENT", "marketdump.maxRiskPerTradePercent")
             ?.let { parseDouble("maxRiskPerTradePercent", it, base.maxRiskPerTradePercent) }
@@ -339,7 +340,6 @@ object AppConfigLoader {
             maxWeeklyLossPercent = maxWeeklyLossPercent,
             cooldownMinutes = cooldownMinutes,
             outcomeOrphanHours = outcomeOrphanHours,
-            outcomePositionMatchGraceMinutes = outcomePositionMatchGraceMinutes,
             maxRiskPerTradePercent = maxRiskPerTradePercent,
             maxPositionSizePercent = maxPositionSizePercent,
             reversalConfidenceThreshold = reversalConfidenceThreshold,
@@ -382,7 +382,7 @@ object AppConfigLoader {
                 "posSize:${resolved.maxPositionSizePercent}/dailyLoss:${resolved.maxDailyLossPercent}/" +
                 "weeklyLoss:${resolved.maxWeeklyLossPercent}/reversalConf:${resolved.reversalConfidenceThreshold}, " +
                 "exitAtr=${resolved.exitAtrEnabled}(int:${resolved.exitAtrInterval}/stopMult:${resolved.exitAtrStopMultiplier}/rr:${resolved.exitRewardRiskRatio}/fallbackFixed:${resolved.exitAtrFallbackToFixed}), " +
-                "orphan=${resolved.outcomeOrphanHours}h/matchGrace:${resolved.outcomePositionMatchGraceMinutes}m, " +
+                "orphan=${resolved.outcomeOrphanHours}h, " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
                 "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +

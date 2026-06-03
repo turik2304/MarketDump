@@ -3,7 +3,9 @@ package com.marketdump.storage.repository
 import com.marketdump.core.api.DecisionRepository
 import com.marketdump.core.model.TradingDecision
 import com.marketdump.storage.dbQuery
+import com.marketdump.storage.table.DecisionOutcomesTable
 import com.marketdump.storage.table.DecisionsTable
+import kotlin.time.Instant
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -13,6 +15,9 @@ import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.core.*
 
 private val json = Json { ignoreUnknownKeys = true }
+
+// C.P1: position-OPEN decision types — a CloseLong/CloseShort never bounds closed-pnl attribution.
+private val OPEN_DECISION_TYPES = listOf("OPEN_LONG", "OPEN_SHORT")
 
 internal class ExposedDecisionRepository : DecisionRepository {
 
@@ -83,6 +88,44 @@ internal class ExposedDecisionRepository : DecisionRepository {
             .limit(1)
             .map { json.decodeFromString<TradingDecision>(it[DecisionsTable.payload]) }
             .singleOrNull()
+    }
+
+    override suspend fun findNextPositionOpenTimestampAfter(symbol: String, after: Instant): Instant? = dbQuery {
+        // C.P1 / Task #75: exclusive upper bound for closed-pnl attribution = the next REALIZED same-symbol open
+        // (open OR outcome-proven). Two indexed lookups, take the earlier — equivalent to "is_open OR EXISTS
+        // outcome", clearer than a correlated subquery. A phantom no-fill OPEN_* (closed, no outcome) is in
+        // NEITHER set, so it never bounds. (symbol,timestamp) is indexed; decision_outcomes.decision_id is its PK.
+        // The two reads aren't in one snapshot, but the only writer (the reconciler) holds cycleMutex, so a
+        // same-symbol outcome can't land between them within a cycle — the accepted isolation gap (ADR P3.1).
+        val openMin = DecisionsTable.selectAll()
+            .where {
+                (DecisionsTable.symbol eq symbol) and
+                    (DecisionsTable.timestamp greater after) and
+                    (DecisionsTable.decisionType inList OPEN_DECISION_TYPES) and
+                    (DecisionsTable.isOpen eq true)
+            }
+            .orderBy(DecisionsTable.timestamp, SortOrder.ASC)
+            .limit(1)
+            .map { it[DecisionsTable.timestamp] }
+            .firstOrNull()
+        val outcomeProvenMin = DecisionsTable
+            .join(
+                DecisionOutcomesTable,
+                JoinType.INNER,
+                onColumn = DecisionsTable.id,
+                otherColumn = DecisionOutcomesTable.decisionId,
+            )
+            .selectAll()
+            .where {
+                (DecisionsTable.symbol eq symbol) and
+                    (DecisionsTable.timestamp greater after) and
+                    (DecisionsTable.decisionType inList OPEN_DECISION_TYPES)
+            }
+            .orderBy(DecisionsTable.timestamp, SortOrder.ASC)
+            .limit(1)
+            .map { it[DecisionsTable.timestamp] }
+            .firstOrNull()
+        listOfNotNull(openMin, outcomeProvenMin).minOrNull()
     }
 }
 

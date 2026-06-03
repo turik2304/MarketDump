@@ -68,6 +68,14 @@ interface DecisionRepository {
     suspend fun findLatestOpenBySymbol(symbol: String): TradingDecision?
     suspend fun markClosed(decisionId: String)
     suspend fun findLatestCloseForOriginalDecision(originalDecisionId: String): TradingDecision?
+
+    /**
+     * Earliest timestamp of a same-[symbol] OPEN-type (OpenLong/OpenShort) decision strictly after [after] that
+     * is currently open OR already has a [DecisionOutcome] ("outcome-proven"). Exclusive upper bound for
+     * closed-pnl attribution (C.P1 / Task #75): a new one-way position opens only after the prior closed, and a
+     * phantom no-fill OPEN_* row (closed, outcome-less) must NOT bound. Null when none exists.
+     */
+    suspend fun findNextPositionOpenTimestampAfter(symbol: String, after: Instant): Instant?
 }
 
 /**

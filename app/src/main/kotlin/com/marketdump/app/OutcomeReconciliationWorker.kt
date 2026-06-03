@@ -43,9 +43,11 @@ private const val PRICE_MATCH_TOLERANCE = 0.003  // 0.3% — exitReason inferenc
  * Each cycle:
  *   1. Snapshot live exchange positions and portfolio equity (one REST read per cycle).
  *   2. Walk open decisions (filtered by [AppConfig.reconcileDecisionsAfter] bootstrap cutoff).
- *   3. For each decision whose position is no longer live (matched via `openedAt <= timestamp`
- *      so a newer re-open doesn't shield older decisions):
- *        - Fetch closed-pnl trades from the exchange; pick the earliest-after-decision match.
+ *   3. For each decision, attribute its real close CLOSED-PNL-FIRST: fetch closed-pnl trades and pick the
+ *      earliest close whose updatedTime is in `[decision.ts, nextRealizedSameSymbolOpen.ts)` (side-agnostic —
+ *      Bybit closed-pnl `side` is the closing-order side). If no close yet, a live position of the decision's
+ *      symbol+side keeps it open (never terminal-orphan). `Position.openedAt` (Bybit one-way `createdTime`) is
+ *      STICKY — the first-ever open, not the current position's — so it is NOT used for attribution (C.P1).
  *        - Build [DecisionOutcome] with `closedAt` = exchange close time and
  *          `portfolioEquityAtClose` for portfolio-normalized loss triggers.
  *        - Enrich maxDrawdown/maxProfit from stored `MarketEvent.PriceUpdate`s.
@@ -127,7 +129,7 @@ internal class OutcomeReconciliationWorker(
         // being attributed to multiple stale same-symbol open decisions.
         val usedClosedTradeKeys = HashSet<String>()
         for (decision in openDecisions) {
-            reconcileDecision(decision, livePositions, portfolioEquity, openDecisions, usedClosedTradeKeys)
+            reconcileDecision(decision, livePositions, portfolioEquity, usedClosedTradeKeys)
         }
 
         // Sliding-window losses can age out without any close firing recordOutcome —
@@ -139,7 +141,6 @@ internal class OutcomeReconciliationWorker(
         decision: TradingDecision,
         livePositions: List<Position>,
         portfolioEquity: Double,
-        openDecisions: List<TradingDecision>,
         usedClosedTradeKeys: MutableSet<String>,
     ) {
         val side = decision.openSide() ?: return
@@ -165,7 +166,12 @@ internal class OutcomeReconciliationWorker(
             logger.warn(e) { "Closed-trades read failed for $symbol — deferring decision ${decision.id} (no orphan-close on a failed read)" }
             return
         }
-        val match = findClosedPnlMatch(decision, side, candidates, openDecisions, usedClosedTradeKeys)
+        // C.P1 / Task #75: bound the match by the next REALIZED same-symbol open (open OR outcome-proven) of ANY
+        // is_open status — a phantom no-fill OPEN_* (closed, outcome-less) must NOT bound. Queried here so
+        // findClosedPnlMatch stays a pure function of its inputs.
+        val upperBoundMs = decisionRepo.findNextPositionOpenTimestampAfter(symbol, decision.timestamp)
+            ?.toEpochMilliseconds() ?: Long.MAX_VALUE
+        val match = findClosedPnlMatch(decision, side, candidates, upperBoundMs, usedClosedTradeKeys)
         if (match != null) {
             // Reserve this closed-pnl row so a sibling same-symbol decision can't claim it this cycle (even if
             // we defer the write below). usedKeys is per-cycle, so a deferred decision is re-evaluated next cycle.
@@ -179,31 +185,21 @@ internal class OutcomeReconciliationWorker(
             return
         }
 
-        // (2) No close yet — is the position still live? Two checks with DIFFERENT jobs:
-        //  - attributableLive (symbol+side AND openedAt at/after decision − grace): the ATTRIBUTION match — "this
-        //    decision's own fresh fill" — the grace absorbs the fill landing a moment after the decision + skew.
-        //  - sameSymbolSideLive (symbol+side ONLY): the terminal-close SAFETY guard. A live same-symbol-side
-        //    position is NEVER a true orphan even if it opened well BEFORE the decision (e.g. this OPEN_SHORT
-        //    ADDED to a pre-existing aggregated one-way position whose createdTime predates the decision). The old
-        //    guard used only the openedAt-grace match and terminal-closed a live decision whose position was older
-        //    than the grace (C.P0‴). closed-PnL-first already recorded any real close, so reaching here = no close.
-        val graceFloor = decision.timestamp - config.outcomePositionMatchGraceMinutes.minutes
-        val attributableLive = livePositions.firstOrNull { pos ->
-            pos.symbol == symbol && pos.side == side &&
-                (pos.openedAt == null || pos.openedAt!! >= graceFloor)
-        }
-        val sameSymbolSideLive = livePositions.firstOrNull { it.symbol == symbol && it.side == side }
-        val liveForTerminalGuard = attributableLive ?: sameSymbolSideLive
+        // (2) No close yet — is a position of this decision's symbol+side still live? That is the ONLY signal that
+        // makes a terminal-orphan close unsafe. We deliberately do NOT consult Position.openedAt: Bybit one-way
+        // position.createdTime is STICKY (it reports the FIRST-EVER open of the symbol's position, not the current
+        // one's), so openedAt is unreliable for attribution. With one position per symbol+side in one-way mode,
+        // symbol+side is the sound signal. closed-PnL-first already ran, so reaching here means no close (C.P1).
+        val liveSameSymbolSide = livePositions.firstOrNull { it.symbol == symbol && it.side == side }
 
         val ageMs = now.toEpochMilliseconds() - decision.timestamp.toEpochMilliseconds()
         val pastOrphanWindow = ageMs >= (config.outcomeOrphanHours * 3_600_000.0).toLong()
 
-        if (liveForTerminalGuard != null) {
+        if (liveSameSymbolSide != null) {
             // (3) LIVE ORPHAN — a live position of this symbol+side exists past the window but is NOT closed.
             // NEVER fabricate an outcome and NEVER close it; keep reconciling until it actually closes (then
-            // closed-pnl-first records the real outcome). aggregatedOlderPosition marks the case where only the
-            // broader symbol+side match held (an older/aggregated position) — observability of one-way aggregation.
-            if (pastOrphanWindow) emitStillOpenOnce(decision, aggregatedOlderPosition = attributableLive == null)
+            // closed-pnl-first records the real outcome).
+            if (pastOrphanWindow) emitStillOpenOnce(decision)
             return
         }
 
@@ -221,32 +217,25 @@ internal class OutcomeReconciliationWorker(
      * for correctness here (diagnostic only).
      *
      * Selection: among candidates whose CLOSE time ([ClosedTrade.updatedTime]) is at/after the decision
-     * (STRICT — a close can never precede the open it belongs to) and STRICTLY BEFORE the next same-symbol
-     * open decision's timestamp (an exclusive upper bound — a new position opens only after the prior closed
-     * in one-way mode), and whose de-dupe key has not been consumed this cycle, pick the earliest close.
+     * (STRICT — a close can never precede the open it belongs to) and STRICTLY BEFORE [upperBoundMs] (the next
+     * REALIZED same-symbol open's timestamp — a new position opens only after the prior closed in one-way mode;
+     * the caller computes it over opens of ANY is_open status that actually held a position), and whose de-dupe
+     * key has not been consumed this cycle, pick the earliest close.
      */
     private fun findClosedPnlMatch(
         decision: TradingDecision,
         side: SignalDirection,
         candidates: List<ClosedTrade>,
-        openDecisions: List<TradingDecision>,
+        upperBoundMs: Long,
         usedKeys: Set<String>,
     ): ClosedTrade? {
         // STRICT lower bound: a close cannot precede the decision that opened the position, so a close whose
         // updatedTime is before this decision belongs to a PRIOR same-symbol position and must never match here.
         // (fetchClosedTrades widens its QUERY window by outcomeLookbackMinutesSlack; the match filter deliberately
         // does NOT, so a prior position's close landing inside that slack is never mis-attributed.)
+        // [upperBoundMs] (next REALIZED same-symbol open; C.P1 / Task #75) bounds the window above: a re-armed
+        // decision can't grab a newer decision's close even after its own ages past Bybit's 7d retention.
         val decisionMs = decision.timestamp.toEpochMilliseconds()
-        // Exclusive upper bound: the next same-symbol OPEN decision's timestamp (a new position opens only after
-        // the prior one closed, in one-way mode). Residual (accepted): this sees only currently-OPEN decisions, so
-        // a decision RE-ARMED for retro-capture after a newer same-symbol decision was already reconciled+closed
-        // gets MAX here — safe while this decision's OWN close still exists (earliest-after selects it; Bybit
-        // retains closed-pnl 7d). A full fix would need the next same-symbol decision of ANY status.
-        val upperBoundMs = openDecisions
-            .filter { it.symbol == decision.symbol && it.timestamp > decision.timestamp }
-            .minByOrNull { it.timestamp }
-            ?.timestamp?.toEpochMilliseconds()
-            ?: Long.MAX_VALUE
         val match = candidates
             .filter {
                 val t = it.updatedTime.toEpochMilliseconds()
@@ -334,16 +323,12 @@ internal class OutcomeReconciliationWorker(
      * (3) LIVE ORPHAN: a position still open past the orphan window. Telemetry only — NO outcome, NO close —
      * emitted once per decision so a long-lived position doesn't spam every reconciliation cycle.
      */
-    private fun emitStillOpenOnce(decision: TradingDecision, aggregatedOlderPosition: Boolean = false) {
+    private fun emitStillOpenOnce(decision: TradingDecision) {
         if (!stillOpenLogged.add(decision.id)) return
-        val aggregatedNote = if (aggregatedOlderPosition) {
-            " (live same-symbol-side position opened BEFORE the attribution grace — aggregated/added-to position)"
-        } else {
-            ""
-        }
         logger.warn {
             "Decision ${decision.id} (${decision.symbol}) is past the ${config.outcomeOrphanHours}h orphan " +
-                "window but STILL OPEN on the exchange — leaving open, no outcome written.$aggregatedNote"
+                "window but STILL OPEN on the exchange (a live ${decision.symbol} position of this side exists) — " +
+                "leaving open, no outcome written; it will capture via closed-pnl-first when it actually closes."
         }
         telemetry?.event(
             eventType = EventType.ORPHAN_STILL_OPEN,
@@ -353,7 +338,6 @@ internal class OutcomeReconciliationWorker(
                 "decisionId" to decision.id,
                 "symbol" to decision.symbol,
                 "orphanHours" to config.outcomeOrphanHours.toString(),
-                "aggregatedOlderPosition" to aggregatedOlderPosition.toString(),
             ),
         )
     }
