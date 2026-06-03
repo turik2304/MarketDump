@@ -494,6 +494,50 @@ class OutcomeReconciliationWorkerTest {
     }
 
     @Test
+    fun `older aggregated live position past orphan window is left open (openedAt before grace)`() = runTest {
+        // C.P0‴ repro (fd8005ed): a live same-symbol-side position whose openedAt is BEFORE the attribution grace
+        // (e.g. this OPEN_SHORT ADDED to a pre-existing aggregated one-way position) must NOT be terminal-closed.
+        // The old openedAt-grace-only guard wrongly classified it as a true orphan and closed a live decision.
+        val oldDecision = openShort(symbol = "ETHUSDT", timestamp = Clock.System.now() - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(
+            positions = listOf(
+                livePosition(
+                    symbol = "ETHUSDT",
+                    side = SignalDirection.SHORT,
+                    openedAt = oldDecision.timestamp - 30.minutes, // OLDER than decision − grace ⇒ fails attribution match
+                ),
+            ),
+            closedTrades = mapOf("ETHUSDT" to emptyList()),
+        )
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty(), "an older/aggregated live position must not get a fabricated outcome")
+        assertTrue(repo.closedIds.isEmpty(), "a live same-symbol-side position must NOT be terminal-closed, even older than the grace")
+    }
+
+    @Test
+    fun `opposite-side live position still marks a true orphan`() = runTest {
+        // The guard is symbol AND side: a live OPPOSITE-side position (LONG while the decision was SHORT) is NOT
+        // this decision's position, so the short decision is still a genuine true orphan. Guards against a future
+        // accidental symbol-only guard.
+        val oldDecision = openShort(symbol = "ETHUSDT", timestamp = Clock.System.now() - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(
+            positions = listOf(
+                livePosition(symbol = "ETHUSDT", side = SignalDirection.LONG, openedAt = oldDecision.timestamp + 5.seconds),
+            ),
+            closedTrades = mapOf("ETHUSDT" to emptyList()),
+        )
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty(), "no fabricated outcome for a true orphan")
+        assertEquals(1, repo.closedIds.size, "opposite-side live position is not this decision's — still a true orphan")
+    }
+
+    @Test
     fun `closed trade is recorded even when a newer same-side position is live`() = runTest {
         // Closed-PnL-first: an older decision's real close is recorded, not shielded by a newer re-open.
         val decision = openLong(timestamp = Clock.System.now() - 1.hours)

@@ -179,27 +179,36 @@ internal class OutcomeReconciliationWorker(
             return
         }
 
-        // (2) No close yet — is the position still live? Match by symbol+side and an openedAt at/after the
-        // decision (the fill lands a moment AFTER the decision; the grace window absorbs clock skew). The old
-        // `openedAt <= timestamp` guard inverted this and orphaned every freshly-opened position.
+        // (2) No close yet — is the position still live? Two checks with DIFFERENT jobs:
+        //  - attributableLive (symbol+side AND openedAt at/after decision − grace): the ATTRIBUTION match — "this
+        //    decision's own fresh fill" — the grace absorbs the fill landing a moment after the decision + skew.
+        //  - sameSymbolSideLive (symbol+side ONLY): the terminal-close SAFETY guard. A live same-symbol-side
+        //    position is NEVER a true orphan even if it opened well BEFORE the decision (e.g. this OPEN_SHORT
+        //    ADDED to a pre-existing aggregated one-way position whose createdTime predates the decision). The old
+        //    guard used only the openedAt-grace match and terminal-closed a live decision whose position was older
+        //    than the grace (C.P0‴). closed-PnL-first already recorded any real close, so reaching here = no close.
         val graceFloor = decision.timestamp - config.outcomePositionMatchGraceMinutes.minutes
-        val live = livePositions.firstOrNull { pos ->
+        val attributableLive = livePositions.firstOrNull { pos ->
             pos.symbol == symbol && pos.side == side &&
                 (pos.openedAt == null || pos.openedAt!! >= graceFloor)
         }
+        val sameSymbolSideLive = livePositions.firstOrNull { it.symbol == symbol && it.side == side }
+        val liveForTerminalGuard = attributableLive ?: sameSymbolSideLive
 
         val ageMs = now.toEpochMilliseconds() - decision.timestamp.toEpochMilliseconds()
         val pastOrphanWindow = ageMs >= (config.outcomeOrphanHours * 3_600_000.0).toLong()
 
-        if (live != null) {
-            // (3) LIVE ORPHAN — open past the window but NOT closed. NEVER fabricate an outcome and NEVER close
-            // it; keep reconciling until it actually closes (then closed-pnl-first records the real outcome).
-            if (pastOrphanWindow) emitStillOpenOnce(decision)
+        if (liveForTerminalGuard != null) {
+            // (3) LIVE ORPHAN — a live position of this symbol+side exists past the window but is NOT closed.
+            // NEVER fabricate an outcome and NEVER close it; keep reconciling until it actually closes (then
+            // closed-pnl-first records the real outcome). aggregatedOlderPosition marks the case where only the
+            // broader symbol+side match held (an older/aggregated position) — observability of one-way aggregation.
+            if (pastOrphanWindow) emitStillOpenOnce(decision, aggregatedOlderPosition = attributableLive == null)
             return
         }
 
-        // (4) TRUE ORPHAN — no closed-pnl record AND no live position (both reads confirmed). Mark the decision
-        // closed but write NO outcome — a fabricated 0-PnL UNKNOWN row poisons calibration and hides the truth.
+        // (4) TRUE ORPHAN — no closed-pnl record AND no live position of this symbol+side (both reads confirmed).
+        // Mark the decision closed but write NO outcome — a fabricated 0-PnL UNKNOWN row poisons calibration.
         if (pastOrphanWindow) markOrphanClosedNoOutcome(decision)
     }
 
@@ -325,11 +334,16 @@ internal class OutcomeReconciliationWorker(
      * (3) LIVE ORPHAN: a position still open past the orphan window. Telemetry only — NO outcome, NO close —
      * emitted once per decision so a long-lived position doesn't spam every reconciliation cycle.
      */
-    private fun emitStillOpenOnce(decision: TradingDecision) {
+    private fun emitStillOpenOnce(decision: TradingDecision, aggregatedOlderPosition: Boolean = false) {
         if (!stillOpenLogged.add(decision.id)) return
+        val aggregatedNote = if (aggregatedOlderPosition) {
+            " (live same-symbol-side position opened BEFORE the attribution grace — aggregated/added-to position)"
+        } else {
+            ""
+        }
         logger.warn {
             "Decision ${decision.id} (${decision.symbol}) is past the ${config.outcomeOrphanHours}h orphan " +
-                "window but STILL OPEN on the exchange — leaving open, no outcome written."
+                "window but STILL OPEN on the exchange — leaving open, no outcome written.$aggregatedNote"
         }
         telemetry?.event(
             eventType = EventType.ORPHAN_STILL_OPEN,
@@ -339,6 +353,7 @@ internal class OutcomeReconciliationWorker(
                 "decisionId" to decision.id,
                 "symbol" to decision.symbol,
                 "orphanHours" to config.outcomeOrphanHours.toString(),
+                "aggregatedOlderPosition" to aggregatedOlderPosition.toString(),
             ),
         )
     }
