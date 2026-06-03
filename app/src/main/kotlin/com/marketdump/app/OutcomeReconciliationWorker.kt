@@ -175,7 +175,7 @@ internal class OutcomeReconciliationWorker(
                 logger.warn { "Portfolio equity unavailable (<=0) — deferring outcome for ${decision.id} until balance reads cleanly" }
                 return
             }
-            writeOutcome(decision, match, portfolioEquity)
+            writeOutcome(decision, match, portfolioEquity, side)
             return
         }
 
@@ -211,11 +211,10 @@ internal class OutcomeReconciliationWorker(
      * [writeOutcome]/[inferExitReason] use the decision's own side/entry/SL/TP, so [ClosedTrade.side] is unused
      * for correctness here (diagnostic only).
      *
-     * Selection: among candidates whose CLOSE time ([ClosedTrade.updatedTime]) is at/after the decision (minus
-     * the existing lookback slack, to absorb clock skew) and STRICTLY BEFORE the next same-symbol open
-     * decision's timestamp (an exclusive upper bound — a new position opens only after the prior closed in
-     * one-way mode, so this stops an older decision whose own close-row is missing from stealing a newer
-     * decision's close), and whose de-dupe key has not been consumed this cycle, pick the earliest close.
+     * Selection: among candidates whose CLOSE time ([ClosedTrade.updatedTime]) is at/after the decision
+     * (STRICT — a close can never precede the open it belongs to) and STRICTLY BEFORE the next same-symbol
+     * open decision's timestamp (an exclusive upper bound — a new position opens only after the prior closed
+     * in one-way mode), and whose de-dupe key has not been consumed this cycle, pick the earliest close.
      */
     private fun findClosedPnlMatch(
         decision: TradingDecision,
@@ -224,8 +223,16 @@ internal class OutcomeReconciliationWorker(
         openDecisions: List<TradingDecision>,
         usedKeys: Set<String>,
     ): ClosedTrade? {
-        val slackMs = (config.outcomeLookbackMinutesSlack.minutes).inWholeMilliseconds
-        val floorMs = decision.timestamp.toEpochMilliseconds() - slackMs
+        // STRICT lower bound: a close cannot precede the decision that opened the position, so a close whose
+        // updatedTime is before this decision belongs to a PRIOR same-symbol position and must never match here.
+        // (fetchClosedTrades widens its QUERY window by outcomeLookbackMinutesSlack; the match filter deliberately
+        // does NOT, so a prior position's close landing inside that slack is never mis-attributed.)
+        val decisionMs = decision.timestamp.toEpochMilliseconds()
+        // Exclusive upper bound: the next same-symbol OPEN decision's timestamp (a new position opens only after
+        // the prior one closed, in one-way mode). Residual (accepted): this sees only currently-OPEN decisions, so
+        // a decision RE-ARMED for retro-capture after a newer same-symbol decision was already reconciled+closed
+        // gets MAX here — safe while this decision's OWN close still exists (earliest-after selects it; Bybit
+        // retains closed-pnl 7d). A full fix would need the next same-symbol decision of ANY status.
         val upperBoundMs = openDecisions
             .filter { it.symbol == decision.symbol && it.timestamp > decision.timestamp }
             .minByOrNull { it.timestamp }
@@ -234,7 +241,7 @@ internal class OutcomeReconciliationWorker(
         val match = candidates
             .filter {
                 val t = it.updatedTime.toEpochMilliseconds()
-                t >= floorMs && t < upperBoundMs && closedTradeKey(it) !in usedKeys
+                t >= decisionMs && t < upperBoundMs && closedTradeKey(it) !in usedKeys
             }
             .minByOrNull { it.updatedTime }
         if (match != null) {
@@ -261,6 +268,7 @@ internal class OutcomeReconciliationWorker(
         decision: TradingDecision,
         trade: ClosedTrade,
         portfolioEquity: Double,
+        side: SignalDirection,
     ) {
         val entryPrice = decision.entryPriceOrZero()
         val notional = entryPrice * trade.closedSize
@@ -268,7 +276,7 @@ internal class OutcomeReconciliationWorker(
         val duration = trade.updatedTime - decision.timestamp
         val (maxDrawdown, maxProfit) = intraTradeExtrema(
             symbol = decision.symbol,
-            side = decision.openSide()!!,
+            side = side,
             entryPrice = entryPrice,
             from = decision.timestamp,
             to = trade.updatedTime,

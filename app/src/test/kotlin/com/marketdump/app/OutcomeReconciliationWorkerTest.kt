@@ -328,6 +328,23 @@ class OutcomeReconciliationWorkerTest {
     }
 
     @Test
+    fun `a prior position close before the decision is not matched (strict lower bound)`() = runTest {
+        // P2 hardening: a closed-pnl row whose CLOSE time is before this decision opened belongs to a PRIOR
+        // same-symbol position and must never be attributed here — not even if it lands within the fetch slack.
+        val decision = openLong()
+        val repo = FakeDecisionRepo(listOf(decision))
+        val outcomes = FakeOutcomeRepo()
+        val priorClose = closedTrade(
+            createdTime = decision.timestamp - 5.minutes,
+            updatedTime = decision.timestamp - 1.minutes, // closed BEFORE this decision opened
+        )
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to listOf(priorClose)))
+        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes).runCycleSafe()
+        assertTrue(outcomes.saved.isEmpty(), "a close before the decision must not be matched")
+        assertTrue(repo.closedIds.isEmpty(), "the decision stays open")
+    }
+
+    @Test
     fun `live position with matching openedAt skips reconciliation`() = runTest {
         val decision = openLong()
         val repo = FakeDecisionRepo(listOf(decision))
