@@ -505,7 +505,11 @@ adjustedConfidence = clamp(target, 0.0, 1.0) subject to:
 #### 11.5.6 Cold-Start and Retrieval Evaluation
 
 - **Cold-start mitigation** — Seed knowledge base with backtested decisions before paper trading phase.
-- **Retrieval evaluation** — Before using retrieved context in live decisions, run offline evaluation: measure whether retrieved cases actually improve decision quality vs no-retrieval baseline. Add BM25/full-text search only if evaluation shows token-sensitive retrieval misses.
+- **Retrieval evaluation** — Before using retrieved context in live decisions, run offline evaluation: measure whether retrieved cases actually improve decision quality vs no-retrieval baseline. Add BM25/full-text search only if evaluation shows token-sensitive retrieval misses. **Realized in eval-only form by B.P0′ NonAction OPE** (`NonActionScoringWorker`, `a08be77`) — counterfactual scoring of rejected decisions over real forward klines; see [ADR-006](006-adaptive-exit-tuning.md) §4.5.
+
+#### 11.5.7 Exit-Parameter Calibration (scope boundary)
+
+Self-calibration §11.5.2–11.5.3 covers **model trust** and **signal confidence** only. It does **not** tune exit geometry (ATR multiplier, reward:risk, period, interval). Exit-parameter tuning — the freeze-now decision, the offline sweep/proposal harness, the enable/replace gate, and the reuse of this section's safety machinery — is governed by its own durable contract in **[ADR-006](006-adaptive-exit-tuning.md)**. Until that gate is met, exits stay frozen and self-teaching leaves them untouched.
 
 ---
 
@@ -543,9 +547,9 @@ adjustedConfidence = clamp(target, 0.0, 1.0) subject to:
 | 1 | `core` | All interfaces, models, config | ✅ Implemented |
 | 2 | `santiment` | `DataCollector` (via Koin) | ✅ Implemented |
 | 3 | `bybit` | `DataCollector` + `TradeExecutor` | ✅ Implemented |
-| 4 | `telegram` | `DataCollector` | 🔲 Planned |
-| 5 | `ai-openai` | `AiAnalysisProvider` (gpt-5.4 + reasoning) | ✅ Implemented (Phase 2b) |
-| 6 | `ai-anthropic` | `AiAnalysisProvider` (claude-opus-4-6 + extended thinking) | ✅ Implemented (Phase 2b) |
+| 4 | `telegram` | `DataCollector` | 🔲 Planned (not built — no module; see ADR-004) |
+| 5 | `ai-openai` | `AiAnalysisProvider` (gpt-5.5 + reasoning) | ✅ Implemented (Phase 2b) |
+| 6 | `ai-anthropic` | `AiAnalysisProvider` (claude-opus-4-8 + extended thinking) | ✅ Implemented (Phase 2b) |
 | 7 | `ai-google` | `AiAnalysisProvider` (gemini-3.1-pro-preview + thinking) | ✅ Implemented (Phase 2b) |
 | 7a | `ai-common` | Canonical prompt builder, response parser, pricing catalog | ✅ Implemented (Phase 2b) |
 | 8 | `ai-engine` | Analysis orchestration | ✅ Implemented (collapsed into `app` for MVP — see `AnalysisCycleWorker`) |
@@ -627,7 +631,7 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 
 | Deliverable | Status |
 |-------------|--------|
-| AI providers (OpenAI gpt-5.4, Claude claude-opus-4-6, Gemini gemini-3.1-pro-preview) | ✅ Done (Phase 2b). Each persists an `AiCallAudit` row per call. $10/day spend cap activates `AI_PROVIDERS_UNAVAILABLE` when breached; restart-safe via DB. `StubAiAnalysisProvider` removed — when all real providers fail, existing fallback gracefully blocks new trades. |
+| AI providers (OpenAI gpt-5.5, Claude claude-opus-4-8, Gemini gemini-3.1-pro-preview) | ✅ Done (Phase 2b). Each persists an `AiCallAudit` row per call. $10/day spend cap activates `AI_PROVIDERS_UNAVAILABLE` when breached; restart-safe via DB. `StubAiAnalysisProvider` removed — when all real providers fail, existing fallback gracefully blocks new trades. |
 | AI orchestration + consensus | ✅ Done (orchestration in `AnalysisCycleWorker`, consensus in `DecisionEngineImpl`) |
 | Decision engine + risk manager | ✅ Done |
 | Paper trading execution | ✅ Done (BybitTradeExecutorImpl, demo mode) |
@@ -639,11 +643,12 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 
 | Deliverable | Status |
 |-------------|--------|
-| Hybrid retrieval (SQL + pgvector) | 🔲 Planned |
-| Outcome tracking + feedback loop | ✅ Foundation shipped (`abe29e0` — `OutcomeReconciliationWorker` writes `DecisionOutcome`, portfolio-normalized rolling-loss triggers active). Calibration / trust evolution / retrieval still Planned. `AppConfig.calibrationDecisionsAfter` reserves the bootstrap cutoff — set this to the ship-time of Phase 2b real providers so calibration ignores stub-era outcomes. |
-| Signal weight calibration | 🔲 Planned — durable contract in §11.5 (specifically §11.5.1 gating and §11.5.3 formula). Phase 3a worker spec TBD. |
-| Model trust evolution | 🔲 Planned — durable contract in §11.5 (specifically §11.5.2 formula and weighted-consensus semantics). Phase 3a worker spec TBD. |
-| Backtesting framework | 🔲 Planned |
+| Hybrid retrieval (SQL + pgvector) | 🔲 Planned (RAG / KnowledgeRetriever still unbuilt) |
+| Outcome tracking + feedback loop | ✅ Shipped + hardened (`abe29e0` foundation; C.P0′→C.P1 capture hardening `610d697`→`9bd42e2` — see ADR-003 §11.4). `AppConfig.calibrationDecisionsAfter` excludes stub-era outcomes from learning. |
+| Signal weight calibration | ✅ Shipped (Phase 3a, `b240e29`) — durable contract §11.5.1 gating + §11.5.3 formula. |
+| Model trust evolution | ✅ Shipped (Phase 3a, `b240e29`) — durable contract §11.5.2 + weighted-consensus semantics. |
+| Backtesting framework | ✅ Shipped (eval-only): `ExitRuleBacktestRunner` (`53e1d8a`, lookahead-free ATR pre-check) + B.P0′ NonAction OPE (`a08be77`). See [ADR-006](006-adaptive-exit-tuning.md). |
+| Adaptive (ATR) exits + tuning policy | ✅ Exits shipped (`53e1d8a`, enabled DEMO); tuning policy governed by [ADR-006](006-adaptive-exit-tuning.md). |
 
 **Milestone:** System learns from past decisions and improves over time.
 
@@ -714,4 +719,4 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | PostgreSQL (local Docker) | $0 |
 | **Total** | **~$490-570/mo** |
 
-<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 -->
+<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: aligned to shipped state (Loops 6–18) + ADR-006 -->

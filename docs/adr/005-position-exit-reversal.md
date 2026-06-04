@@ -8,7 +8,7 @@ deciders: Artur Sibagatullin
 # ADR-005: Signal-Driven Position Exit via Reversal Consensus
 
 **Parent ADR:** [ADR-001: System Architecture](001-system-architecture.md)
-**Related:** [ADR-003: Bybit API v5 Integration](003-bybit-integration.md) §11.2 (PositionManager — future)
+**Related:** [ADR-003: Bybit API v5 Integration](003-bybit-integration.md) §11.2 (PositionManager — future) · [ADR-006: Adaptive Exit Tuning & Counterfactual Evaluation](006-adaptive-exit-tuning.md)
 
 ## 1. Context
 
@@ -299,7 +299,9 @@ sequenceDiagram
 | `DecisionEngineImpl` position-aware branch (Phase 1a) | ✅ Implemented (commit `3703878`) |
 | `ReversalGuard` (Phase 1b) | ✅ Implemented (commit `88a2c9b`) |
 | Directional fallback policy §4.7 in `RiskManagerImpl` | ✅ Implemented (Phase 1b) |
-| Outcome capture for §4.4 baseline replay (Phase 2a) | ✅ Implemented (commit `abe29e0` — `OutcomeReconciliationWorker`) |
+| Outcome capture for §4.4 baseline replay (Phase 2a) | ✅ Implemented (`abe29e0` — `OutcomeReconciliationWorker`); capture hardened C.P0′→C.P1 (`610d697`→`9bd42e2`, see ADR-003 §11.4) |
+| Volatility-adaptive (ATR) exits + backtest gate (C.P0) | ✅ Shipped (`53e1d8a`, enabled DEMO) — geometry & tuning policy in [ADR-006](006-adaptive-exit-tuning.md) |
+| NonAction counterfactual scoring / OPE-lite (B.P0′) | ✅ Shipped (`a08be77`) — see [ADR-006](006-adaptive-exit-tuning.md) §4.5 |
 | Auto-disable triggers §4.4 (5 triggers + `reversalChurnLimitPerWeek`) | 🔲 Phase 1c |
 | Multi-cycle confirmation (`reversalConfirmationCycles > 1`) | 🔲 Phase 1c |
 | Shadow → Active paper promotion (§4.6) | 🔲 Pending: 14 days + 20 hypothetical closes across 3 symbols |
@@ -310,12 +312,12 @@ sequenceDiagram
 
 | # | Question | Status |
 |---|----------|--------|
-| 1 | Should `reversalConfidenceThreshold` be regime-aware (e.g., lower in HIGH_VOLATILITY)? | Deferred — cold-start bias mitigation first |
+| 1 | Should `reversalConfidenceThreshold` be regime-aware (e.g., lower in HIGH_VOLATILITY)? | Deferred — per [ADR-006](006-adaptive-exit-tuning.md) §4.3, no regime/dynamic conditioning until ≥50 outcomes per bucket |
 | 2 | Can `ReversalGuard` reuse `SignalCalibrationRepository` for threshold calibration? | Deferred — needs 50+ outcomes |
 | 3 | Should `reversalConfirmationCycles` default to 2 instead of 1 for live trading? | Open — paper data should decide |
-| 4 | How to label a close as "correct" vs "premature"? | Open — owned by ADR-006 self-teaching exit-quality spec |
-| 5 | Alternative: stop-tightening on reversal instead of full close? | Deferred — different decision surface, potentially lower-churn; explore in ADR-006 |
+| 4 | How to label a close as "correct" vs "premature"? | [ADR-006](006-adaptive-exit-tuning.md) created (2026-06-04); exit-quality objective = net risk-adjusted R-multiple (§4.4) |
+| 5 | Alternative: stop-tightening on reversal instead of full close? | Deferred — different decision surface, potentially lower-churn; candidate for the [ADR-006](006-adaptive-exit-tuning.md) §4.6 sweep |
 | 6 | Exit-quality metrics in `metrics.yaml` (reversal close rate, late close rate, churn rate) — own ADR or lift into ADR-001 §10.2? | Open |
-| 7 | HIGH_VOLATILITY regime classifier is referenced by the §4.4 disable trigger but not formally defined; if the detector is immature, this trigger is under-specified. Should the trigger fall back to a simpler ATR-based threshold? | Open — depends on regime detector roadmap |
+| 7 | HIGH_VOLATILITY regime classifier is referenced by the §4.4 disable trigger but not formally defined; if the detector is immature, this trigger is under-specified. Should the trigger fall back to a simpler ATR-based threshold? | Open — confirmed still a placeholder (2026-06-04); prerequisite for any dynamic exits ([ADR-006](006-adaptive-exit-tuning.md) §7 #2). `MarketStructure.volatilityPercent` is measured but not yet wired to exits |
 
-<!-- nudev: 1.0.23 | skill: adr | model: claude-opus-4-6 -->
+<!-- nudev: 1.0.23 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: ADR-006 cross-links + C.P0/B.P0′ status -->

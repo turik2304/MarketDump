@@ -343,7 +343,7 @@ telegram_channels (username, chat_id, category, priority, enabled, quality_metri
 
 | Component | Status |
 |-----------|--------|
-| All components | 🔲 Planned (Phase 2) |
+| All components | 🔲 Deferred — never built; no `:telegram` module in `settings.gradle.kts`. Off the current roadmap (the system runs on Santiment + Bybit + AI consensus without a Telegram feed); revisit only if a news / whale-alert signal is prioritized. |
 
 ---
 
@@ -359,4 +359,4 @@ telegram_channels (username, chat_id, category, priority, enabled, quality_metri
 | 6 | Telegram Premium for increased limits? | Open |
 | 7 | Optimal channel count (data vs noise tradeoff)? | Open — start with 20, calibrate |
 
-<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 -->
+<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: marked deferred (never built) -->

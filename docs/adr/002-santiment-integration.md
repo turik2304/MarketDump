@@ -319,6 +319,10 @@ Per metric/slug. 5 failures → open 30 minutes → auto-recover.
 | `CompositeSignalDetector` (6 rules + calibration) | ✅ Implemented |
 | `SantimentCollectorImpl` | ✅ Implemented |
 | `SantimentModule` (Koin DI) | ✅ Implemented |
+| 429 / reset-window backoff (propagated from custom queries) | ✅ Implemented (`61f320d`/`f3796d4`/`f2bee86`) |
+| Slug bridge + monthly-quota state (CAS month latch) + quota telemetry | ✅ Implemented (`aecf7ce`/`f2bee86`/`236d6ef`) |
+| Metric renames (deprecated → current Santiment IDs) | ✅ Implemented (`cddbec5`/`ec099d0`) |
+| Cross-frequency signal snapshot + data-driven funding thresholds | ✅ Implemented (`ca89aed`) |
 
 ---
 
@@ -330,8 +334,8 @@ Per metric/slug. 5 failures → open 30 minutes → auto-recover.
 | 2 | Calibrate σ thresholds on historical data before launch? | Recommended |
 | 3 | Use `allProjectsByFunction` for screening? | Open |
 | 4 | Track specific whale wallets via `historicalBalance`? | Open |
-| 5 | Optimal calibration window (30d, 90d, 180d)? | Start 90d |
+| 5 | Optimal calibration window (30d, 90d, 180d)? | Resolved — 90d (`AppConfig.calibrationWindowDays`); see ADR-001 §11.5.1 |
 | 6 | Pruning lift threshold: what % justifies keeping a metric? | Open |
 | 7 | Data licensing: confirm Santiment terms allow caching/persistence | Open |
 
-<!-- nudev: v1.0.22 | skill: adr | model: claude-opus-4-6 -->
+<!-- nudev: v1.0.22 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: Santiment 429/quota/metric-rename status -->

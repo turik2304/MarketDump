@@ -98,6 +98,8 @@ signaturePayload = timestamp + apiKey + recvWindow + queryString|body
 signature = HMAC-SHA256(signaturePayload, secretKey).toHex()
 ```
 
+**`X-BAPI-TIMESTAMP` is synced to Bybit server time** — each REST attempt signs with the server-clock-adjusted timestamp (`2354545`) and signing is re-done per retry attempt (`f3796d4`), eliminating `10002` clock-skew rejections on a drifting host clock.
+
 ### 5.2 WebSocket Authentication
 
 For private streams, send auth after connection:
@@ -265,9 +267,11 @@ Cancel individual or all orders. `cancel-all` is the emergency stop.
 
 ### 11.2 Exit Strategy
 
-**Phase 1 (current):** Market entry with `tpslMode: "Full"` — single TP + SL on entire position, set atomically with order creation. Bybit module is a pure execution adapter.
+**Current (shipped):** Market entry with `tpslMode: "Full"` — a single TP + SL on the entire position, set atomically with order creation. The Bybit module stays a pure execution adapter; the SL/TP *values* are computed upstream.
 
-**Phase 2 (strategy module):** Multi-level exit managed by a `PositionManager` in the `strategy` module:
+**Exit geometry — volatility-adaptive ATR (C.P0, shipped `53e1d8a`, enabled in DEMO at Loop 12).** SL/TP are derived from candle ATR by `AtrExitPlanner` (`strategy` module) instead of the legacy fixed +3% TP / 20% SL: `SL% = clamp(ATR% × exitAtrStopMultiplier, exitMinStopPercent, exitMaxStopPercent)`, `TP% = SL% × exitRewardRiskRatio`. Flag-gated by `MARKETDUMP_EXIT_ATR_ENABLED`; if ATR is unavailable at decision time the trade is `NoAction` (never a fabricated exit). Enabling is gated by a mandatory lookahead-free backtest pre-check. **The tuning policy for these parameters — and why they are currently frozen — is the durable contract in [ADR-006](006-adaptive-exit-tuning.md).**
+
+**Phase 2 (future — `PositionManager`, strategy module):** multi-level / trailing exits:
 
 ```
 Position opened at 100%:
@@ -276,25 +280,33 @@ Position opened at 100%:
   └── 50% → Trailing Stop (1.5× ATR, adapts to volatility)
 ```
 
-The `PositionManager` stores an exit plan per position, watches fill events on the EventBus, and amends TP/SL/trailing via `setTradingStop()` with `tpslMode: "Partial"`, `tpSize`, and `trailingStop` parameters (already supported by `BybitRestClient`).
-
-Exit values are determined by three layers: AI models suggest direction/timing, `RiskManager` constrains SL (1% portfolio risk) and sizing (5% cap), and strategy rules compute specific exit levels (R:R ratio for TP, ATR for trailing). Self-teaching (ADR-001 §11) calibrates these parameters from `DecisionOutcome` data over time.
+The `PositionManager` would store an exit plan per position, watch fill events on the EventBus, and amend TP/SL/trailing via `setTradingStop()` with `tpslMode: "Partial"`, `tpSize`, and `trailingStop` (already supported by `BybitRestClient`). **Not yet built** — single full TP+SL is the shipped behavior.
 
 ### 11.3 Stop-Loss Policy
 
 - **Always set on order creation** (same request)
 - `slTriggerBy: MarkPrice` (resistant to wicks)
-- Max risk per trade = 1% portfolio
-- Formula: `SL = entry ± (portfolio × 0.01 / qty)`
+- **Stop distance is ATR-derived** (§11.2 / [ADR-006](006-adaptive-exit-tuning.md)); the fixed-percentage stop is the legacy fallback when `exitAtrEnabled=false`.
+- **Risk-based sizing (C.P0):** position size is derived from the stop distance so risk-per-trade lands at target — `qty ≈ (portfolio × riskFraction) / stopDistance` — keeping max risk per trade ≤ 1% portfolio (well under the 5% notional cap). Wider ATR stops → smaller size; tighter stops → larger size.
+- TP/SL prices are rounded **away from entry** to the instrument tick (`df7c06b`) so rounding never crosses the trigger side; price/qty use `BigDecimal` `tickSize`/`qtyStep` rounding (`bd785a3`).
 
-### 11.4 Position Reconciliation
+### 11.4 Position Reconciliation & Outcome Capture
 
-On startup + every 5 minutes:
+**Position reconciliation** (`PositionReconciler`, startup + periodic):
 1. `GET /v5/position/list` → exchange positions
 2. `GET /v5/order/realtime` → open orders
 3. Compare with internal state
 4. Mismatch → alert + sync
 5. Position without SL → set emergency SL
+
+**Outcome capture** (`OutcomeReconciliationWorker`, every ~2 min; writes `DecisionOutcome` facts consumed by self-teaching, ADR-001 §11.5). Capturing a *realized* outcome per decision proved subtle under Bybit one-way-position semantics and required a hardening chain (Loops 9–16):
+
+- **C.P0′ honest position-resolution** (`610d697`): resolve a decision's outcome from realized closes, never from a fabricated mark.
+- **C.P0″ capture fix** (`a159848`, review `1f64a41`): drop the closed-PnL `side` gate that was suppressing ATR-exit captures; add a strict close-time lower bound and thread the decision side.
+- **C.P0‴ never-orphan-a-live-position** (`50ad974`): a decision is **never** terminal-orphaned while a live position of its symbol+side exists. Closed-PnL-first runs before the orphan path, so reaching it means no close; a live position ⇒ keep open. Handles a decision that *added* to a pre-existing aggregated one-way position whose `createdTime` predates the attribution grace.
+- **C.P1 attribution hardening** (`9bd42e2`): **Bybit `position.createdTime` is sticky** under one-way aggregation (it does not advance when size is added), so it is not trusted for attribution; matches are bounded by realized opens instead, with honest telemetry.
+
+Invariants: closed-PnL-first; never fabricate an outcome; null / zero-equity reads **defer** (don't terminal-close); a throw ⇒ defer. **Known limitation:** one-way position *aggregation* (multiple same-symbol-side decisions → one Bybit position) still strains the one-decision↔one-outcome model; the guard prevents wrong terminal-closes, but full size-aware attribution is deferred.
 
 ### 11.5 orderLinkId Convention
 
@@ -333,6 +345,7 @@ Our usage (~1,263 req/day) is negligible vs limits.
 | Code | Meaning | Action |
 |------|---------|--------|
 | `0` | Success | Process |
+| `10002` | Request timestamp / `recv_window` (clock skew) | Re-sign with server-time-synced timestamp, retry |
 | `10006` | Rate limited | Wait for reset, retry |
 | `110007` | Insufficient balance | Alert, reduce size |
 | `110025` | Trading banned | CRITICAL: halt all |
@@ -430,9 +443,14 @@ These feed into the self-teaching loop (ADR-001 §11) to improve execution strat
 | `PrivateAccountState` | ✅ Implemented |
 | `PositionReconciler` | ✅ Implemented |
 | `BybitCollectorImpl` | ✅ Implemented |
-| `BybitTradeExecutorImpl` (REST-only, full TP+SL) | ✅ Implemented |
+| `BybitTradeExecutorImpl` (REST-only, full TP+SL, ATR-derived SL/TP, tick/qty rounding) | ✅ Implemented (`53e1d8a`/`df7c06b`/`bd785a3`) |
+| Strict v5 response DTOs (fail-fast contract) | ✅ Implemented (`069675b`) |
+| Server-time-synced REST signing (no `10002` skew) | ✅ Implemented (`2354545`/`f3796d4`) |
+| Credential selection by `bybitMode` (no fallback, fail-fast) | ✅ Implemented (`8507059`/`d6a20b6`) |
+| Market-data ingestion (per-topic subscribe, surfaced acks) | ✅ Implemented (`0367c6c`) |
+| `OutcomeReconciliationWorker` + C.P0′→C.P1 capture hardening | ✅ Implemented (`610d697`→`9bd42e2`) |
 | `BybitModule` (Koin DI) | ✅ Implemented |
-| Multi-level exit (`PositionManager`) | 🔲 Phase 2 (strategy module) |
+| Multi-level / trailing exit (`PositionManager`) | 🔲 Phase 2 (strategy module) |
 
 ---
 
@@ -442,8 +460,8 @@ These feed into the self-teaching loop (ADR-001 §11) to improve execution strat
 |---|----------|--------|
 | 1 | Spot trading needed or linear futures only? | Lean: futures only for MVP |
 | 2 | Batch orders for multi-leg strategies? | Open |
-| 3 | Optimal trailing stop distance? | Open — calibrate via backtesting |
+| 3 | Optimal trailing stop distance? | Deferred to `PositionManager` (Phase 2); ATR-exit tuning governed by [ADR-006](006-adaptive-exit-tuning.md) |
 | 4 | Support `inverse` contracts? | Lean: no, linear only |
 | 5 | WebSocket order placement (lower latency)? | Open — REST simpler for now |
 
-<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 -->
+<!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: ATR exits + C.P0′→C.P1 reconciliation + ADR-006 -->
