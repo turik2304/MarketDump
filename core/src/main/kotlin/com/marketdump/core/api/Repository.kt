@@ -176,7 +176,21 @@ interface FallbackStateRepository {
 interface NonActionRepository {
     suspend fun save(record: NonActionRecord)
     suspend fun findRecent(limit: Int = 50): List<NonActionRecord>
-    suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double)
+
+    /**
+     * Oldest-first batch of non-actions awaiting counterfactual scoring (B.P0′): rows whose
+     * [NonActionRecord.reviewedAt] is still null and whose [NonActionRecord.timestamp] lies in
+     * `[notOlderThan, maturedBefore)` — mature enough that the forward evaluation window has fully
+     * closed ([maturedBefore] = now − horizon) yet not older than the backlog reach
+     * ([notOlderThan] = now − maxAge). Inclusive lower / exclusive upper bound, ASC, capped at [limit].
+     */
+    suspend fun findUnscored(maturedBefore: Instant, notOlderThan: Instant, limit: Int): List<NonActionRecord>
+
+    /** Backfill the counterfactual return [hypotheticalOutcomePercent] and stamp [reviewedAt] (row scored). */
+    suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double, reviewedAt: Instant)
+
+    /** Stamp [reviewedAt] only, leaving the outcome null — a terminally-unscoreable row (won't be retried). */
+    suspend fun markReviewed(id: String, reviewedAt: Instant)
 }
 
 /**

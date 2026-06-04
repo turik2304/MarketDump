@@ -21,6 +21,61 @@ class AppConfigLoaderTest {
     }
 
     @Test
+    fun `nonAction scoring knobs default when env absent`() {
+        val cfg = AppConfigLoader.load(env = emptyMap(), sysProps = emptyMap())
+        assertEquals(AppConfig.DEFAULT.nonActionScoringEnabled, cfg.nonActionScoringEnabled)
+        assertEquals(AppConfig.DEFAULT.nonActionScoringIntervalMinutes, cfg.nonActionScoringIntervalMinutes)
+        assertEquals(AppConfig.DEFAULT.nonActionScoringHorizonHours, cfg.nonActionScoringHorizonHours)
+        assertEquals(AppConfig.DEFAULT.nonActionScoringPathInterval, cfg.nonActionScoringPathInterval)
+        assertEquals(AppConfig.DEFAULT.nonActionScoringMaxAgeHours, cfg.nonActionScoringMaxAgeHours)
+        assertEquals(AppConfig.DEFAULT.nonActionScoringBatchSize, cfg.nonActionScoringBatchSize)
+    }
+
+    @Test
+    fun `nonAction scoring knobs apply from env`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_NONACTION_SCORING_ENABLED" to "false",
+                "MARKETDUMP_NONACTION_SCORING_INTERVAL_MINUTES" to "15",
+                "MARKETDUMP_NONACTION_SCORING_HORIZON_HOURS" to "4.5",
+                "MARKETDUMP_NONACTION_SCORING_PATH_INTERVAL" to "15",
+                "MARKETDUMP_NONACTION_SCORING_MAX_AGE_HOURS" to "240",
+                "MARKETDUMP_NONACTION_SCORING_BATCH_SIZE" to "50",
+            ),
+            sysProps = emptyMap(),
+        )
+        assertEquals(false, cfg.nonActionScoringEnabled)
+        assertEquals(15L, cfg.nonActionScoringIntervalMinutes)
+        assertEquals(4.5, cfg.nonActionScoringHorizonHours)
+        assertEquals("15", cfg.nonActionScoringPathInterval)
+        assertEquals(240.0, cfg.nonActionScoringMaxAgeHours)
+        assertEquals(50, cfg.nonActionScoringBatchSize)
+    }
+
+    @Test
+    fun `nonAction scoring malformed batch size falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_NONACTION_SCORING_BATCH_SIZE" to "not-an-int"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.nonActionScoringBatchSize, cfg.nonActionScoringBatchSize)
+    }
+
+    @Test
+    fun `nonAction scoring rejects an overlong forward window at boot`() {
+        // 100h horizon at a 5-minute path interval ⇒ ~1200 candles > the 1000 page cap ⇒ reject (no silent truncation).
+        assertThrows(IllegalArgumentException::class.java) {
+            AppConfigLoader.load(
+                env = mapOf(
+                    "MARKETDUMP_NONACTION_SCORING_HORIZON_HOURS" to "100",
+                    "MARKETDUMP_NONACTION_SCORING_PATH_INTERVAL" to "5",
+                ),
+                sysProps = emptyMap(),
+            )
+        }
+    }
+
+    @Test
     fun `env var takes precedence over sysprop`() {
         val cfg = AppConfigLoader.load(
             env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "25"),

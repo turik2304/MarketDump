@@ -30,6 +30,9 @@ object HealthWorkerNames {
     const val SELF_CALIBRATION = "self-calibration"
     const val MARKET_EVENT_PERSISTENCE = "market-event-persistence"
     const val TELEMETRY_RETENTION = "telemetry-retention"
+    // B.P0′ eval worker — deliberately ABSENT from STALENESS_THRESHOLDS so /readyz never gates on it
+    // (a disabled/idle scorer must not 503 readiness). Heartbeat is observability-only.
+    const val NONACTION_SCORING = "nonaction-scoring"
 }
 
 /**

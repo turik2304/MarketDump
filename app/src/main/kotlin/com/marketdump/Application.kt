@@ -6,6 +6,7 @@ import com.marketdump.aiopenai.di.openAiModule
 import com.marketdump.app.AnalysisCycleWorker
 import com.marketdump.app.HealthHttpServer
 import com.marketdump.app.MarketEventPersistenceWorker
+import com.marketdump.app.NonActionScoringWorker
 import com.marketdump.app.OutcomeReconciliationWorker
 import com.marketdump.app.PipelineCoordinator
 import com.marketdump.app.SelfCalibrationWorker
@@ -65,6 +66,7 @@ fun main() = runBlocking {
     val outcomeReconciliationWorker = app.koin.get<OutcomeReconciliationWorker>()
     val selfCalibrationWorker = app.koin.get<SelfCalibrationWorker>()
     val telemetryRetentionWorker = app.koin.get<TelemetryRetentionWorker>()
+    val nonActionScoringWorker = app.koin.get<NonActionScoringWorker>()
     val telemetryLogger = app.koin.get<TelemetryEventLogger>()
     val telemetryScope = app.koin.get<CoroutineScope>(named("telemetryScope"))
 
@@ -76,6 +78,7 @@ fun main() = runBlocking {
             message = "Application shutdown initiated",
         )
         telemetryRetentionWorker.stop()
+        nonActionScoringWorker.stop()
         selfCalibrationWorker.stop()
         outcomeReconciliationWorker.stop()
         analysisCycleWorker.stop()
@@ -102,10 +105,12 @@ fun main() = runBlocking {
         analysisCycleWorker.start()
         outcomeReconciliationWorker.start()
         selfCalibrationWorker.start()
+        nonActionScoringWorker.start()
         telemetryRetentionWorker.start()
     } catch (e: Exception) {
         logger.error(e) { "Startup failed" }
         telemetryRetentionWorker.stop()
+        nonActionScoringWorker.stop()
         selfCalibrationWorker.stop()
         outcomeReconciliationWorker.stop()
         analysisCycleWorker.stop()

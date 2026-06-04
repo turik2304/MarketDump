@@ -5,6 +5,7 @@ import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.storage.dbQuery
 import com.marketdump.storage.table.NonActionsTable
+import kotlin.time.Instant
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -36,9 +37,29 @@ internal class ExposedNonActionRepository : NonActionRepository {
             .map { it.toRecord() }
     }
 
-    override suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double) = dbQuery {
+    override suspend fun findUnscored(maturedBefore: Instant, notOlderThan: Instant, limit: Int): List<NonActionRecord> = dbQuery {
+        NonActionsTable.selectAll()
+            .where {
+                NonActionsTable.reviewedAt.isNull() and
+                    (NonActionsTable.timestamp less maturedBefore) and
+                    (NonActionsTable.timestamp greaterEq notOlderThan)
+            }
+            .orderBy(NonActionsTable.timestamp, SortOrder.ASC)
+            .limit(limit)
+            .map { it.toRecord() }
+    }
+
+    override suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double, reviewedAt: Instant) = dbQuery {
         NonActionsTable.update({ NonActionsTable.id eq id }) {
             it[NonActionsTable.hypotheticalOutcomePercent] = hypotheticalOutcomePercent
+            it[NonActionsTable.reviewedAt] = reviewedAt
+        }
+        Unit
+    }
+
+    override suspend fun markReviewed(id: String, reviewedAt: Instant) = dbQuery {
+        NonActionsTable.update({ NonActionsTable.id eq id }) {
+            it[NonActionsTable.reviewedAt] = reviewedAt
         }
         Unit
     }

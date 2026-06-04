@@ -27,6 +27,9 @@ object EventType {
     const val ORPHAN_STILL_OPEN = "ORPHAN_STILL_OPEN" // past orphan window but still OPEN on exchange — not closed, no outcome
     const val ORPHAN_MARKED_CLOSED_NO_OUTCOME = "ORPHAN_MARKED_CLOSED_NO_OUTCOME" // no close + no live position — closed with no fabricated outcome
 
+    // --- NonActionScoringWorker (B.P0′ — counterfactual scoring / OPE-lite) ---
+    const val NONACTION_OPE_SUMMARY = "NONACTION_OPE_SUMMARY"   // per-cycle aggregate of rejected-trade value under the exit policy
+
     // --- SelfCalibrationWorker ---
     const val CALIBRATION_SNAPSHOT_WRITTEN = "CALIBRATION_SNAPSHOT_WRITTEN"
 

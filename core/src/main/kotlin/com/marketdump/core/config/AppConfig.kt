@@ -3,6 +3,8 @@ package com.marketdump.core.config
 import com.marketdump.core.model.BybitMode
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
+import kotlin.math.ceil
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 
 private const val DEFAULT_PORTFOLIO_INITIAL_USD = 10_000.0
@@ -53,6 +55,17 @@ data class AppConfig(
     val exitBacktestPathInterval: String = "5",  // finer interval for TP/SL touch detection
     val exitBacktestFeeBps: Double = 5.5,        // round-trip taker fee (bps)
     val exitBacktestSlippageBps: Double = 2.0,
+
+    // --- NonAction counterfactual scoring / OPE-lite (B.P0′, eval-only — NO trading/exit/gate change) ---
+    // A periodic worker scores rejected NoAction rows by simulating the would-be trade under the production
+    // exit policy (reuses the backtest simulator) over real forward klines, then backfills
+    // non_actions.hypothetical_outcome_percent + reviewed_at. Reads klines + writes non_actions only.
+    val nonActionScoringEnabled: Boolean = true,
+    val nonActionScoringIntervalMinutes: Long = 30,
+    val nonActionScoringHorizonHours: Double = 6.0,   // forward evaluation window (coarse, fixed)
+    val nonActionScoringPathInterval: String = "5",   // kline interval for the forward TP/SL walk (numeric minute code)
+    val nonActionScoringMaxAgeHours: Double = 168.0,  // backlog reach — don't score rows older than this (7d)
+    val nonActionScoringBatchSize: Int = 25,          // rows scored per cycle (~2 kline reads each)
 
     // --- Self-teaching bounds (ADR-001 §11.5) ---
     val minOutcomesForSelfTeaching: Int = 50,
@@ -124,6 +137,26 @@ data class AppConfig(
 ) {
     init {
         require(outcomeOrphanHours > 0) { "outcomeOrphanHours must be > 0, was $outcomeOrphanHours" }
+        require(nonActionScoringIntervalMinutes > 0) { "nonActionScoringIntervalMinutes must be > 0, was $nonActionScoringIntervalMinutes" }
+        require(nonActionScoringHorizonHours > 0) { "nonActionScoringHorizonHours must be > 0, was $nonActionScoringHorizonHours" }
+        require(nonActionScoringMaxAgeHours >= nonActionScoringHorizonHours) {
+            "nonActionScoringMaxAgeHours ($nonActionScoringMaxAgeHours) must be >= nonActionScoringHorizonHours ($nonActionScoringHorizonHours)"
+        }
+        require(nonActionScoringBatchSize > 0) { "nonActionScoringBatchSize must be > 0, was $nonActionScoringBatchSize" }
+        require((nonActionScoringPathInterval.toLongOrNull() ?: 0L) > 0L) {
+            "nonActionScoringPathInterval must be a positive numeric minute code, was '$nonActionScoringPathInterval'"
+        }
+        // The forward path must fit one KlineProvider page (1000) so it is NEVER silently truncated (would drop
+        // early candles and mis-score the touch). Reject overlong windows at boot rather than capping (B.P0′).
+        // Mirror NonActionScoringWorker's EXACT ms-precision computation so init and the worker never disagree
+        // (a minute-floored estimate could pass init while the worker rounds up to 1001 and truncates).
+        val nonActionPathIntervalMs = (nonActionScoringPathInterval.toLongOrNull() ?: 1L) * 60_000L
+        val nonActionHorizonMs = nonActionScoringHorizonHours.hours.inWholeMilliseconds
+        val nonActionPathCandlesNeeded = ceil(nonActionHorizonMs.toDouble() / nonActionPathIntervalMs).toInt() + 5
+        require(nonActionPathCandlesNeeded <= 1000) {
+            "nonActionScoring forward window needs $nonActionPathCandlesNeeded path candles (> 1000 page cap): " +
+                "raise nonActionScoringPathInterval or lower nonActionScoringHorizonHours"
+        }
     }
 
     companion object {

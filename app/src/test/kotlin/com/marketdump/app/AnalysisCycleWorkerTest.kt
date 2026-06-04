@@ -201,7 +201,9 @@ class AnalysisCycleWorkerTest {
     private val noopNonActionRepo = object : NonActionRepository {
         override suspend fun save(record: NonActionRecord) = Unit
         override suspend fun findRecent(limit: Int): List<NonActionRecord> = emptyList()
-        override suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double) = Unit
+        override suspend fun findUnscored(maturedBefore: Instant, notOlderThan: Instant, limit: Int): List<NonActionRecord> = emptyList()
+        override suspend fun updateOutcome(id: String, hypotheticalOutcomePercent: Double, reviewedAt: Instant) = Unit
+        override suspend fun markReviewed(id: String, reviewedAt: Instant) = Unit
     }
 
     private val zeroSpendAuditRepo = object : AiCallAuditRepository {

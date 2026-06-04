@@ -269,6 +269,35 @@ object AppConfigLoader {
             ?.let { parseDouble("exitBacktestSlippageBps", it, base.exitBacktestSlippageBps) }
             ?: base.exitBacktestSlippageBps
 
+        // --- NonAction counterfactual scoring (B.P0′, eval-only). Out-of-range values fall back to the
+        // default rather than crash boot; AppConfig's init require() is the belt-and-suspenders. ---
+        val nonActionScoringEnabled = parsed("MARKETDUMP_NONACTION_SCORING_ENABLED", "marketdump.nonActionScoringEnabled")
+            ?.let { parseBoolean("nonActionScoringEnabled", it, base.nonActionScoringEnabled) }
+            ?: base.nonActionScoringEnabled
+
+        val nonActionScoringIntervalMinutes = parsed("MARKETDUMP_NONACTION_SCORING_INTERVAL_MINUTES", "marketdump.nonActionScoringIntervalMinutes")
+            ?.let { parseLong("nonActionScoringIntervalMinutes", it, base.nonActionScoringIntervalMinutes) }
+            ?.takeIf { it > 0 }
+            ?: base.nonActionScoringIntervalMinutes
+
+        val nonActionScoringHorizonHours = parsed("MARKETDUMP_NONACTION_SCORING_HORIZON_HOURS", "marketdump.nonActionScoringHorizonHours")
+            ?.let { parseDouble("nonActionScoringHorizonHours", it, base.nonActionScoringHorizonHours) }
+            ?.takeIf { it > 0.0 }
+            ?: base.nonActionScoringHorizonHours
+
+        val nonActionScoringPathInterval = parsed("MARKETDUMP_NONACTION_SCORING_PATH_INTERVAL", "marketdump.nonActionScoringPathInterval")
+            ?: base.nonActionScoringPathInterval
+
+        val nonActionScoringMaxAgeHours = parsed("MARKETDUMP_NONACTION_SCORING_MAX_AGE_HOURS", "marketdump.nonActionScoringMaxAgeHours")
+            ?.let { parseDouble("nonActionScoringMaxAgeHours", it, base.nonActionScoringMaxAgeHours) }
+            ?.takeIf { it > 0.0 }
+            ?: base.nonActionScoringMaxAgeHours
+
+        val nonActionScoringBatchSize = parsed("MARKETDUMP_NONACTION_SCORING_BATCH_SIZE", "marketdump.nonActionScoringBatchSize")
+            ?.let { parseInt("nonActionScoringBatchSize", it, base.nonActionScoringBatchSize) }
+            ?.takeIf { it > 0 }
+            ?: base.nonActionScoringBatchSize
+
         // --- Telemetry (Phase 3c-telemetry) ---
         val structuredLoggingEnabled = parsed("MARKETDUMP_STRUCTURED_LOGGING_ENABLED", "marketdump.structuredLoggingEnabled")
             ?.let { parseBoolean("structuredLoggingEnabled", it, base.structuredLoggingEnabled) }
@@ -355,6 +384,12 @@ object AppConfigLoader {
             exitBacktestPathInterval = exitBacktestPathInterval,
             exitBacktestFeeBps = exitBacktestFeeBps,
             exitBacktestSlippageBps = exitBacktestSlippageBps,
+            nonActionScoringEnabled = nonActionScoringEnabled,
+            nonActionScoringIntervalMinutes = nonActionScoringIntervalMinutes,
+            nonActionScoringHorizonHours = nonActionScoringHorizonHours,
+            nonActionScoringPathInterval = nonActionScoringPathInterval,
+            nonActionScoringMaxAgeHours = nonActionScoringMaxAgeHours,
+            nonActionScoringBatchSize = nonActionScoringBatchSize,
             structuredLoggingEnabled = structuredLoggingEnabled,
             telemetryDbEnabled = telemetryDbEnabled,
             telemetryRetentionInfoDays = telemetryRetentionInfoDays,

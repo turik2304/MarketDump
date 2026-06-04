@@ -144,4 +144,14 @@ val appModule = module {
             telemetry = get(),
         )
     }
+
+    single {
+        NonActionScoringWorker(
+            config = get(),
+            nonActionRepo = get(),
+            klineProvider = get<KlineProvider>(named("bybit")),
+            heartbeat = get(),
+            telemetry = get(),
+        )
+    }
 }
