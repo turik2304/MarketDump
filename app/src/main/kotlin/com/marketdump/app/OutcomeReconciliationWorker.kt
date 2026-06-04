@@ -7,6 +7,8 @@ import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.coroutines.runSuspendCatching
+import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.ClosedTrade
 import com.marketdump.core.model.DecisionOutcome
@@ -23,9 +25,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.abs
@@ -83,12 +82,14 @@ internal class OutcomeReconciliationWorker(
             "Outcome reconciliation worker started (interval: ${config.outcomeReconciliationIntervalMinutes}min, " +
                 "orphanHours: ${config.outcomeOrphanHours}, bootstrapCutoff: ${config.reconcileDecisionsAfter})"
         }
-        scope.launch {
-            while (isActive) {
-                cycleMutex.withLock { runCycleSafe() }
-                delay(config.outcomeReconciliationIntervalMinutes.minutes)
-            }
-        }
+        // Loop 20: supervised fixed-delay boundary — a throw in withLock/delay can no longer kill it silently.
+        launchFixedDelayLoop(
+            scope,
+            HealthWorkerNames.OUTCOME_RECONCILIATION,
+            heartbeat,
+            telemetry,
+            intervalMillis = { config.outcomeReconciliationIntervalMinutes.minutes.inWholeMilliseconds },
+        ) { cycleMutex.withLock { runCycleSafe() } }
     }
 
     fun stop() {
@@ -98,12 +99,13 @@ internal class OutcomeReconciliationWorker(
 
     internal suspend fun runCycleSafe() {
         heartbeat?.recordAttempt(HealthWorkerNames.OUTCOME_RECONCILIATION)
-        try {
+        runSuspendCatching {
             LoggingContext.withContext(LoggingContext.WORKER to HealthWorkerNames.OUTCOME_RECONCILIATION) {
                 runCycle()
             }
+        }.onSuccess {
             heartbeat?.recordSuccess(HealthWorkerNames.OUTCOME_RECONCILIATION)
-        } catch (e: Exception) {
+        }.onFailure { e ->
             heartbeat?.recordFailure(HealthWorkerNames.OUTCOME_RECONCILIATION, e)
             logger.error(e) { "Outcome reconciliation cycle failed" }
         }
@@ -160,12 +162,11 @@ internal class OutcomeReconciliationWorker(
         // FAILURE (exception) is NOT "no close": defer the decision rather than risk a fabricated orphan-close.
         val slackMs = (config.outcomeLookbackMinutesSlack.minutes).inWholeMilliseconds
         val sinceMs = decision.timestamp.toEpochMilliseconds() - slackMs
-        val candidates = try {
-            tradeExecutor.fetchClosedTrades(symbol, sinceMs)
-        } catch (e: Exception) {
-            logger.warn(e) { "Closed-trades read failed for $symbol — deferring decision ${decision.id} (no orphan-close on a failed read)" }
-            return
-        }
+        val candidates = runSuspendCatching { tradeExecutor.fetchClosedTrades(symbol, sinceMs) }
+            .getOrElse { e ->
+                logger.warn(e) { "Closed-trades read failed for $symbol — deferring decision ${decision.id} (no orphan-close on a failed read)" }
+                return
+            }
         // C.P1 / Task #75: bound the match by the next REALIZED same-symbol open (open OR outcome-proven) of ANY
         // is_open status — a phantom no-fill OPEN_* (closed, outcome-less) must NOT bound. Queried here so
         // findClosedPnlMatch stays a pure function of its inputs.

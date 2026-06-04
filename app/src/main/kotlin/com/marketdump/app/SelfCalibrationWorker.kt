@@ -9,6 +9,8 @@ import com.marketdump.core.api.ModelPerformanceSnapshot
 import com.marketdump.core.api.SignalCalibrationEntry
 import com.marketdump.core.api.SignalCalibrationRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.coroutines.runSuspendCatching
+import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.DecisionOutcome
 import com.marketdump.core.model.SignalDirection
@@ -23,7 +25,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.DateTimeUnit
@@ -99,7 +100,8 @@ internal class SelfCalibrationWorker(
             "Self-calibration worker started (daily UTC; windowDays=${config.calibrationWindowDays}, " +
                 "minSamples=${config.minOutcomesForSelfTeaching}, cutoff=${config.calibrationDecisionsAfter})"
         }
-        scope.launch {
+        // Loop 20: supervised boundary — daily delay-to-UTC-midnight scheduling preserved.
+        launchMonitoredJob(scope, HealthWorkerNames.SELF_CALIBRATION, heartbeat, telemetry) {
             while (isActive) {
                 val now = Clock.System.now()
                 val next = nextUtcMidnightAfter(now)
@@ -116,12 +118,13 @@ internal class SelfCalibrationWorker(
 
     internal suspend fun runCycleSafe(asOf: Instant = currentUtcMidnight()) {
         heartbeat?.recordAttempt(HealthWorkerNames.SELF_CALIBRATION)
-        try {
+        runSuspendCatching {
             LoggingContext.withContext(LoggingContext.WORKER to HealthWorkerNames.SELF_CALIBRATION) {
                 runCycle(asOf)
             }
+        }.onSuccess {
             heartbeat?.recordSuccess(HealthWorkerNames.SELF_CALIBRATION)
-        } catch (e: Exception) {
+        }.onFailure { e ->
             heartbeat?.recordFailure(HealthWorkerNames.SELF_CALIBRATION, e)
             logger.error(e) { "Self-calibration cycle failed at asOf=$asOf" }
         }

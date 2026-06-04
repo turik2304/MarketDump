@@ -5,6 +5,8 @@ import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.KlineProvider
 import com.marketdump.core.api.NonActionRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.coroutines.runSuspendCatching
+import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.SignalDirection
@@ -15,9 +17,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.math.ceil
@@ -82,12 +81,14 @@ internal class NonActionScoringWorker(
                 "maxAge=${config.nonActionScoringMaxAgeHours}h, batch=${config.nonActionScoringBatchSize}, " +
                 "exitAtr=${config.exitAtrEnabled})"
         }
-        scope.launch {
-            while (isActive) {
-                cycleMutex.withLock { runCycleSafe() }
-                delay(config.nonActionScoringIntervalMinutes.minutes)
-            }
-        }
+        // Loop 20: supervised fixed-delay boundary.
+        launchFixedDelayLoop(
+            scope,
+            HealthWorkerNames.NONACTION_SCORING,
+            heartbeat,
+            telemetry,
+            intervalMillis = { config.nonActionScoringIntervalMinutes.minutes.inWholeMilliseconds },
+        ) { cycleMutex.withLock { runCycleSafe() } }
     }
 
     fun stop() {
@@ -97,12 +98,13 @@ internal class NonActionScoringWorker(
 
     internal suspend fun runCycleSafe() {
         heartbeat?.recordAttempt(HealthWorkerNames.NONACTION_SCORING)
-        try {
+        runSuspendCatching {
             LoggingContext.withContext(LoggingContext.WORKER to HealthWorkerNames.NONACTION_SCORING) {
                 runCycle()
             }
+        }.onSuccess {
             heartbeat?.recordSuccess(HealthWorkerNames.NONACTION_SCORING)
-        } catch (e: Exception) {
+        }.onFailure { e ->
             heartbeat?.recordFailure(HealthWorkerNames.NONACTION_SCORING, e)
             logger.error(e) { "NonAction scoring cycle failed" }
         }
@@ -124,7 +126,7 @@ internal class NonActionScoringWorker(
         var transientSkipped = 0
 
         for (row in rows) {
-            try {
+            runSuspendCatching {
                 when (val result = scoreRow(row, horizonMs)) {
                     is ScoreResult.Scored -> {
                         nonActionRepo.updateOutcome(row.id, result.pct, now)
@@ -142,9 +144,10 @@ internal class NonActionScoringWorker(
                         terminalSkipped++
                     }
                 }
-            } catch (e: Exception) {
-                // A kline-provider error for ONE row must not abort the batch. Leave the row untouched
-                // (reviewed_at stays null) so it is retried next cycle — a transient skip.
+            }.onFailure { e ->
+                // A kline-provider error for ONE row must not abort the batch — leave the row untouched
+                // (reviewed_at stays null) so it retries next cycle. runSuspendCatching rethrows
+                // CancellationException, so a shutdown stops the batch immediately instead of skipping every row.
                 transientSkipped++
                 logger.warn(e) { "NonAction scoring failed for ${row.id} (${row.symbol}); leaving for retry" }
             }

@@ -13,6 +13,7 @@ import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.config.StaticTradingUniverse
+import com.marketdump.core.health.WorkerHeartbeat
 import com.marketdump.core.logging.TelemetryEmitter
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineName
@@ -34,6 +35,8 @@ val appModule = module {
     single<EventBus> { InMemoryEventBus() }
 
     single { WorkerHeartbeatRegistry() }
+    single<WorkerHeartbeat> { get<WorkerHeartbeatRegistry>() } // Loop 20: cross-module heartbeat port (bybit PositionReconciler)
+    single { WorkerHealthPolicy(get()) }
     single { RuntimeSnapshot() }
 
     // --- Telemetry (Phase 3c-telemetry) ---
@@ -70,11 +73,21 @@ val appModule = module {
         HealthHttpServer(
             config = get<AppConfig>(),
             heartbeat = get(),
+            workerHealthPolicy = get(),
             riskManager = get<RiskManager>(),
             runtimeSnapshot = get(),
             recentEvents = get(),
             santimentQuotaState = getOrNull<SantimentQuotaState>(),
             tradingUniverse = getOrNull<TradingUniverse>(),
+        )
+    }
+
+    single {
+        WorkerLivenessWatchdog(
+            config = get<AppConfig>(),
+            heartbeat = get(),
+            policy = get(),
+            telemetry = get(),
         )
     }
 
@@ -85,7 +98,8 @@ val appModule = module {
         )
         val httpClients = listOf(
             get<HttpClient>(),
-            get<HttpClient>(named("bybitHttp")),
+            get<HttpClient>(named("bybitRestHttp")),
+            get<HttpClient>(named("bybitWsHttp")),
         )
         PipelineCoordinator(collectors, get(), httpClients)
     }

@@ -3,10 +3,18 @@ package com.marketdump.bybit.execution
 import com.marketdump.bybit.client.BybitRestClient
 import com.marketdump.bybit.client.BybitSide
 import com.marketdump.bybit.market.InstrumentRegistry
+import com.marketdump.core.coroutines.rethrowIfCancellation
+import com.marketdump.core.coroutines.runSuspendCatching
+import com.marketdump.core.health.HealthWorkerNames
+import com.marketdump.core.health.WorkerHeartbeat
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 private val logger = KotlinLogging.logger {}
@@ -30,33 +38,63 @@ internal class PositionReconciler(
     private val restClient: BybitRestClient,
     private val accountState: PrivateAccountState,
     private val instrumentRegistry: InstrumentRegistry,
+    private val heartbeat: WorkerHeartbeat? = null,
 ) {
     private var job: Job? = null
+    // Set by stop() so the completion handler can tell an intentional stop from an unexpected death.
+    // scope.isActive can't speak for us: the reconciler runs as a child of the COLLECTOR's scope, and
+    // BybitCollectorImpl.stop() calls reconciler.stop() BEFORE cancelling that scope (so it's still active).
+    private val stopping = AtomicBoolean(false)
 
     fun start(scope: CoroutineScope) {
-        job = scope.launch {
+        // Loop 20: a start heartbeat + a supervision boundary so a silent loop death surfaces. The app-side
+        // watchdog reads this heartbeat; launchMonitoredJob lives in :app, so the guard is inlined here.
+        stopping.set(false)
+        heartbeat?.recordStarted(HealthWorkerNames.POSITION_RECONCILER)
+        val j = scope.launch(CoroutineName(HealthWorkerNames.POSITION_RECONCILER)) {
             reconcileOnce()
-            while (true) {
+            while (isActive) {
                 delay(RECONCILE_INTERVAL_MS)
                 reconcileOnce()
             }
         }
+        j.invokeOnCompletion { cause ->
+            // Same classification as :app launchMonitoredJob (which can't be referenced from :bybit): a
+            // cancellation is intentional only when WE asked to stop ([stopping]) or the whole scope is torn
+            // down (scope.isActive == false). A null return, or a cancellation while we're still running,
+            // means the loop died unexpectedly (Codex P0) → record a failure so the watchdog + /workerz see it.
+            val intentionalShutdown = cause is CancellationException && (stopping.get() || !scope.isActive)
+            if (intentionalShutdown) {
+                logger.info { "Position reconciler loop stopped (reason=cancelled)" }
+            } else {
+                heartbeat?.recordFailure(
+                    HealthWorkerNames.POSITION_RECONCILER,
+                    cause ?: IllegalStateException("position reconciler loop returned unexpectedly"),
+                )
+                logger.error(cause) {
+                    "Position reconciler loop TERMINATED unexpectedly " +
+                        "(reason=${if (cause == null) "normal" else "cancelled-unexpected/fatal"}) — supervision boundary"
+                }
+            }
+        }
+        job = j
     }
 
     fun stop() {
+        stopping.set(true) // mark intentional BEFORE cancelling so the completion handler doesn't false-fatal
         job?.cancel()
         job = null
     }
 
     suspend fun reconcileOnce() {
-        try {
+        heartbeat?.recordAttempt(HealthWorkerNames.POSITION_RECONCILER)
+        runSuspendCatching {
             val exchangePositions = restClient.getPositions()
-            val exchangeOrders = try {
-                restClient.getOpenOrders()
-            } catch (e: Exception) {
-                logger.warn(e) { "getOpenOrders failed; skipping SL-order cross-check this cycle" }
-                null
-            }
+            val exchangeOrders = runSuspendCatching { restClient.getOpenOrders() }
+                .getOrElse { e ->
+                    logger.warn(e) { "getOpenOrders failed; skipping SL-order cross-check this cycle" }
+                    null
+                }
             val exchangeMap = exchangePositions.list
                 .filter { (it.size.toDoubleOrNull() ?: 0.0) > 0 }
                 .associateBy { "${it.symbol}_${it.side}" }
@@ -97,6 +135,7 @@ internal class PositionReconciler(
                             slTriggerBy = "MarkPrice",
                         )
                     } catch (e: Exception) {
+                        rethrowIfCancellation(e) // try/catch kept (the block has a non-local `continue`); just don't swallow cancellation
                         logger.error(e) { "Failed to set emergency SL for $key" }
                     }
                 }
@@ -106,7 +145,9 @@ internal class PositionReconciler(
             accountState.removeStalePositions(exchangeMap.keys)
 
             logger.info { "Reconciliation complete: ${exchangeMap.size} exchange positions" }
-        } catch (e: Exception) {
+            heartbeat?.recordSuccess(HealthWorkerNames.POSITION_RECONCILER)
+        }.onFailure { e ->
+            heartbeat?.recordFailure(HealthWorkerNames.POSITION_RECONCILER, e)
             logger.error(e) { "Position reconciliation failed" }
         }
     }

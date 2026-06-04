@@ -2,6 +2,8 @@ package com.marketdump.app
 
 import com.marketdump.core.api.TelemetryEventRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.coroutines.runSuspendCatching
+import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.model.telemetry.Severity
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlin.time.Clock
@@ -13,7 +15,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.DateTimeUnit
@@ -57,7 +58,8 @@ internal class TelemetryRetentionWorker(
             "Telemetry retention worker started (daily UTC; INFO=${config.telemetryRetentionInfoDays}d, " +
                 "WARN/ERROR=${config.telemetryRetentionWarnErrorDays}d)"
         }
-        scope.launch {
+        // Loop 20: supervised boundary (telemetry=null — this worker has no TelemetryEventLogger dep).
+        launchMonitoredJob(scope, HealthWorkerNames.TELEMETRY_RETENTION, heartbeat, telemetry = null) {
             while (isActive) {
                 val now = Clock.System.now()
                 val next = nextUtcMidnightAfter(now)
@@ -74,13 +76,12 @@ internal class TelemetryRetentionWorker(
 
     internal suspend fun runCycleSafe(asOf: Instant = Clock.System.now()) {
         heartbeat?.recordAttempt(HealthWorkerNames.TELEMETRY_RETENTION)
-        try {
-            runCycle(asOf)
-            heartbeat?.recordSuccess(HealthWorkerNames.TELEMETRY_RETENTION)
-        } catch (e: Exception) {
-            heartbeat?.recordFailure(HealthWorkerNames.TELEMETRY_RETENTION, e)
-            logger.error(e) { "Telemetry retention cycle failed at asOf=$asOf" }
-        }
+        runSuspendCatching { runCycle(asOf) }
+            .onSuccess { heartbeat?.recordSuccess(HealthWorkerNames.TELEMETRY_RETENTION) }
+            .onFailure { e ->
+                heartbeat?.recordFailure(HealthWorkerNames.TELEMETRY_RETENTION, e)
+                logger.error(e) { "Telemetry retention cycle failed at asOf=$asOf" }
+            }
     }
 
     private suspend fun runCycle(asOf: Instant) {

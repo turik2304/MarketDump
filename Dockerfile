@@ -24,6 +24,14 @@ WORKDIR /opt/marketdump
 COPY --from=build /src/app/build/install/app /opt/marketdump
 EXPOSE 8081
 VOLUME ["/var/log/marketdump", "/app/reports"]
-HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD curl -fsS http://localhost:8081/healthz || exit 1
+# Loop 20: cheap OOM insurance — dump the heap to the mounted reports volume on OutOfMemoryError. The
+# runtime is JRE-only (no jmap), so this is the only way to capture a heap on OOM; /threaddump covers
+# live stacks. JAVA_TOOL_OPTIONS is auto-picked-up by the JVM the bin/app start script launches.
+ENV JAVA_TOOL_OPTIONS="-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/app/reports"
+# Loop 20: healthcheck targets /workerz (worker-staleness only) instead of the shallow /healthz, so a
+# silently-wedged worker shows unhealthy. Container RESTART is driven by the in-process watchdog's
+# exitProcess(1); this healthcheck is the visibility/secondary signal. start-period covers boot until
+# every worker has recorded its start heartbeat.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+  CMD curl -fsS http://localhost:8081/workerz || exit 1
 ENTRYPOINT ["/opt/marketdump/bin/app"]

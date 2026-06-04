@@ -12,6 +12,8 @@ import com.marketdump.core.api.RiskManager
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.api.TradingUniverse
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.coroutines.runSuspendCatching
+import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.AnalysisContext
 import com.marketdump.core.model.AnalysisResult
@@ -91,7 +93,8 @@ internal class AnalysisCycleWorker(
         val intervalMinutes = config.analysisCycleIntervalMinutes
         logger.info { "Analysis cycle worker started (interval: ${intervalMinutes}min, providers: ${providers.map { it.name }})" }
 
-        scope.launch {
+        // Loop 20: supervised boundary — the loop can no longer die silently inside warm-up/delay.
+        launchMonitoredJob(scope, HealthWorkerNames.ANALYSIS_CYCLE, heartbeat, telemetry) {
             // Warm-up: let the WS market-data feed accumulate before the first cycle so it
             // doesn't run data-starved at cold start (see AppConfig.analysisStartupWarmupMinutes).
             val warmup = config.analysisStartupWarmupMinutes
@@ -115,13 +118,12 @@ internal class AnalysisCycleWorker(
 
     private suspend fun runCycleSafe() {
         heartbeat?.recordAttempt(HealthWorkerNames.ANALYSIS_CYCLE)
-        try {
-            runCycle()
-            heartbeat?.recordSuccess(HealthWorkerNames.ANALYSIS_CYCLE)
-        } catch (e: Exception) {
-            heartbeat?.recordFailure(HealthWorkerNames.ANALYSIS_CYCLE, e)
-            logger.error(e) { "Analysis cycle failed" }
-        }
+        runSuspendCatching { runCycle() }
+            .onSuccess { heartbeat?.recordSuccess(HealthWorkerNames.ANALYSIS_CYCLE) }
+            .onFailure { e ->
+                heartbeat?.recordFailure(HealthWorkerNames.ANALYSIS_CYCLE, e)
+                logger.error(e) { "Analysis cycle failed" }
+            }
     }
 
     @OptIn(ExperimentalUuidApi::class)
@@ -288,11 +290,8 @@ internal class AnalysisCycleWorker(
 
         // Persist each result
         for (result in results) {
-            try {
-                analysisResultRepo.save(result)
-            } catch (e: Exception) {
-                logger.warn(e) { "Failed to persist analysis result from ${result.provider}" }
-            }
+            runSuspendCatching { analysisResultRepo.save(result) }
+                .onFailure { e -> logger.warn(e) { "Failed to persist analysis result from ${result.provider}" } }
         }
 
         logger.info { "Analyzed $symbol: ${results.size}/${providers.size} providers succeeded" }
@@ -300,7 +299,7 @@ internal class AnalysisCycleWorker(
     }
 
     private suspend fun runProvider(provider: AiAnalysisProvider, context: AnalysisContext): AnalysisResult? {
-        return try {
+        return runSuspendCatching {
             val result: AnalysisResult
             val duration = measureTime { result = provider.analyzeMarketData(context) }
             logger.debug { "Provider ${provider.name} analyzed ${context.symbol} in $duration" }
@@ -311,7 +310,7 @@ internal class AnalysisCycleWorker(
                 attrs = mapOf("latencyMs" to duration.inWholeMilliseconds.toString()),
             )
             result
-        } catch (e: Exception) {
+        }.getOrElse { e ->
             logger.warn(e) { "Provider ${provider.name} failed for ${context.symbol}" }
             telemetry?.event(
                 eventType = EventType.PROVIDER_FAILED,
@@ -330,12 +329,11 @@ internal class AnalysisCycleWorker(
             is DecisionEngineResult.Trade -> {
                 val decision = result.decision
                 // Save decision FIRST for audit trail
-                try {
-                    decisionRepo.save(decision)
-                } catch (e: Exception) {
-                    logger.error(e) { "Failed to persist decision for $symbol — aborting execution" }
-                    return
-                }
+                runSuspendCatching { decisionRepo.save(decision) }
+                    .getOrElse { e ->
+                        logger.error(e) { "Failed to persist decision for $symbol — aborting execution" }
+                        return
+                    }
                 LoggingContext.withContext(LoggingContext.DECISION_ID to decision.id) {
                     executeTrade(decision, symbol)
                 }
@@ -348,7 +346,7 @@ internal class AnalysisCycleWorker(
                 val direction = result.consideredDirection
                 val entryPrice = result.hypotheticalEntryPrice
                 if (direction != null && entryPrice != null) {
-                    try {
+                    runSuspendCatching {
                         nonActionRepo.save(
                             NonActionRecord(
                                 id = Uuid.random().toString(),
@@ -360,19 +358,14 @@ internal class AnalysisCycleWorker(
                                 hypotheticalEntryPrice = entryPrice,
                             ),
                         )
-                    } catch (e: Exception) {
-                        logger.warn(e) { "Failed to persist non-action record for $symbol" }
-                    }
+                    }.onFailure { e -> logger.warn(e) { "Failed to persist non-action record for $symbol" } }
                 }
             }
 
             is DecisionEngineResult.RequiresApproval -> {
                 logger.warn { "Decision for $symbol requires manual approval: ${result.reason}" }
-                try {
-                    decisionRepo.save(result.decision)
-                } catch (e: Exception) {
-                    logger.warn(e) { "Failed to persist approval-pending decision for $symbol" }
-                }
+                runSuspendCatching { decisionRepo.save(result.decision) }
+                    .onFailure { e -> logger.warn(e) { "Failed to persist approval-pending decision for $symbol" } }
             }
 
             is DecisionEngineResult.BlockedByFallback -> {
@@ -382,7 +375,7 @@ internal class AnalysisCycleWorker(
     }
 
     private suspend fun executeTrade(decision: TradingDecision, symbol: String) {
-        try {
+        runSuspendCatching {
             val execResult = tradeExecutor.openPosition(decision)
             val msg = execResult.message.orEmpty()
             val direction = decisionDirection(decision)
@@ -424,11 +417,11 @@ internal class AnalysisCycleWorker(
                     // Failed Open never created a position; flip isOpen now so the outcome
                     // reconciler doesn't wait `outcomeOrphanHours` before writing UNKNOWN.
                     if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
-                        runCatching { decisionRepo.markClosed(decision.id) }
+                        runSuspendCatching { decisionRepo.markClosed(decision.id) }
                     }
                 }
             }
-        } catch (e: Exception) {
+        }.onFailure { e ->
             logger.error(e) { "Trade execution failed for $symbol (decision ${decision.id} saved)" }
             telemetry?.event(
                 eventType = EventType.TRADE_REJECTED,
@@ -441,7 +434,7 @@ internal class AnalysisCycleWorker(
                 throwable = e,
             )
             if (decision is TradingDecision.OpenLong || decision is TradingDecision.OpenShort) {
-                runCatching { decisionRepo.markClosed(decision.id) }
+                runSuspendCatching { decisionRepo.markClosed(decision.id) }
             }
         }
     }

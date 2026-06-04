@@ -1,6 +1,7 @@
 package com.marketdump.bybit.client
 
 import com.marketdump.core.config.BybitApiCredentials
+import com.marketdump.core.coroutines.runSuspendCatching
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -221,7 +222,9 @@ internal class BybitRestClient(
             // Re-check inside the lock: another coroutine may have synced while we waited.
             // A forced resync (after a 10002) always refreshes, bypassing the throttle.
             if (!force && lastTimeSyncMs != 0L && System.currentTimeMillis() - lastTimeSyncMs < TIME_RESYNC_INTERVAL_MS) return@withLock
-            runCatching {
+            // runSuspendCatching (not runCatching): publicGet is suspend, so a CancellationException must
+            // propagate instead of being swallowed into a benign "sync failed" on shutdown (Codex review).
+            runSuspendCatching {
                 val ack = json.decodeFromString<BybitAckResponse>(publicGet("/v5/market/time"))
                 clockOffsetMs = ack.time - System.currentTimeMillis()
                 lastTimeSyncMs = System.currentTimeMillis()
@@ -296,21 +299,22 @@ internal class BybitRestClient(
 
     /** True when [body] decodes to a Bybit ack carrying the clock-skew retCode. Never throws. */
     private fun isClockSkewError(body: String): Boolean =
-        runCatching { json.decodeFromString<BybitAckResponse>(body).retCode == RET_CODE_TIMESTAMP }
+        // runSuspendCatching for consistency with the rest of the client (pure/non-suspend decode here, so
+        // no cancellation is possible — but it keeps the "never use bare runCatching" rule uniform).
+        runSuspendCatching { json.decodeFromString<BybitAckResponse>(body).retCode == RET_CODE_TIMESTAMP }
             .getOrDefault(false)
 
     private suspend fun <T> retryOnTransient(block: suspend () -> T): T {
-        var lastException: Exception? = null
+        var lastException: Throwable? = null
         for (attempt in 1..MAX_RETRIES) {
-            try {
-                return block()
-            } catch (e: Exception) {
-                lastException = e
-                if (attempt < MAX_RETRIES) {
-                    val backoffMs = (1L shl (attempt - 1)) * 1000
-                    logger.warn { "Bybit request failed (attempt $attempt/$MAX_RETRIES), retrying in ${backoffMs}ms: ${e.message}" }
-                    delay(backoffMs)
-                }
+            // runSuspendCatching rethrows CancellationException, so a cancelled call is never retried.
+            val result = runSuspendCatching { block() }
+            if (result.isSuccess) return result.getOrThrow()
+            lastException = result.exceptionOrNull()
+            if (attempt < MAX_RETRIES) {
+                val backoffMs = (1L shl (attempt - 1)) * 1000
+                logger.warn { "Bybit request failed (attempt $attempt/$MAX_RETRIES), retrying in ${backoffMs}ms: ${lastException?.message}" }
+                delay(backoffMs)
             }
         }
         throw lastException ?: RuntimeException("Exhausted retries")

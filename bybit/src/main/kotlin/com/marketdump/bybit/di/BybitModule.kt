@@ -20,6 +20,7 @@ import com.marketdump.core.config.StaticTradingUniverse
 import io.github.oshai.kotlinlogging.KotlinLogging
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.serialization.kotlinx.json.json
@@ -41,7 +42,24 @@ private val moduleLogger = KotlinLogging.logger {}
  */
 val bybitModule = module {
 
-    single(named("bybitHttp")) {
+    // Loop 20: REST and WS clients are split so HttpTimeout can bound REST calls WITHOUT a request
+    // timeout strangling the long-lived WebSocket. REST timeouts come from AppConfig (previously unset
+    // → the CIO default surfaced in prod as 'connect_timeout=unknown ms').
+    single(named("bybitRestHttp")) {
+        val config: AppConfig = getOrNull() ?: AppConfig.DEFAULT
+        HttpClient(CIO) {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
+            install(HttpTimeout) {
+                connectTimeoutMillis = config.bybitHttpConnectTimeoutMillis
+                socketTimeoutMillis = config.bybitHttpSocketTimeoutMillis
+                requestTimeoutMillis = config.bybitHttpRequestTimeoutMillis
+            }
+        }
+    }
+
+    single(named("bybitWsHttp")) {
         HttpClient(CIO) {
             install(ContentNegotiation) {
                 json(Json { ignoreUnknownKeys = true })
@@ -58,18 +76,21 @@ val bybitModule = module {
     }
 
     single {
-        BybitRestClient(get(named("bybitHttp")), get())
+        BybitRestClient(get(named("bybitRestHttp")), get())
     }
 
     single {
-        BybitWsClient(get(named("bybitHttp")), get())
+        BybitWsClient(get(named("bybitWsHttp")), get())
     }
 
     single { InstrumentRegistry(get()) }
 
     single { PrivateAccountState() }
 
-    single { PositionReconciler(get(), get(), get()) }
+    // Loop 20: heartbeat is REQUIRED (get(), not getOrNull). position-reconciler is watchdog-critical and
+    // fail-closed, so an unwired heartbeat must fail FAST at boot here rather than silently never-record and
+    // (post startup-grace) drive a benign exit-loop. The app graph always binds WorkerHeartbeat.
+    single { PositionReconciler(get(), get(), get(), get()) }
 
     single {
         SubscriptionPlan(getOrNull<TradingUniverse>() ?: StaticTradingUniverse)

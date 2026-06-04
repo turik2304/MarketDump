@@ -11,6 +11,7 @@ import com.marketdump.app.OutcomeReconciliationWorker
 import com.marketdump.app.PipelineCoordinator
 import com.marketdump.app.SelfCalibrationWorker
 import com.marketdump.app.TelemetryRetentionWorker
+import com.marketdump.app.WorkerLivenessWatchdog
 import com.marketdump.app.appModule
 import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.bybit.di.bybitModule
@@ -69,6 +70,7 @@ fun main() = runBlocking {
     val nonActionScoringWorker = app.koin.get<NonActionScoringWorker>()
     val telemetryLogger = app.koin.get<TelemetryEventLogger>()
     val telemetryScope = app.koin.get<CoroutineScope>(named("telemetryScope"))
+    val workerLivenessWatchdog = app.koin.get<WorkerLivenessWatchdog>()
 
     Runtime.getRuntime().addShutdownHook(Thread {
         logger.info { "Shutdown signal received" }
@@ -77,6 +79,8 @@ fun main() = runBlocking {
             severity = Severity.INFO,
             message = "Application shutdown initiated",
         )
+        // Loop 20: stop the watchdog FIRST so an intentional shutdown's worker cancellations can't trip it.
+        workerLivenessWatchdog.stop()
         telemetryRetentionWorker.stop()
         nonActionScoringWorker.stop()
         selfCalibrationWorker.stop()
@@ -107,8 +111,12 @@ fun main() = runBlocking {
         selfCalibrationWorker.start()
         nonActionScoringWorker.start()
         telemetryRetentionWorker.start()
+        // Loop 20: watchdog LAST — only after every worker has recorded its start heartbeat, so it never
+        // trips during boot. It self-heals a silent worker death via exitProcess → container restart.
+        workerLivenessWatchdog.start()
     } catch (e: Exception) {
         logger.error(e) { "Startup failed" }
+        workerLivenessWatchdog.stop()
         telemetryRetentionWorker.stop()
         nonActionScoringWorker.stop()
         selfCalibrationWorker.stop()

@@ -2,6 +2,7 @@ package com.marketdump.app
 
 import com.marketdump.core.api.RiskManager
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.model.FallbackMode
 import com.marketdump.core.model.FallbackState
 import com.marketdump.core.model.FallbackTrigger
@@ -67,6 +68,7 @@ class HealthHttpServerTest {
 
     private lateinit var server: HealthHttpServer
     private lateinit var heartbeat: WorkerHeartbeatRegistry
+    private lateinit var policy: WorkerHealthPolicy
     private lateinit var risk: FakeRiskManager
     private lateinit var snapshot: RuntimeSnapshot
     private var clockNow: Instant = Instant.parse("2026-04-19T00:00:00Z")
@@ -74,11 +76,13 @@ class HealthHttpServerTest {
     @BeforeEach
     fun setUp() {
         heartbeat = WorkerHeartbeatRegistry(now = { clockNow })
+        policy = WorkerHealthPolicy(AppConfig.DEFAULT)
         risk = FakeRiskManager()
         snapshot = RuntimeSnapshot()
         server = HealthHttpServer(
             config = AppConfig.DEFAULT.copy(healthPort = 0, healthBindHost = "127.0.0.1"),
             heartbeat = heartbeat,
+            workerHealthPolicy = policy,
             riskManager = risk,
             runtimeSnapshot = snapshot,
             recentEvents = com.marketdump.app.logging.RecentEventRingBuffer(),
@@ -191,6 +195,7 @@ class HealthHttpServerTest {
         server = HealthHttpServer(
             config = AppConfig.DEFAULT.copy(healthPort = 0, healthBindHost = "127.0.0.1"),
             heartbeat = heartbeat,
+            workerHealthPolicy = policy,
             riskManager = risk,
             runtimeSnapshot = snapshot,
             recentEvents = com.marketdump.app.logging.RecentEventRingBuffer(),
@@ -216,13 +221,13 @@ class HealthHttpServerTest {
     }
 
     private fun freshenAllWorkers() {
-        for (name in HealthHttpServer.STALENESS_THRESHOLDS.keys) {
-            heartbeat.recordAttempt(name)
-            heartbeat.recordSuccess(name)
+        for (spec in policy.readinessWorkers()) {
+            heartbeat.recordAttempt(spec.name)
+            heartbeat.recordSuccess(spec.name)
         }
     }
 
     @Suppress("UNUSED_PARAMETER") // kept for doc clarity on thresholds
     private fun thresholdFor(name: String): Duration =
-        HealthHttpServer.STALENESS_THRESHOLDS[name] ?: 1.minutes
+        policy.readinessWorkers().firstOrNull { it.name == name }?.threshold ?: 1.minutes
 }

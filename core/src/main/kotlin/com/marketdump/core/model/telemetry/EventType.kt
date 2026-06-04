@@ -65,4 +65,9 @@ object EventType {
     // --- Application lifecycle ---
     const val APP_STARTED = "APP_STARTED"
     const val APP_SHUTDOWN_REQUESTED = "APP_SHUTDOWN_REQUESTED"
+
+    // --- Worker supervision / liveness watchdog (Loop 20 — after the 2026-06-04 silent-wedge) ---
+    const val WORKER_LOOP_TERMINATED = "WORKER_LOOP_TERMINATED" // a supervised worker loop exited (reason=fatal|cancelled|normal)
+    const val WORKER_STALE_FATAL = "WORKER_STALE_FATAL"         // watchdog: a critical worker is stale → process exitProcess(1)
+    const val WORKER_WATCHDOG_STARTED = "WORKER_WATCHDOG_STARTED"
 }

@@ -120,6 +120,18 @@ data class AppConfig(
     val healthPort: Int = 8081,
     val healthBindHost: String = "127.0.0.1",
 
+    // --- Worker liveness watchdog (Loop 20 — supervision / self-heal after the 2026-06-04 silent-wedge) ---
+    val workerWatchdogEnabled: Boolean = true,
+    val workerWatchdogIntervalSeconds: Long = 60,
+    val workerWatchdogExitOnStale: Boolean = true,
+    val workerWatchdogStartupGraceSeconds: Long = 300, // grace ≥ analysis warmup; never exitProcess during the initial grace
+    val workerMonitorUrl: String? = null,              // optional external dead-man's-switch ping target (off when null)
+
+    // --- Bybit REST HTTP timeouts (Loop 20 — were unset → CIO default surfaced as 'connect_timeout=unknown ms') ---
+    val bybitHttpConnectTimeoutMillis: Long = 15_000,
+    val bybitHttpSocketTimeoutMillis: Long = 30_000,
+    val bybitHttpRequestTimeoutMillis: Long = 60_000,
+
     // --- Telemetry (Phase 3c-telemetry) ---
     val structuredLoggingEnabled: Boolean = true,
     val telemetryDbEnabled: Boolean = true,
@@ -157,6 +169,12 @@ data class AppConfig(
             "nonActionScoring forward window needs $nonActionPathCandlesNeeded path candles (> 1000 page cap): " +
                 "raise nonActionScoringPathInterval or lower nonActionScoringHorizonHours"
         }
+        // --- Worker watchdog + Bybit timeouts (Loop 20) ---
+        require(workerWatchdogIntervalSeconds > 0) { "workerWatchdogIntervalSeconds must be > 0, was $workerWatchdogIntervalSeconds" }
+        require(workerWatchdogStartupGraceSeconds >= 0) { "workerWatchdogStartupGraceSeconds must be >= 0, was $workerWatchdogStartupGraceSeconds" }
+        require(bybitHttpConnectTimeoutMillis > 0) { "bybitHttpConnectTimeoutMillis must be > 0, was $bybitHttpConnectTimeoutMillis" }
+        require(bybitHttpSocketTimeoutMillis > 0) { "bybitHttpSocketTimeoutMillis must be > 0, was $bybitHttpSocketTimeoutMillis" }
+        require(bybitHttpRequestTimeoutMillis > 0) { "bybitHttpRequestTimeoutMillis must be > 0, was $bybitHttpRequestTimeoutMillis" }
     }
 
     companion object {

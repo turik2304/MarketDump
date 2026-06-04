@@ -4,6 +4,8 @@ import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.EventBus
 import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.coroutines.runSuspendCatching
+import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.MarketEvent
 import com.marketdump.core.model.telemetry.EventType
@@ -18,7 +20,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 private val logger = KotlinLogging.logger {}
 
@@ -52,15 +53,28 @@ internal class MarketEventPersistenceWorker(
     )
 
     fun start() {
-        // Collect from EventBus into buffer
-        scope.launch {
+        // Collect from EventBus into buffer (Loop 20: supervised; the flush loop below owns the heartbeat,
+        // so this sub-loop monitors for silent collector death without touching the persistence heartbeat).
+        launchMonitoredJob(
+            scope,
+            HealthWorkerNames.MARKET_EVENT_PERSISTENCE,
+            heartbeat = null,
+            telemetry = telemetry,
+            extraAttrs = mapOf("subLoop" to "eventbus-collector"),
+        ) {
             eventBus.events().collect { event ->
                 buffer.send(event)
             }
         }
 
-        // Flush buffer in batches
-        scope.launch {
+        // Flush buffer in batches (Loop 20: supervised; this sub-loop owns the persistence heartbeat).
+        launchMonitoredJob(
+            scope,
+            HealthWorkerNames.MARKET_EVENT_PERSISTENCE,
+            heartbeat,
+            telemetry,
+            extraAttrs = mapOf("subLoop" to "buffer-flusher"),
+        ) {
             LoggingContext.withContext(LoggingContext.WORKER to HealthWorkerNames.MARKET_EVENT_PERSISTENCE) {
                 val batch = mutableListOf<MarketEvent>()
                 while (isActive) {
@@ -74,17 +88,17 @@ internal class MarketEventPersistenceWorker(
 
                     heartbeat?.recordAttempt(HealthWorkerNames.MARKET_EVENT_PERSISTENCE)
                     var saved = false
-                    var lastError: Exception? = null
+                    var lastError: Throwable? = null
                     for (attempt in 1..3) {
-                        try {
-                            repository.saveAll(batch)
+                        // runSuspendCatching rethrows CancellationException, so a shutdown can't be turned into a drop.
+                        val err = runSuspendCatching { repository.saveAll(batch) }.exceptionOrNull()
+                        if (err == null) {
                             saved = true
                             break
-                        } catch (e: Exception) {
-                            lastError = e
-                            logger.warn(e) { "Persist attempt $attempt/3 failed for ${batch.size} events" }
-                            if (attempt < 3) delay(1000L * attempt)
                         }
+                        lastError = err
+                        logger.warn(err) { "Persist attempt $attempt/3 failed for ${batch.size} events" }
+                        if (attempt < 3) delay(1000L * attempt)
                     }
                     if (saved) {
                         heartbeat?.recordSuccess(HealthWorkerNames.MARKET_EVENT_PERSISTENCE)

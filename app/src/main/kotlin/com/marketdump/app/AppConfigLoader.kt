@@ -336,6 +336,43 @@ object AppConfigLoader {
             ?.let { parseInt("santimentQuotaPressureThreshold", it, base.santimentQuotaPressureThreshold) }
             ?: base.santimentQuotaPressureThreshold
 
+        // --- Worker liveness watchdog + Bybit REST HTTP timeouts (Loop 20) ---
+        val workerWatchdogEnabled = parsed("MARKETDUMP_WORKER_WATCHDOG_ENABLED", "marketdump.workerWatchdogEnabled")
+            ?.let { parseBoolean("workerWatchdogEnabled", it, base.workerWatchdogEnabled) }
+            ?: base.workerWatchdogEnabled
+
+        val workerWatchdogIntervalSeconds = parsed("MARKETDUMP_WORKER_WATCHDOG_INTERVAL_SECONDS", "marketdump.workerWatchdogIntervalSeconds")
+            ?.let { parseLong("workerWatchdogIntervalSeconds", it, base.workerWatchdogIntervalSeconds) }
+            ?.takeIf { it > 0 }
+            ?: base.workerWatchdogIntervalSeconds
+
+        val workerWatchdogExitOnStale = parsed("MARKETDUMP_WORKER_WATCHDOG_EXIT_ON_STALE", "marketdump.workerWatchdogExitOnStale")
+            ?.let { parseBoolean("workerWatchdogExitOnStale", it, base.workerWatchdogExitOnStale) }
+            ?: base.workerWatchdogExitOnStale
+
+        val workerWatchdogStartupGraceSeconds = parsed("MARKETDUMP_WORKER_WATCHDOG_STARTUP_GRACE_SECONDS", "marketdump.workerWatchdogStartupGraceSeconds")
+            ?.let { parseLong("workerWatchdogStartupGraceSeconds", it, base.workerWatchdogStartupGraceSeconds) }
+            ?.takeIf { it >= 0 }
+            ?: base.workerWatchdogStartupGraceSeconds
+
+        val workerMonitorUrl = parsed("MARKETDUMP_WORKER_MONITOR_URL", "marketdump.workerMonitorUrl")
+            ?: base.workerMonitorUrl
+
+        val bybitHttpConnectTimeoutMillis = parsed("MARKETDUMP_BYBIT_HTTP_CONNECT_TIMEOUT_MILLIS", "marketdump.bybitHttpConnectTimeoutMillis")
+            ?.let { parseLong("bybitHttpConnectTimeoutMillis", it, base.bybitHttpConnectTimeoutMillis) }
+            ?.takeIf { it > 0 }
+            ?: base.bybitHttpConnectTimeoutMillis
+
+        val bybitHttpSocketTimeoutMillis = parsed("MARKETDUMP_BYBIT_HTTP_SOCKET_TIMEOUT_MILLIS", "marketdump.bybitHttpSocketTimeoutMillis")
+            ?.let { parseLong("bybitHttpSocketTimeoutMillis", it, base.bybitHttpSocketTimeoutMillis) }
+            ?.takeIf { it > 0 }
+            ?: base.bybitHttpSocketTimeoutMillis
+
+        val bybitHttpRequestTimeoutMillis = parsed("MARKETDUMP_BYBIT_HTTP_REQUEST_TIMEOUT_MILLIS", "marketdump.bybitHttpRequestTimeoutMillis")
+            ?.let { parseLong("bybitHttpRequestTimeoutMillis", it, base.bybitHttpRequestTimeoutMillis) }
+            ?.takeIf { it > 0 }
+            ?: base.bybitHttpRequestTimeoutMillis
+
         validateSantimentQuotaConfig(
             santimentMonthlyQuotaLimit,
             santimentSoftDegradeThreshold,
@@ -399,6 +436,14 @@ object AppConfigLoader {
             santimentMonthlyQuotaLimit = santimentMonthlyQuotaLimit,
             santimentSoftDegradeThreshold = santimentSoftDegradeThreshold,
             santimentQuotaPressureThreshold = santimentQuotaPressureThreshold,
+            workerWatchdogEnabled = workerWatchdogEnabled,
+            workerWatchdogIntervalSeconds = workerWatchdogIntervalSeconds,
+            workerWatchdogExitOnStale = workerWatchdogExitOnStale,
+            workerWatchdogStartupGraceSeconds = workerWatchdogStartupGraceSeconds,
+            workerMonitorUrl = workerMonitorUrl,
+            bybitHttpConnectTimeoutMillis = bybitHttpConnectTimeoutMillis,
+            bybitHttpSocketTimeoutMillis = bybitHttpSocketTimeoutMillis,
+            bybitHttpRequestTimeoutMillis = bybitHttpRequestTimeoutMillis,
         )
 
         logger.info {
@@ -425,7 +470,13 @@ object AppConfigLoader {
                 "santimentSoftDegrade=enabled:${resolved.santimentSoftDegradeEnabled}/" +
                 "monthlyLimit:${resolved.santimentMonthlyQuotaLimit}/" +
                 "threshold:${resolved.santimentSoftDegradeThreshold}/" +
-                "pressureAt:${resolved.santimentQuotaPressureThreshold}"
+                "pressureAt:${resolved.santimentQuotaPressureThreshold}, " +
+                "watchdog=enabled:${resolved.workerWatchdogEnabled}/interval:${resolved.workerWatchdogIntervalSeconds}s/" +
+                "exitOnStale:${resolved.workerWatchdogExitOnStale}/grace:${resolved.workerWatchdogStartupGraceSeconds}s/" +
+                // boolean only — the monitor URL may embed a token, so never log the value
+                "monitorUrlSet:${resolved.workerMonitorUrl != null}, " +
+                "bybitHttpTimeouts=connect:${resolved.bybitHttpConnectTimeoutMillis}/socket:${resolved.bybitHttpSocketTimeoutMillis}/" +
+                "request:${resolved.bybitHttpRequestTimeoutMillis}ms"
         }
         return resolved
     }

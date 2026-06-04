@@ -13,30 +13,14 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.time.Clock
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.hours
-import kotlin.time.Duration.Companion.minutes
 
 private val logger = KotlinLogging.logger {}
 
 /**
- * Worker-name constants — single source of truth consumed by both
- * worker instrumentation and [HealthHttpServer.readyz] staleness checks.
- */
-object HealthWorkerNames {
-    const val ANALYSIS_CYCLE = "analysis-cycle"
-    const val OUTCOME_RECONCILIATION = "outcome-reconciliation"
-    const val SELF_CALIBRATION = "self-calibration"
-    const val MARKET_EVENT_PERSISTENCE = "market-event-persistence"
-    const val TELEMETRY_RETENTION = "telemetry-retention"
-    // B.P0′ eval worker — deliberately ABSENT from STALENESS_THRESHOLDS so /readyz never gates on it
-    // (a disabled/idle scorer must not 503 readiness). Heartbeat is observability-only.
-    const val NONACTION_SCORING = "nonaction-scoring"
-}
-
-/**
- * Three-endpoint JDK HttpServer (Phase 3b-ops). No Ktor server dep added —
+ * JDK HttpServer ops endpoints (Phase 3b-ops; Loop 20 adds /workerz, /metrics, /threaddump). No Ktor server dep added —
  * the JDK built-in is enough for paper-phase ops and avoids a second server stack.
  *
  * - `GET /healthz` — 200 while the server is up. Docker HEALTHCHECK hook.
@@ -51,6 +35,7 @@ object HealthWorkerNames {
 class HealthHttpServer(
     private val config: AppConfig,
     private val heartbeat: WorkerHeartbeatRegistry,
+    private val workerHealthPolicy: WorkerHealthPolicy,
     private val riskManager: RiskManager,
     private val runtimeSnapshot: RuntimeSnapshot,
     private val recentEvents: RecentEventRingBuffer,
@@ -60,6 +45,7 @@ class HealthHttpServer(
 ) {
 
     private var server: HttpServer? = null
+    private var executor: ExecutorService? = null
 
     fun start() {
         if (server != null) {
@@ -70,10 +56,17 @@ class HealthHttpServer(
         val s = HttpServer.create(address, 0)
         s.createContext("/healthz") { exchange -> handleSafe(exchange, ::healthz) }
         s.createContext("/readyz") { exchange -> handleSafe(exchange, ::readyz) }
+        s.createContext("/workerz") { exchange -> handleSafe(exchange, ::workerz) }
+        s.createContext("/metrics") { exchange -> handleSafe(exchange, ::metrics) }
+        s.createContext("/threaddump") { exchange -> handleSafe(exchange, ::threaddump) }
         s.createContext("/status") { exchange -> handleSafe(exchange, ::status) }
-        s.executor = null // uses default single-thread executor
+        // Loop 20: small fixed pool so a slow /threaddump can't starve /workerz + the Docker healthcheck
+        // (the JDK default executor is a single thread). Caller-owned → we shut it down in stop() (Codex P2).
+        val exec = Executors.newFixedThreadPool(3)
+        s.executor = exec
         s.start()
         server = s
+        executor = exec
         logger.info { "HealthHttpServer listening on ${config.healthBindHost}:${config.healthPort}" }
     }
 
@@ -85,6 +78,10 @@ class HealthHttpServer(
         } catch (e: Exception) {
             logger.warn(e) { "HealthHttpServer stop failed" }
         } finally {
+            // JDK HttpServer.stop() does NOT shut down a caller-supplied executor — do it ourselves so the
+            // non-daemon pool threads can't leak and keep the JVM/test process alive (Codex P2).
+            executor?.shutdownNow()
+            executor = null
             server = null
         }
     }
@@ -124,15 +121,54 @@ class HealthHttpServer(
         respond(exchange, 200, "application/json", json)
     }
 
+    /**
+     * Loop 20: worker-staleness-only readiness for the container HEALTHCHECK + watchdog. Unlike /readyz
+     * it does NOT consider trading fallbacks (a durable TRADING_HALTED is a trading state, not a
+     * process-liveness failure, and must never drive container restarts).
+     */
+    private fun workerz(exchange: HttpExchange) {
+        if (exchange.requestMethod != "GET") {
+            respond(exchange, 405, "text/plain", "method not allowed")
+            return
+        }
+        val reasons = staleWorkerReasons(now())
+        if (reasons.isEmpty()) respond(exchange, 200, "text/plain", "ok")
+        else respond(exchange, 503, "text/plain", "not ready: ${reasons.joinToString("; ")}")
+    }
+
+    /** Loop 20: hand-rolled Prometheus text — per-worker liveness ages + stale gauges (no new dependency). */
+    private fun metrics(exchange: HttpExchange) {
+        if (exchange.requestMethod != "GET") {
+            respond(exchange, 405, "text/plain", "method not allowed")
+            return
+        }
+        respond(exchange, 200, "text/plain; version=0.0.4", buildMetricsText(now()))
+    }
+
+    /**
+     * Loop 20: on-demand JVM thread dump via Thread.getAllStackTraces() — the runtime image is JRE-only
+     * (no jstack/jmap), so this turns the next liveness incident into a single curl. Served on the small
+     * fixed pool so it can't starve /workerz.
+     */
+    private fun threaddump(exchange: HttpExchange) {
+        if (exchange.requestMethod != "GET") {
+            respond(exchange, 405, "text/plain", "method not allowed")
+            return
+        }
+        respond(exchange, 200, "text/plain", buildThreadDump())
+    }
+
     // --- Readiness logic ---
+
+    /** Stale ENABLED workers per [WorkerHealthPolicy] (config-aware — disabled workers are excluded). */
+    internal fun staleWorkerReasons(at: kotlin.time.Instant): List<String> =
+        workerHealthPolicy.readinessWorkers()
+            .filter { heartbeat.isStale(it.name, it.threshold, at) }
+            .map { "worker '${it.name}' stale (> ${it.threshold.inWholeSeconds}s)" }
 
     internal suspend fun computeReadinessReasons(at: kotlin.time.Instant = now()): List<String> {
         val reasons = mutableListOf<String>()
-        for ((worker, threshold) in STALENESS_THRESHOLDS) {
-            if (heartbeat.isStale(worker, threshold, at)) {
-                reasons += "worker '$worker' stale (> ${threshold.inWholeSeconds}s)"
-            }
-        }
+        reasons += staleWorkerReasons(at)
         val fallbacks = riskManager.activeFallbackStates()
         for (state in fallbacks) {
             if (state.mode == FallbackMode.TRADING_HALTED) {
@@ -148,12 +184,15 @@ class HealthHttpServer(
     // --- Status JSON ---
 
     internal suspend fun buildStatusJson(at: kotlin.time.Instant = now()): String {
+        val thresholds = workerHealthPolicy.readinessWorkers().associate { it.name to it.threshold }
         val workersJson = heartbeat.snapshot().entries
             .sortedBy { it.key }
             .joinToString(",") { (name, r) ->
-                val stale = STALENESS_THRESHOLDS[name]?.let { heartbeat.isStale(name, it, at) } ?: false
+                val stale = thresholds[name]?.let { heartbeat.isStale(name, it, at) } ?: false
                 """"$name":{"lastAttemptAt":${jsonString(r.lastAttemptAt.toString())},""" +
                     """"lastSuccessAt":${jsonNullable(r.lastSuccessAt?.toString())},""" +
+                    """"ageSeconds":${heartbeat.ageSeconds(name, at) ?: "null"},""" +
+                    """"successAgeSeconds":${heartbeat.successAgeSeconds(name, at) ?: "null"},""" +
                     """"lastFailureAt":${jsonNullable(r.lastFailureAt?.toString())},""" +
                     """"lastFailure":${jsonNullable(r.lastFailure)},""" +
                     """"stale":$stale}"""
@@ -245,14 +284,37 @@ class HealthHttpServer(
         exchange.responseBody.use { it.write(bytes) }
     }
 
-    companion object {
-        val STALENESS_THRESHOLDS: Map<String, Duration> = mapOf(
-            HealthWorkerNames.ANALYSIS_CYCLE to 12.hours,
-            HealthWorkerNames.OUTCOME_RECONCILIATION to 6.minutes,
-            HealthWorkerNames.SELF_CALIBRATION to 36.hours,
-            HealthWorkerNames.MARKET_EVENT_PERSISTENCE to 5.minutes,
-            HealthWorkerNames.TELEMETRY_RETENTION to 36.hours,
-        )
+    /** Loop 20: Prometheus-text metrics — per-worker attempt/success ages + a stale gauge. No dependency. */
+    private fun buildMetricsText(at: kotlin.time.Instant): String {
+        val sb = StringBuilder()
+        sb.append("# HELP marketdump_worker_last_attempt_age_seconds Seconds since worker last attempted a cycle.\n")
+        sb.append("# TYPE marketdump_worker_last_attempt_age_seconds gauge\n")
+        sb.append("# HELP marketdump_worker_last_success_age_seconds Seconds since worker last succeeded.\n")
+        sb.append("# TYPE marketdump_worker_last_success_age_seconds gauge\n")
+        sb.append("# HELP marketdump_worker_stale Worker stale per its readiness threshold (1=stale,0=fresh).\n")
+        sb.append("# TYPE marketdump_worker_stale gauge\n")
+        for (spec in workerHealthPolicy.readinessWorkers()) {
+            val lbl = "worker=\"${spec.name}\""
+            heartbeat.ageSeconds(spec.name, at)?.let { sb.append("marketdump_worker_last_attempt_age_seconds{$lbl} $it\n") }
+            heartbeat.successAgeSeconds(spec.name, at)?.let { sb.append("marketdump_worker_last_success_age_seconds{$lbl} $it\n") }
+            val stale = if (heartbeat.isStale(spec.name, spec.threshold, at)) 1 else 0
+            sb.append("marketdump_worker_stale{$lbl} $stale\n")
+        }
+        return sb.toString()
+    }
+
+    /** Loop 20: JRE-safe thread dump (no jstack in the runtime image) — name, id, state, stack per thread. */
+    private fun buildThreadDump(): String {
+        val traces = Thread.getAllStackTraces()
+        val sb = StringBuilder()
+        sb.append("# JVM thread dump — ${traces.size} threads\n\n")
+        for ((thread, frames) in traces.entries.sortedBy { it.key.name }) {
+            @Suppress("DEPRECATION") // Thread.threadId() is JDK 19+; runtime is JDK 17.
+            sb.append("\"${thread.name}\" #${thread.id} ${thread.state}\n")
+            for (f in frames) sb.append("\tat ").append(f.toString()).append('\n')
+            sb.append('\n')
+        }
+        return sb.toString()
     }
 }
 
