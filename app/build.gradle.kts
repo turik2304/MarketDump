@@ -47,3 +47,14 @@ tasks.register<JavaExec>("exitBacktest") {
     mainClass.set("com.marketdump.app.backtest.ExitRuleBacktestRunnerKt")
     classpath = sourceSets["main"].runtimeClasspath
 }
+
+// ADR-006 §4.6 EVAL-ONLY ATR parameter sweep: ranks a 600-candidate grid (incl. Wilder-RMA) against the
+// incumbent over PUBLIC klines. No DB, no orders, no AppConfig change. Grid entries ⇒ mechanics-only.
+//   ./gradlew :app:exitSweep                       # default BTCUSDT, ETHUSDT
+//   ./gradlew :app:exitSweep --args="BTCUSDT"      # custom symbols
+tasks.register<JavaExec>("exitSweep") {
+    group = "verification"
+    description = "ADR-006 §4.6 EVAL-ONLY ATR parameter sweep over recent Bybit klines (public data only, mechanics-only)."
+    mainClass.set("com.marketdump.app.backtest.sweep.ExitRuleSweepMainKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}

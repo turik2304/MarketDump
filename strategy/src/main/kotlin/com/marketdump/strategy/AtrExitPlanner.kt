@@ -8,6 +8,13 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /**
+ * ATR smoothing estimator. [SMA] = simple mean of the last `period` true ranges (production default;
+ * byte-identical to the pre-ADR-006 behavior). [WILDER_RMA] = Wilder's running moving average
+ * (eval-only, ADR-006 §4.7) — used by the offline parameter sweep, never wired to live config.
+ */
+enum class AtrEstimator { SMA, WILDER_RMA }
+
+/**
  * Volatility-adaptive exit planner (C.P0).
  *
  * Derives SL/TP from candle ATR instead of the fixed +3% TP / 20% SL geometry. Pure & stateless;
@@ -23,7 +30,7 @@ import kotlin.math.max
  * Public (not internal) so the `:app` exit backtest evaluates the SAME geometry production trades —
  * the backtest pre-check must measure exactly what enabling the flag would do, not a re-implementation.
  */
-class AtrExitPlanner(private val config: AppConfig) {
+class AtrExitPlanner(private val config: AppConfig, private val estimator: AtrEstimator = AtrEstimator.SMA) {
 
     sealed interface Result {
         data class Plan(
@@ -82,7 +89,7 @@ class AtrExitPlanner(private val config: AppConfig) {
     private fun resolveAtr(snapshot: AnalysisMarketSnapshot): Pair<String, Double>? {
         for (interval in intervalsTried()) {
             val confirmed = snapshot.candlesByInterval[interval]?.filter { it.confirmed } ?: continue
-            val atr = atrOf(confirmed, config.exitAtrPeriod) ?: continue
+            val atr = atrOf(confirmed, config.exitAtrPeriod, estimator) ?: continue
             return interval to atr
         }
         return null
@@ -93,11 +100,18 @@ class AtrExitPlanner(private val config: AppConfig) {
         val FALLBACK_INTERVALS = listOf("60", "240", "5", "1")
 
         /**
-         * Simple-mean ATR over the last [period] true ranges. Candles must be OLDEST→NEWEST.
-         * Requires >= period+1 candles (true range uses the previous candle's close). Returns null
-         * when there aren't enough candles or ATR is non-positive.
+         * ATR over true ranges (candles OLDEST→NEWEST). Requires >= period+1 candles (true range uses
+         * the previous candle's close). [estimator] selects the smoothing: [AtrEstimator.SMA] (default)
+         * = simple mean of the last [period] true ranges (production behavior, unchanged);
+         * [AtrEstimator.WILDER_RMA] = Wilder's RMA seeded with the SMA of the first [period] true ranges
+         * then smoothed over the remaining history (uses the full TR series; reduces to SMA when exactly
+         * [period] true ranges exist). Returns null when there aren't enough candles or ATR is non-positive.
          */
-        fun atrOf(candles: List<MarketEvent.CandleUpdate>, period: Int): Double? {
+        fun atrOf(
+            candles: List<MarketEvent.CandleUpdate>,
+            period: Int,
+            estimator: AtrEstimator = AtrEstimator.SMA,
+        ): Double? {
             if (period < 1 || candles.size < period + 1) return null
             val trueRanges = ArrayList<Double>(candles.size - 1)
             for (i in 1 until candles.size) {
@@ -105,9 +119,17 @@ class AtrExitPlanner(private val config: AppConfig) {
                 val prevClose = candles[i - 1].close
                 trueRanges += max(c.high - c.low, max(abs(c.high - prevClose), abs(c.low - prevClose)))
             }
-            val window = trueRanges.takeLast(period)
-            if (window.size < period) return null
-            val atr = window.average()
+            if (trueRanges.size < period) return null
+            val atr = when (estimator) {
+                AtrEstimator.SMA -> trueRanges.takeLast(period).average()
+                AtrEstimator.WILDER_RMA -> {
+                    var rma = trueRanges.take(period).average()
+                    for (i in period until trueRanges.size) {
+                        rma = (rma * (period - 1) + trueRanges[i]) / period
+                    }
+                    rma
+                }
+            }
             return if (atr > 0.0) atr else null
         }
     }

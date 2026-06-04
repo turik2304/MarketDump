@@ -10,10 +10,13 @@ import com.marketdump.core.model.Sentiment
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.TimeHorizon
 import com.marketdump.core.model.TradingSignal
+import com.marketdump.strategy.AtrEstimator
+import com.marketdump.strategy.AtrExitPlanner
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import kotlin.time.Instant
@@ -384,6 +387,68 @@ class ExitRuleBacktestRunnerTest {
             eval.atrTouch is ExitRuleBacktestRunner.Touch.Unresolved,
             "the pre-signal spike must be excluded; flat post-signal path leaves it unresolved, got ${eval.atrTouch}",
         )
+    }
+
+    // ---- ADR-006 sweep surface: candidate-aware overloads + perTrade (additive, eval-only) ----
+
+    @Test
+    fun `gridEntries(cellConfig) generates per-cell entries, not the runner's own config`() {
+        val r = runner(cfg(period = 2), EmptyProvider) // runner's own period = 2
+        val atr = flatHourCandles(40)
+        val noArg = r.gridEntries(atr)
+        val cellA = r.gridEntries(atr, cfg().copy(exitAtrInterval = "5", exitAtrPeriod = 10))
+        val cellB = r.gridEntries(atr, cfg().copy(exitAtrInterval = "60", exitAtrPeriod = 14))
+
+        assertEquals(2, noArg.first().atrIndex, "no-arg uses the runner's own period (2)")
+        assertEquals(10, cellA.first().atrIndex, "cell A starts at its own period (10)")
+        assertEquals(14, cellB.first().atrIndex, "cell B starts at its own period (14)")
+        assertNotEquals(cellA, cellB, "different (interval,period) cells must yield different entry sets")
+    }
+
+    @Test
+    fun `atrPlanFor candidate overload uses the supplied config + planner, not the runner's`() {
+        val r = runner(cfg(period = 2, stopMult = 1.0), EmptyProvider)
+        val pre = flatHourCandles(4) // TR=2 ⇒ ATR 2% at entry 100
+        val candCfg = cfg(period = 2, stopMult = 2.0) // candidate doubles the stop multiplier
+        val plan = r.atrPlanFor(SignalDirection.LONG, 100.0, pre, candCfg, AtrExitPlanner(candCfg))!!
+        assertEquals(96.0, plan.stopLossPrice, 1e-9) // 100 - (2% × 2.0) = 100 - 4
+    }
+
+    @Test
+    fun `atrPlanFor candidate overload honors the Wilder-RMA estimator`() {
+        val r = runner(cfg(period = 3), EmptyProvider)
+        val pre = listOf(
+            candle(0, high = 101.0, low = 99.0),          // base
+            candle(hourMs, high = 140.0, low = 60.0),     // TR 80 spike
+            candle(2 * hourMs, high = 101.0, low = 99.0), // TR 2
+            candle(3 * hourMs, high = 101.0, low = 99.0), // TR 2
+            candle(4 * hourMs, high = 101.0, low = 99.0), // TR 2
+        )
+        val cc = cfg(period = 3, stopMult = 1.0)
+        val sma = r.atrPlanFor(SignalDirection.LONG, 100.0, pre, cc, AtrExitPlanner(cc, AtrEstimator.SMA))!!
+        val rma = r.atrPlanFor(SignalDirection.LONG, 100.0, pre, cc, AtrExitPlanner(cc, AtrEstimator.WILDER_RMA))!!
+        assertNotEquals(sma.stopLossPrice, rma.stopLossPrice, "RMA retains the early spike ⇒ different ATR")
+        assertTrue(rma.stopLossPrice < sma.stopLossPrice, "RMA ATR > SMA ATR here ⇒ lower LONG stop")
+    }
+
+    @Test
+    fun `perTrade resolves exit, buckets by realized sign, and is null-R when stop equals entry`() {
+        val r = runner(cfg(), EmptyProvider)
+        val plan = ExitRuleBacktestRunner.ExitPlan(stopLossPrice = 98.0, targetPrice = 104.0)
+        val sl = ExitRuleBacktestRunner.TieBreak.SL_FIRST
+
+        val tp = r.perTrade(SignalDirection.LONG, 100.0, plan, ExitRuleBacktestRunner.Touch.Tp(0.0), sl)
+        assertTrue(tp.netPnlPct > 0.0 && !tp.unresolved && tp.rMultiple != null, "TP ⇒ realized win, resolved, R defined")
+
+        val un = r.perTrade(SignalDirection.LONG, 100.0, plan, ExitRuleBacktestRunner.Touch.Unresolved(0.0, 100.0), sl)
+        assertTrue(un.unresolved && un.netPnlPct < 0.0, "unresolved marked to entry ⇒ flagged + small fee loss")
+
+        val zeroRisk = r.perTrade(
+            SignalDirection.LONG, 100.0,
+            ExitRuleBacktestRunner.ExitPlan(stopLossPrice = 100.0, targetPrice = 104.0),
+            ExitRuleBacktestRunner.Touch.Tp(0.0), sl,
+        )
+        assertNull(zeroRisk.rMultiple, "zero stop distance ⇒ no risk normalization")
     }
 
     // ---- Test doubles ----

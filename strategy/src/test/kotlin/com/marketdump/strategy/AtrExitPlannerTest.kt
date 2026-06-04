@@ -114,4 +114,24 @@ class AtrExitPlannerTest {
         assertEquals(20.0, AtrExitPlanner.atrOf(flatVolCandles(n = 4), period = 3)!!, 1e-6)
         assertTrue(AtrExitPlanner.atrOf(flatVolCandles(n = 2), period = 3) == null)
     }
+
+    @Test
+    fun `atrOf Wilder RMA weights older true ranges differently from the simple mean`() {
+        // 5 candles (closes all 100) ⇒ true ranges [40, 10, 10, 10]; period 3.
+        // SMA(last 3) = 10. Wilder RMA: seed = mean(first 3) = 20, then (20*2 + 10)/3 = 16.667.
+        val candles = listOf(
+            candle(0, close = 100.0, high = 105.0, low = 95.0),
+            candle(1, close = 100.0, high = 120.0, low = 80.0), // TR 40
+            candle(2, close = 100.0, high = 105.0, low = 95.0), // TR 10
+            candle(3, close = 100.0, high = 105.0, low = 95.0), // TR 10
+            candle(4, close = 100.0, high = 105.0, low = 95.0), // TR 10
+        )
+        assertEquals(10.0, AtrExitPlanner.atrOf(candles, period = 3, estimator = AtrEstimator.SMA)!!, 1e-9)
+        assertEquals(50.0 / 3.0, AtrExitPlanner.atrOf(candles, period = 3, estimator = AtrEstimator.WILDER_RMA)!!, 1e-9)
+        // Default estimator is SMA → production behavior is byte-unchanged.
+        assertEquals(
+            AtrExitPlanner.atrOf(candles, period = 3, estimator = AtrEstimator.SMA),
+            AtrExitPlanner.atrOf(candles, period = 3),
+        )
+    }
 }

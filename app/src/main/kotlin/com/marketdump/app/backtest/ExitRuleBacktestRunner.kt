@@ -269,11 +269,19 @@ internal class ExitRuleBacktestRunner(
     }
 
     /** Deterministic long/short grid: both directions at each ATR candle from `period`, stepped by cadence. */
-    internal fun gridEntries(atrCandles: List<MarketEvent.CandleUpdate>): List<EntryPoint> {
-        val atrIntervalMs = intervalToMinutes(config.exitAtrInterval)?.times(MS_PER_MINUTE) ?: return emptyList()
-        val stride = entryStride()
+    internal fun gridEntries(atrCandles: List<MarketEvent.CandleUpdate>): List<EntryPoint> =
+        gridEntries(atrCandles, config)
+
+    /**
+     * Candidate-cell-aware grid (ADR-006 §4.6 sweep): uses [cellConfig]'s interval/period/stride so a
+     * base runner can generate the correct entries for ANY (interval, period) cell — the no-arg version
+     * closes over the runner's own `config` and would mis-generate every non-incumbent cell.
+     */
+    internal fun gridEntries(atrCandles: List<MarketEvent.CandleUpdate>, cellConfig: AppConfig): List<EntryPoint> {
+        val atrIntervalMs = intervalToMinutes(cellConfig.exitAtrInterval)?.times(MS_PER_MINUTE) ?: return emptyList()
+        val stride = entryStride(cellConfig)
         val out = ArrayList<EntryPoint>()
-        var i = config.exitAtrPeriod // smallest index where [0..i] holds period+1 candles
+        var i = cellConfig.exitAtrPeriod // smallest index where [0..i] holds period+1 candles
         while (i in 0..atrCandles.lastIndex) {
             // Grid decision lands at the candle's close — the moment its OHLC is known.
             val entryTimeMs = atrCandles[i].timestamp.toEpochMilliseconds() + atrIntervalMs
@@ -354,9 +362,24 @@ internal class ExitRuleBacktestRunner(
         evaluateEntries(symbol, gridEntries(atrCandles), atrCandles, pathCandles)
 
     /** Reuse the production planner so the backtest measures exactly what ENABLE would trade. */
-    internal fun atrPlanFor(direction: SignalDirection, entryPrice: Double, preEntryAtrCandles: List<MarketEvent.CandleUpdate>): ExitPlan? {
-        val snapshot = AnalysisMarketSnapshot(candlesByInterval = mapOf(config.exitAtrInterval to preEntryAtrCandles))
-        return when (val r = atrPlanner.plan(direction, entryPrice, snapshot)) {
+    internal fun atrPlanFor(direction: SignalDirection, entryPrice: Double, preEntryAtrCandles: List<MarketEvent.CandleUpdate>): ExitPlan? =
+        atrPlanFor(direction, entryPrice, preEntryAtrCandles, config, atrPlanner)
+
+    /**
+     * Candidate-aware overload (ADR-006 §4.6 sweep): plans with an arbitrary [candidateConfig] +
+     * [planner] (e.g. `config.copy(...)` paired with a Wilder-RMA planner) instead of the runner's own
+     * config/planner. The snapshot key MUST be the candidate's `exitAtrInterval` so the planner resolves
+     * the candles it was handed. Eval-only — the live planner still uses the no-arg path above.
+     */
+    internal fun atrPlanFor(
+        direction: SignalDirection,
+        entryPrice: Double,
+        preEntryAtrCandles: List<MarketEvent.CandleUpdate>,
+        candidateConfig: AppConfig,
+        planner: AtrExitPlanner,
+    ): ExitPlan? {
+        val snapshot = AnalysisMarketSnapshot(candlesByInterval = mapOf(candidateConfig.exitAtrInterval to preEntryAtrCandles))
+        return when (val r = planner.plan(direction, entryPrice, snapshot)) {
             is AtrExitPlanner.Result.Plan -> ExitPlan(r.stopLossPrice, r.targetPrice)
             is AtrExitPlanner.Result.Unavailable -> null
         }
@@ -414,6 +437,38 @@ internal class ExitRuleBacktestRunner(
         }
     }
 
+    internal data class RealizedTrade(
+        val netPnlPct: Double,
+        val rMultiple: Double?,   // null when stop distance is 0 (no risk normalization possible)
+        val maePct: Double,
+        val unresolved: Boolean,
+    )
+
+    /**
+     * Resolve ONE trade's realized economics under [tieBreak] — the single source of truth shared by
+     * [aggregate] and the ADR-006 sweep. Exit price: TP→target, SL→stop, Both→tie-break, Unresolved→
+     * window-end mark. Caller buckets win/loss by `netPnlPct > 0` (unresolved is a diagnostic flag).
+     */
+    internal fun perTrade(direction: SignalDirection, entryPrice: Double, plan: ExitPlan, touch: Touch, tieBreak: TieBreak): RealizedTrade {
+        val riskPct = abs(entryPrice - plan.stopLossPrice) / entryPrice * 100.0
+        var unresolved = false
+        val exitPrice = when (resolve(touch, tieBreak)) {
+            Outcome.WIN -> plan.targetPrice
+            Outcome.LOSS -> plan.stopLossPrice
+            Outcome.UNRESOLVED -> {
+                unresolved = true
+                (touch as Touch.Unresolved).markPrice
+            }
+        }
+        val pnl = netPnlPercent(direction, entryPrice, exitPrice)
+        return RealizedTrade(
+            netPnlPct = pnl,
+            rMultiple = if (riskPct > 0.0) pnl / riskPct else null,
+            maePct = touch.maePct,
+            unresolved = unresolved,
+        )
+    }
+
     private fun aggregate(evals: List<TradeEval>, arm: Arm, tieBreak: TieBreak): ArmStats {
         val winPnls = ArrayList<Double>()
         val lossPnls = ArrayList<Double>()
@@ -423,23 +478,13 @@ internal class ExitRuleBacktestRunner(
         for (e in evals) {
             val plan = if (arm == Arm.FIXED) e.fixed else e.atr
             val touch = if (arm == Arm.FIXED) e.fixedTouch else e.atrTouch
-            maes += touch.maePct
-            val riskPct = abs(e.entryPrice - plan.stopLossPrice) / e.entryPrice * 100.0
-            // Every trade realizes a PnL. TP/SL touches exit at the plan price; an UNRESOLVED trade is marked
-            // to the window-end price (an open position is NOT free — it carries real mark-to-market PnL). This
-            // makes the fixed arm's profit factor finite and the ENABLE gate satisfiable; `unresolved` stays a
-            // diagnostic counter. Bucket by realized sign: pnl > 0 → win, pnl <= 0 → loss.
-            val exitPrice = when (resolve(touch, tieBreak)) {
-                Outcome.WIN -> plan.targetPrice
-                Outcome.LOSS -> plan.stopLossPrice
-                Outcome.UNRESOLVED -> {
-                    unresolved++
-                    (touch as Touch.Unresolved).markPrice
-                }
-            }
-            val pnl = netPnlPercent(e.direction, e.entryPrice, exitPrice)
-            if (pnl > 0.0) winPnls += pnl else lossPnls += pnl
-            if (riskPct > 0.0) rMultiples += pnl / riskPct
+            // perTrade is the single source of truth shared with the ADR-006 sweep. Bucketing is unchanged:
+            // realized sign (netPnl% > 0 → win), unresolved stays a diagnostic counter, MAE from the touch.
+            val rt = perTrade(e.direction, e.entryPrice, plan, touch, tieBreak)
+            maes += rt.maePct
+            if (rt.unresolved) unresolved++
+            if (rt.netPnlPct > 0.0) winPnls += rt.netPnlPct else lossPnls += rt.netPnlPct
+            if (rt.rMultiple != null) rMultiples += rt.rMultiple
         }
         val grossWin = winPnls.sum()
         val grossLoss = lossPnls.sum() // <= 0
@@ -476,9 +521,9 @@ internal class ExitRuleBacktestRunner(
         is Touch.Unresolved -> Outcome.UNRESOLVED
     }
 
-    private fun entryStride(): Int {
-        val atrMinutes = intervalToMinutes(config.exitAtrInterval) ?: 1
-        return max(1, (config.analysisCycleIntervalMinutes / atrMinutes).toInt())
+    private fun entryStride(cellConfig: AppConfig): Int {
+        val atrMinutes = intervalToMinutes(cellConfig.exitAtrInterval) ?: 1
+        return max(1, (cellConfig.analysisCycleIntervalMinutes / atrMinutes).toInt())
     }
 
     /**
