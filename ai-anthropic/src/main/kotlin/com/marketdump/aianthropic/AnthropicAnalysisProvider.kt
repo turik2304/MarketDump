@@ -123,8 +123,8 @@ class AnthropicAnalysisProvider internal constructor(
                 AiCallStatus.MALFORMED_RESPONSE, "Empty content",
             )
 
-            val output = try {
-                AiResponseParser.parse(rawResponseText)
+            val decodedResponse = try {
+                AiResponseParser.parseDetailed(rawResponseText)
             } catch (e: AiResponseParseException) {
                 throw failure(
                     cycleId, context.symbol, promptFull, responseBody, requestJson, startedAt,
@@ -159,7 +159,13 @@ class AnthropicAnalysisProvider internal constructor(
             runCatching { auditRepo.save(audit) }
                 .onFailure { logger.warn(it) { "Failed to persist audit for $name/$modelId" } }
 
-            return AiProviderSupport.toAnalysisResult(output, provider = name, modelId = modelId)
+            return AiProviderSupport.toAnalysisResult(
+                decodedResponse.output,
+                provider = name,
+                modelId = modelId,
+                responseRepaired = decodedResponse.repaired,
+                responseDroppedChars = decodedResponse.droppedChars,
+            )
         } catch (e: AiProviderCallException) {
             throw e
         } catch (e: TimeoutCancellationException) {

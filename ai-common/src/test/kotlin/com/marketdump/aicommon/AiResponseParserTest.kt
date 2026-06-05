@@ -1,7 +1,9 @@
 package com.marketdump.aicommon
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class AiResponseParserTest {
@@ -115,5 +117,21 @@ class AiResponseParserTest {
         assertThrows(AiResponseParseException::class.java) {
             AiResponseParser.parse("{ \"marketSentiment\": \"BULLISH\", \"confidenceScore\": 0.5 ")
         }
+    }
+
+    @Test
+    fun `parseDetailed reports a clean response as not repaired`() {
+        val r = AiResponseParser.parseDetailed(valid)
+        assertEquals("BULLISH", r.output.marketSentiment)
+        assertFalse(r.repaired)
+        assertEquals(0, r.droppedChars)
+    }
+
+    @Test
+    fun `parseDetailed flags repair and counts dropped chars on trailing junk`() {
+        val r = AiResponseParser.parseDetailed("$valid\n}")
+        assertTrue(r.repaired)
+        assertEquals(2, r.droppedChars) // dropped the "\n}" after the complete object
+        assertEquals("BULLISH", r.output.marketSentiment)
     }
 }

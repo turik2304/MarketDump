@@ -1,6 +1,7 @@
 package com.marketdump.core.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlin.time.Instant
 
 /**
@@ -25,6 +26,11 @@ data class AnalysisResult(
     // The analyzed symbol, stamped by AnalysisCycleWorker. Independent of [signals] so that
     // analysis_results retains symbol attribution even when the provider returns no signals.
     val symbol: String? = null,
+    // Parse-hygiene diagnostics: set when AiResponseParser had to strip surrounding non-JSON
+    // (e.g. a stray trailing brace) from this provider's raw response. @Transient so they ride
+    // along in-memory to AnalysisCycleWorker telemetry but are never serialized or persisted.
+    @Transient val responseRepaired: Boolean = false,
+    @Transient val responseDroppedChars: Int = 0,
 )
 
 /**

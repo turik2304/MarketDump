@@ -309,6 +309,18 @@ internal class AnalysisCycleWorker(
                 message = "AI provider call succeeded",
                 attrs = mapOf("latencyMs" to duration.inWholeMilliseconds.toString()),
             )
+            if (result.responseRepaired) {
+                // Provider returned a valid object wrapped in non-JSON (e.g. a stray trailing
+                // brace). The vote was kept (parse succeeded), but surface it as WARN so a
+                // provider's malformed-wrapping habit stays visible instead of hiding behind
+                // SUCCESS. provider/symbol/cycleId come from the surrounding LoggingContext.
+                telemetry?.event(
+                    eventType = EventType.PROVIDER_RESPONSE_REPAIRED,
+                    severity = Severity.WARN,
+                    message = "AI provider response needed repair (stripped non-JSON wrapping)",
+                    attrs = mapOf("droppedChars" to result.responseDroppedChars.toString()),
+                )
+            }
             result
         }.getOrElse { e ->
             logger.warn(e) { "Provider ${provider.name} failed for ${context.symbol}" }

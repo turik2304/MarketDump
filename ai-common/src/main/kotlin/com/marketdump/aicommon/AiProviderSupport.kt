@@ -98,6 +98,8 @@ object AiProviderSupport {
         provider: String,
         modelId: String,
         timestamp: Instant = Clock.System.now(),
+        responseRepaired: Boolean = false,
+        responseDroppedChars: Int = 0,
     ): AnalysisResult = AnalysisResult(
         analysisId = Uuid.random().toString(),
         provider = provider,
@@ -123,5 +125,7 @@ object AiProviderSupport {
         riskFactors = output.riskFactors,
         timeHorizon = runCatching { TimeHorizon.valueOf(output.timeHorizon.uppercase()) }
             .getOrDefault(TimeHorizon.MEDIUM),
+        responseRepaired = responseRepaired,
+        responseDroppedChars = responseDroppedChars,
     )
 }

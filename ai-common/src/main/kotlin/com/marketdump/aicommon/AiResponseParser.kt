@@ -23,7 +23,19 @@ object AiResponseParser {
 
     private val fenceRegex = Regex("^```(?:json)?\\s*|```\\s*$", RegexOption.MULTILINE)
 
-    fun parse(rawText: String): AiAnalysisOutputJson {
+    /** Parsed AI response plus repair diagnostics — whether surrounding non-JSON had to be stripped. */
+    data class ParsedAiResponse(
+        val output: AiAnalysisOutputJson,
+        /** True when the model wrapped the object in junk (stray brace, prose, second object) we dropped. */
+        val repaired: Boolean,
+        /** Count of surrounding non-JSON characters dropped before decoding (0 when the response was clean). */
+        val droppedChars: Int,
+    )
+
+    /** Convenience overload that discards repair diagnostics. */
+    fun parse(rawText: String): AiAnalysisOutputJson = parseDetailed(rawText).output
+
+    fun parseDetailed(rawText: String): ParsedAiResponse {
         val trimmed = rawText.trim()
         val stripped = fenceRegex.replace(trimmed, "").trim()
         if (stripped.isEmpty()) {
@@ -34,11 +46,15 @@ object AiResponseParser {
         // On no complete object, fall through to `stripped` so strict decode throws the
         // original, informative error.
         val candidate = extractFirstJsonObject(stripped) ?: stripped
-        return try {
+        val output = try {
             json.decodeFromString(AiAnalysisOutputJson.serializer(), candidate)
         } catch (e: Exception) {
             throw AiResponseParseException("Failed to parse JSON response: ${e.message}", e)
         }
+        // candidate is a contiguous slice of `stripped` starting at the first '{'; a length
+        // delta means we dropped surrounding junk → the response needed repair.
+        val droppedChars = stripped.length - candidate.length
+        return ParsedAiResponse(output, repaired = droppedChars > 0, droppedChars = droppedChars)
     }
 
     /**
