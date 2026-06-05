@@ -76,4 +76,44 @@ class AiResponseParserTest {
         val parsed = AiResponseParser.parse(withExtra)
         assertEquals("ok", parsed.reasoning)
     }
+
+    @Test
+    fun `tolerates stray trailing brace`() {
+        // Prod-observed Gemini failure: a complete object followed by a duplicate `}`.
+        val parsed = AiResponseParser.parse("$valid\n}")
+        assertEquals("BULLISH", parsed.marketSentiment)
+        assertEquals(1, parsed.signals.size)
+    }
+
+    @Test
+    fun `tolerates trailing prose after object`() {
+        val parsed = AiResponseParser.parse("$valid\n\nNote: BTC looks strong here.")
+        assertEquals("BULLISH", parsed.marketSentiment)
+    }
+
+    @Test
+    fun `tolerates leading prose before object`() {
+        val parsed = AiResponseParser.parse("Here is my analysis:\n$valid")
+        assertEquals("BULLISH", parsed.marketSentiment)
+    }
+
+    @Test
+    fun `ignores braces and escaped quotes inside string values`() {
+        // Stray braces + an escaped quote inside a value must not fool the object scanner,
+        // and a trailing brace after the object must still be dropped.
+        val tricky = valid.replace(
+            "\"rationale\": \"trend up\"",
+            "\"rationale\": \"watch the } and { levels, breaks \\\"resistance\\\"\"",
+        )
+        val parsed = AiResponseParser.parse("$tricky\n}")
+        assertEquals("BULLISH", parsed.marketSentiment)
+        assertEquals("watch the } and { levels, breaks \"resistance\"", parsed.signals[0].rationale)
+    }
+
+    @Test
+    fun `truncated object with no closing brace throws`() {
+        assertThrows(AiResponseParseException::class.java) {
+            AiResponseParser.parse("{ \"marketSentiment\": \"BULLISH\", \"confidenceScore\": 0.5 ")
+        }
+    }
 }
