@@ -89,7 +89,9 @@ internal class RiskManagerImpl(
         if (slDistance > 0 && decision.entryPrice > 0) {
             val riskPercent = (slDistance / decision.entryPrice) * effectiveSize
             if (riskPercent - config.maxRiskPerTradePercent > RISK_EPSILON) {
-                blockingRules.add("Risk per trade ${String.format("%.2f", riskPercent)}% exceeds max ${config.maxRiskPerTradePercent}%")
+                // %.4f (not %.2f): risk lands a hair over the cap (e.g. tick-rounded stop), so a 2-decimal
+                // render printed a misleading "1.00% exceeds 1.0%". 4 decimals show the real overage honestly.
+                blockingRules.add("Risk per trade ${String.format("%.4f", riskPercent)}% exceeds max ${config.maxRiskPerTradePercent}%")
             }
         }
 
