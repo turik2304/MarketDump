@@ -18,6 +18,12 @@ interface TradeExecutor {
 
     suspend fun setTakeProfit(symbol: String, price: Double): ExecutionResult
 
+    /**
+     * Open positions on the exchange. MUST THROW on a read failure (network/API error) — it must never
+     * collapse a failed read to an empty list, because a false "flat" would let a safety-sensitive caller
+     * open a position while one is already live (Bybit one-way mode → unintended averaging). Callers that
+     * decide whether to OPEN MUST use [getOpenPositionsOrNull] and treat null as "unknown — skip", never flat.
+     */
     suspend fun getOpenPositions(): List<Position>
 
     /**

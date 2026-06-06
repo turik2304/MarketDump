@@ -191,7 +191,19 @@ internal class AnalysisCycleWorker(
                 return
             }
 
-            val openPositions = tradeExecutor.getOpenPositions()
+            // Fail-closed: a FAILED positions read must NOT be treated as a flat account — opening on a
+            // false-flat would unintentionally average into a live position (Bybit one-way mode). Skip the
+            // cycle instead. The heartbeat is still recorded by runCycleSafe, so the watchdog isn't tripped.
+            val openPositions = tradeExecutor.getOpenPositionsOrNull()
+            if (openPositions == null) {
+                logger.warn { "Open-positions read unavailable — skipping cycle (failed read, not treated as flat)" }
+                telemetry?.event(
+                    eventType = EventType.CYCLE_SKIPPED_POSITIONS_UNAVAILABLE,
+                    severity = Severity.WARN,
+                    message = "Cycle skipped: open-positions read unavailable (failed exchange read, not treated as flat)",
+                )
+                return
+            }
             val fallbacks = riskManager.activeFallbackStates()
             val symbols = tradingUniverse.tradingSymbols()
 

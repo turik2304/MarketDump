@@ -14,6 +14,7 @@ object EventType {
     const val CYCLE_COMPLETED = "CYCLE_COMPLETED"
     const val CYCLE_SKIPPED_ZERO_EQUITY = "CYCLE_SKIPPED_ZERO_EQUITY"
     const val CYCLE_SKIPPED_SPEND_CAP = "CYCLE_SKIPPED_SPEND_CAP"
+    const val CYCLE_SKIPPED_POSITIONS_UNAVAILABLE = "CYCLE_SKIPPED_POSITIONS_UNAVAILABLE" // open-positions read failed → skip (never treat a failed read as a flat account)
     const val PROVIDER_FAILED = "PROVIDER_FAILED"
     const val PROVIDER_RESPONSE_REPAIRED = "PROVIDER_RESPONSE_REPAIRED" // parse tolerated non-JSON wrapping (e.g. stray trailing brace); provider vote kept
     const val AI_SPEND_CAP_REACHED = "AI_SPEND_CAP_REACHED"

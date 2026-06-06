@@ -16,6 +16,7 @@ import com.marketdump.core.model.TradingDecision
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.math.RoundingMode
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -87,7 +88,11 @@ internal class BybitTradeExecutorImpl(
         }
     }
 
-    override suspend fun getOpenPositions(): List<Position> = getOpenPositionsOrNull() ?: emptyList()
+    override suspend fun getOpenPositions(): List<Position> =
+        // THROW on a failed exchange read (do NOT collapse to emptyList): a silent "flat" would let a
+        // safety-sensitive caller open while a position is already live (Bybit one-way → unintended averaging).
+        // Callers needing to distinguish "couldn't read" from "confirmed flat" use getOpenPositionsOrNull().
+        getOpenPositionsOrNull() ?: error("open-positions read failed (exchange/REST error)")
 
     override suspend fun getOpenPositionsOrNull(): List<Position>? {
         return try {
@@ -107,6 +112,8 @@ internal class BybitTradeExecutorImpl(
                         openedAt = pos.createdTime.toLongOrNull()?.let { Instant.fromEpochMilliseconds(it) },
                     )
                 }
+        } catch (e: CancellationException) {
+            throw e // cooperative cancellation must propagate, never be swallowed as a "failed read"
         } catch (e: Exception) {
             // null (not empty) so outcome reconciliation can tell a failed read from a confirmed-flat account.
             logger.warn { "Failed to fetch positions via REST: ${e.message}" }

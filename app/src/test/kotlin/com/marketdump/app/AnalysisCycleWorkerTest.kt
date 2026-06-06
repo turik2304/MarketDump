@@ -372,6 +372,23 @@ class AnalysisCycleWorkerTest {
             PortfolioBalance(totalEquityUsd = 0.0, availableBalanceUsd = 0.0)
     }
 
+    /** A FAILED open-positions read: getOpenPositionsOrNull() returns null (not empty); getOpenPositions() then throws. */
+    private class FailingPositionsExecutor : TradeExecutor {
+        override suspend fun openPosition(decision: TradingDecision): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun closePosition(positionId: String, reason: String): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun setStopLoss(symbol: String, price: Double): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun setTakeProfit(symbol: String, price: Double): ExecutionResult =
+            ExecutionResult(status = ExecutionStatus.ACCEPTED)
+        override suspend fun getOpenPositions(): List<Position> =
+            getOpenPositionsOrNull() ?: error("open-positions read failed (test)")
+        override suspend fun getOpenPositionsOrNull(): List<Position>? = null
+        override suspend fun getBalance(): PortfolioBalance =
+            PortfolioBalance(totalEquityUsd = 10_000.0, availableBalanceUsd = 10_000.0)
+    }
+
     @Test
     fun `Bug 2 fix - cycleId MDC propagates into provider fanout via coroutineScope + MDCContext`() = runTest {
         val captureCycleId = AtomicReference<String?>(null)
@@ -456,6 +473,50 @@ class AnalysisCycleWorkerTest {
             // skipped-cycle telemetry was untraceable. The fix moves cycleId to the
             // first line of runCycle() so even skips carry the correlation key.
             assertNotNull(skipEvent!!.cycleId, "skipped-cycle telemetry must carry cycleId (Bug 1 regression)")
+        } finally {
+            telemetryScope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun `positions read unavailable - cycle skips fail-closed, no provider invoked, emits CYCLE_SKIPPED_POSITIONS_UNAVAILABLE`() = runTest {
+        val capturingRepo = CapturingTelemetryRepo()
+        val provider = CountingProvider("p1", "m1", CountingProvider.Mode.SUCCEED)
+        val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("test-telemetry"))
+        try {
+            val telemetry = TelemetryEventLogger(
+                repo = capturingRepo,
+                telemetryScope = telemetryScope,
+                recentBuffer = RecentEventRingBuffer(),
+                module = "test",
+            )
+            val worker = AnalysisCycleWorker(
+                config = config(),
+                tradingUniverse = testUniverse,
+                providers = listOf(provider),
+                decisionEngine = NoActionDecisionEngine(),
+                tradeExecutor = FailingPositionsExecutor(),   // open-positions read FAILS (returns null)
+                riskManager = RecordingRiskManager(),
+                analysisContextBuilder = AnalysisContextBuilder(StaticEventsRepo(listOf(priceEvent())), FakeKlineProvider(), config()),
+                analysisResultRepo = CountingAnalysisRepo(),
+                decisionRepo = noopDecisionRepo,
+                nonActionRepo = noopNonActionRepo,
+                aiCallAuditRepo = zeroSpendAuditRepo,
+                telemetry = telemetry,
+            )
+            worker.runCycle()
+
+            // Fail-closed: a failed positions read must NOT be treated as a flat account → zero AI calls,
+            // zero decisioning, zero orders (no symbol loop is entered at all).
+            assertEquals(0, provider.invocations.get(), "no provider may be invoked when the open-positions read failed")
+
+            val deadline = System.currentTimeMillis() + 1000
+            while (System.currentTimeMillis() < deadline) {
+                if (capturingRepo.saved.any { it.eventType == EventType.CYCLE_SKIPPED_POSITIONS_UNAVAILABLE }) break
+                Thread.sleep(20)
+            }
+            val skipEvent = capturingRepo.saved.firstOrNull { it.eventType == EventType.CYCLE_SKIPPED_POSITIONS_UNAVAILABLE }
+            assertNotNull(skipEvent, "CYCLE_SKIPPED_POSITIONS_UNAVAILABLE must be emitted when the open-positions read fails")
         } finally {
             telemetryScope.coroutineContext[Job]?.cancel()
         }
