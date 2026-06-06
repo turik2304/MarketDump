@@ -58,3 +58,14 @@ tasks.register<JavaExec>("exitSweep") {
     mainClass.set("com.marketdump.app.backtest.sweep.ExitRuleSweepMainKt")
     classpath = sourceSets["main"].runtimeClasspath
 }
+
+// EVAL-ONLY breakeven-ratchet vs static-ATR exit comparison (paired, block-bootstrapped). No DB, no orders,
+// no AppConfig change. Grid entries ⇒ mechanics-only (NOT §4.4 signal-conditioned eligible).
+//   ./gradlew :app:exitRatchetBacktest
+//   ./gradlew :app:exitRatchetBacktest --args="BTCUSDT --triggerR=1.0 --lockR=0.0"
+tasks.register<JavaExec>("exitRatchetBacktest") {
+    group = "verification"
+    description = "EVAL-ONLY breakeven-ratchet vs static-ATR exit backtest over recent Bybit klines (public data only, mechanics-only)."
+    mainClass.set("com.marketdump.app.backtest.ratchet.ExitRatchetBacktestMainKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}

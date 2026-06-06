@@ -444,6 +444,11 @@ internal class ExitRuleBacktestRunner(
         val unresolved: Boolean,
     )
 
+    /** How a breakeven-ratchet trade resolved — lets the report show the mechanism, not just net PnL. */
+    internal enum class RatchetExit { TAKE_PROFIT, RATCHETED_STOP, ORIGINAL_STOP, UNRESOLVED }
+
+    internal data class RatchetResult(val realized: RealizedTrade, val exit: RatchetExit)
+
     /**
      * Resolve ONE trade's realized economics under [tieBreak] — the single source of truth shared by
      * [aggregate] and the ADR-006 sweep. Exit price: TP→target, SL→stop, Both→tie-break, Unresolved→
@@ -466,6 +471,102 @@ internal class ExitRuleBacktestRunner(
             rMultiple = if (riskPct > 0.0) pnl / riskPct else null,
             maePct = touch.maePct,
             unresolved = unresolved,
+        )
+    }
+
+    /**
+     * Breakeven-ratchet variant of [simulate], returning realized economics DIRECTLY — a Touch category is
+     * insufficient because the ratcheted stop's exit price (entry ± [lockR]×risk) differs from the original
+     * [ExitPlan.stopLossPrice]. Eval-only; the initial SL/TP geometry is [plan] (the frozen ATR exit, ADR-006
+     * §4.1) and is NOT mutated.
+     *
+     * Per-candle: exits are checked FIRST against the CURRENT stop + the (fixed) TP; a candle that straddles
+     * both resolves **SL-first** (pessimistic). If no exit, and the candle's CLOSE has reached +[triggerR]
+     * favorable (R measured vs the ORIGINAL stop distance), the stop ratchets to entry ± [lockR]×risk for
+     * SUBSEQUENT candles only (**next-candle activation** — no intrabar peeking) and only ever TIGHTENS toward
+     * price (never loosens). R-multiple is normalized by the ORIGINAL entry-time risk, matching [perTrade], so
+     * the static and ratchet arms are directly comparable.
+     */
+    internal fun simulateBreakevenRatchet(
+        direction: SignalDirection,
+        entryPrice: Double,
+        plan: ExitPlan,
+        path: List<MarketEvent.CandleUpdate>,
+        triggerR: Double,
+        lockR: Double,
+    ): RatchetResult {
+        val riskDistance = abs(entryPrice - plan.stopLossPrice)
+        val riskPct = riskDistance / entryPrice * 100.0
+        // Degenerate (no risk distance) → no ratchet is meaningful; fall back to the static walk + classify.
+        if (riskPct <= 0.0) {
+            val touch = simulate(direction, entryPrice, plan, path)
+            val cat = when (touch) {
+                is Touch.Tp -> RatchetExit.TAKE_PROFIT
+                is Touch.Sl, is Touch.Both -> RatchetExit.ORIGINAL_STOP
+                is Touch.Unresolved -> RatchetExit.UNRESOLVED
+            }
+            return RatchetResult(perTrade(direction, entryPrice, plan, touch, TieBreak.SL_FIRST), cat)
+        }
+        var stop = plan.stopLossPrice
+        var ratcheted = false
+        var worstAdverse = 0.0
+        var exitPrice: Double? = null
+        var exitCat = RatchetExit.UNRESOLVED
+        for (c in path) {
+            val adverse = if (direction == SignalDirection.SHORT) {
+                (c.high - entryPrice) / entryPrice * 100.0
+            } else {
+                (entryPrice - c.low) / entryPrice * 100.0
+            }
+            if (adverse > worstAdverse) worstAdverse = adverse
+
+            val tpHit: Boolean
+            val slHit: Boolean
+            if (direction == SignalDirection.SHORT) {
+                tpHit = c.low <= plan.targetPrice
+                slHit = c.high >= stop
+            } else {
+                tpHit = c.high >= plan.targetPrice
+                slHit = c.low <= stop
+            }
+            // SL-first (pessimistic): a candle straddling both the CURRENT stop and the TP resolves as the stop.
+            if (slHit) {
+                exitPrice = stop
+                exitCat = if (ratcheted) RatchetExit.RATCHETED_STOP else RatchetExit.ORIGINAL_STOP
+                break
+            }
+            if (tpHit) { exitPrice = plan.targetPrice; exitCat = RatchetExit.TAKE_PROFIT; break }
+
+            // Ratchet on the candle CLOSE (favorable R vs ORIGINAL risk) — effective from the NEXT candle.
+            if (!ratcheted) {
+                val favorableR = if (direction == SignalDirection.SHORT) {
+                    (entryPrice - c.close) / riskDistance
+                } else {
+                    (c.close - entryPrice) / riskDistance
+                }
+                if (favorableR >= triggerR) {
+                    val locked = if (direction == SignalDirection.SHORT) {
+                        entryPrice - lockR * riskDistance
+                    } else {
+                        entryPrice + lockR * riskDistance
+                    }
+                    // Tighten only (toward price): SHORT tightens by lowering the stop, LONG by raising it.
+                    stop = if (direction == SignalDirection.SHORT) minOf(stop, locked) else maxOf(stop, locked)
+                    ratcheted = true
+                }
+            }
+        }
+        val unresolved = exitPrice == null
+        val resolvedExit = exitPrice ?: (path.lastOrNull()?.close ?: entryPrice)
+        val pnl = netPnlPercent(direction, entryPrice, resolvedExit)
+        return RatchetResult(
+            RealizedTrade(
+                netPnlPct = pnl,
+                rMultiple = pnl / riskPct, // riskPct > 0 here
+                maePct = worstAdverse,
+                unresolved = unresolved,
+            ),
+            exitCat,
         )
     }
 
@@ -568,7 +669,7 @@ internal class ExitRuleBacktestRunner(
     // Exact interval → minutes: numeric codes, "D" (1440), "W" (10080). "M" is intentionally absent —
     // calendar months are variable-length, so a monthly ATR/path interval is unsupported and the guarded
     // callers (gridEntries / signalEntries / fetchRange) safely yield nothing rather than approximate.
-    private fun intervalToMinutes(code: String): Int? = when (code.uppercase()) {
+    internal fun intervalToMinutes(code: String): Int? = when (code.uppercase()) {
         "D" -> 1_440
         "W" -> 10_080
         else -> code.toIntOrNull()
@@ -580,7 +681,7 @@ internal class ExitRuleBacktestRunner(
         const val MS_PER_DAY = 24L * 60L * 60L * 1_000L
         const val BPS_PER_UNIT = 10_000.0
         const val PAGE_LIMIT = 1_000   // Bybit linear kline max per request
-        const val MAX_PAGES = 60       // backstop: 60×1000 candles ≫ 21d at 1m
+        const val MAX_PAGES = 150      // backstop: 150×1000 candles ≈ 100d at 1m (covers long 1-min windows; the 21d default exits at startMs well before this)
         const val SIGNAL_FETCH_LIMIT = 500
         const val MIN_SIGNAL_ENTRIES = 20 // below this, signal history is too thin → grid (mechanics-only)
     }

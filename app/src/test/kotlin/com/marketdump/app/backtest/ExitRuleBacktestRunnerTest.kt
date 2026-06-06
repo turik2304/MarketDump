@@ -451,6 +451,70 @@ class ExitRuleBacktestRunnerTest {
         assertNull(zeroRisk.rMultiple, "zero stop distance ⇒ no risk normalization")
     }
 
+    // ---- Breakeven-ratchet exit (simulateBreakevenRatchet) ----
+
+    // LONG entry 100, plan SL 98 / TP 110 ⇒ risk = 2 (2%), so +1R favorable = price 102; lockR=0 ⇒ breakeven stop = 100.
+    private val ratchetPlan = ExitRuleBacktestRunner.ExitPlan(stopLossPrice = 98.0, targetPrice = 110.0)
+    private fun pc(i: Int, high: Double, low: Double, close: Double) = candle(i * 5 * 60_000L, high = high, low = low, close = close, interval = "5")
+
+    @Test
+    fun `ratchet cuts a would-be full-stop loss to a breakeven exit`() {
+        val r = runner(cfg(), EmptyProvider)
+        // c0 closes at 102 (+1R) without touching SL/TP ⇒ stop ratchets to 100 next candle.
+        // c1 dips to 99 (below breakeven 100, above original 98) ⇒ ratchet exits at 100; static survives.
+        // c2 dips to 97 (below original 98) ⇒ static takes the full stop. Ratchet already exited flat at c1.
+        val path = listOf(
+            pc(0, high = 102.0, low = 100.0, close = 102.0),
+            pc(1, high = 101.0, low = 99.0, close = 99.5),
+            pc(2, high = 98.0, low = 97.0, close = 97.5),
+        )
+        val ratchet = r.simulateBreakevenRatchet(SignalDirection.LONG, 100.0, ratchetPlan, path, triggerR = 1.0, lockR = 0.0)
+        val static = r.perTrade(SignalDirection.LONG, 100.0, ratchetPlan, r.simulate(SignalDirection.LONG, 100.0, ratchetPlan, path), ExitRuleBacktestRunner.TieBreak.SL_FIRST)
+
+        assertTrue(static.netPnlPct < -1.5, "static takes the full ~2% stop, got ${static.netPnlPct}")
+        assertTrue(ratchet.realized.netPnlPct in -0.5..0.0, "ratchet exits at breakeven (≈ fee loss), got ${ratchet.realized.netPnlPct}")
+        assertTrue(ratchet.realized.netPnlPct > static.netPnlPct, "ratchet must beat static here (it cut the loss)")
+        assertFalse(ratchet.realized.unresolved, "ratchet resolved at the breakeven stop")
+        assertEquals(ExitRuleBacktestRunner.RatchetExit.RATCHETED_STOP, ratchet.exit, "exited at the ratcheted (breakeven) stop")
+    }
+
+    @Test
+    fun `ratchet never triggers on a pure loser and equals the static full stop`() {
+        val r = runner(cfg(), EmptyProvider)
+        // Straight down to the original stop, never reaching +1R (close never >= 102) ⇒ no ratchet.
+        val path = listOf(pc(0, high = 99.5, low = 97.0, close = 98.0))
+        val ratchet = r.simulateBreakevenRatchet(SignalDirection.LONG, 100.0, ratchetPlan, path, triggerR = 1.0, lockR = 0.0)
+        val static = r.perTrade(SignalDirection.LONG, 100.0, ratchetPlan, r.simulate(SignalDirection.LONG, 100.0, ratchetPlan, path), ExitRuleBacktestRunner.TieBreak.SL_FIRST)
+        assertEquals(static.netPnlPct, ratchet.realized.netPnlPct, 1e-9, "no trigger ⇒ ratchet must equal the static full stop")
+        assertEquals(ExitRuleBacktestRunner.RatchetExit.ORIGINAL_STOP, ratchet.exit, "no ratchet ⇒ exits at the original stop")
+    }
+
+    @Test
+    fun `ratchet still lets a clean run hit take-profit`() {
+        val r = runner(cfg(), EmptyProvider)
+        // First candle runs straight to TP (110) without a pullback ⇒ both arms win at the TP.
+        val path = listOf(pc(0, high = 110.0, low = 100.0, close = 109.0))
+        val ratchet = r.simulateBreakevenRatchet(SignalDirection.LONG, 100.0, ratchetPlan, path, triggerR = 1.0, lockR = 0.0)
+        val static = r.perTrade(SignalDirection.LONG, 100.0, ratchetPlan, r.simulate(SignalDirection.LONG, 100.0, ratchetPlan, path), ExitRuleBacktestRunner.TieBreak.SL_FIRST)
+        assertTrue(ratchet.realized.netPnlPct > 9.0, "TP win ≈ +10% minus costs, got ${ratchet.realized.netPnlPct}")
+        assertEquals(static.netPnlPct, ratchet.realized.netPnlPct, 1e-9, "an unbroken run to TP is identical in both arms")
+        assertEquals(ExitRuleBacktestRunner.RatchetExit.TAKE_PROFIT, ratchet.exit, "clean run ⇒ take-profit")
+    }
+
+    @Test
+    fun `after ratcheting a both-touch candle resolves SL-first at the breakeven stop`() {
+        val r = runner(cfg(), EmptyProvider)
+        // c0 triggers the ratchet (close 102, stop→100). c1 straddles BOTH the breakeven stop (low 99 ≤ 100)
+        // and the TP (high 111 ≥ 110) ⇒ pessimistic SL-first ⇒ exit at the breakeven stop, not the TP.
+        val path = listOf(
+            pc(0, high = 102.0, low = 100.0, close = 102.0),
+            pc(1, high = 111.0, low = 99.0, close = 105.0),
+        )
+        val ratchet = r.simulateBreakevenRatchet(SignalDirection.LONG, 100.0, ratchetPlan, path, triggerR = 1.0, lockR = 0.0)
+        assertTrue(ratchet.realized.netPnlPct in -0.5..0.0, "SL-first ⇒ breakeven exit (≈ fee loss), not the +10% TP; got ${ratchet.realized.netPnlPct}")
+        assertEquals(ExitRuleBacktestRunner.RatchetExit.RATCHETED_STOP, ratchet.exit, "both-touch after ratchet ⇒ ratcheted stop, not TP")
+    }
+
     // ---- Test doubles ----
 
     private class FakeAnalysisResultRepository(private val results: List<AnalysisResult>) : AnalysisResultRepository {
