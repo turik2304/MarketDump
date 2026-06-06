@@ -7,6 +7,7 @@ import com.marketdump.bybit.execution.OrderLinkIdFactory
 import com.marketdump.bybit.market.InstrumentRegistry
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.coroutines.rethrowIfCancellation
 import com.marketdump.core.model.ClosedTrade
 import com.marketdump.core.model.ExecutionResult
 import com.marketdump.core.model.ExecutionStatus
@@ -16,7 +17,6 @@ import com.marketdump.core.model.TradingDecision
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.math.RoundingMode
 import kotlin.time.Instant
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -73,6 +73,7 @@ internal class BybitTradeExecutorImpl(
             restClient.setTradingStop(symbol = symbol, stopLoss = rounded)
             ExecutionResult(status = ExecutionStatus.ACCEPTED, message = "SL set to $rounded")
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             ExecutionResult(status = ExecutionStatus.FAILED, message = e.message)
         }
     }
@@ -84,6 +85,7 @@ internal class BybitTradeExecutorImpl(
             restClient.setTradingStop(symbol = symbol, takeProfit = rounded)
             ExecutionResult(status = ExecutionStatus.ACCEPTED, message = "TP set to $rounded")
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             ExecutionResult(status = ExecutionStatus.FAILED, message = e.message)
         }
     }
@@ -112,9 +114,8 @@ internal class BybitTradeExecutorImpl(
                         openedAt = pos.createdTime.toLongOrNull()?.let { Instant.fromEpochMilliseconds(it) },
                     )
                 }
-        } catch (e: CancellationException) {
-            throw e // cooperative cancellation must propagate, never be swallowed as a "failed read"
         } catch (e: Exception) {
+            rethrowIfCancellation(e) // cooperative cancellation must propagate, never be swallowed as a "failed read"
             // null (not empty) so outcome reconciliation can tell a failed read from a confirmed-flat account.
             logger.warn { "Failed to fetch positions via REST: ${e.message}" }
             null
@@ -133,6 +134,7 @@ internal class BybitTradeExecutorImpl(
                 )
             } else PortfolioBalance(0.0, 0.0)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             logger.warn { "Failed to fetch balance via REST: ${e.message}" }
             PortfolioBalance(0.0, 0.0)
         }
@@ -212,6 +214,7 @@ internal class BybitTradeExecutorImpl(
                 return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage enforcement failed: ${e.message}")
             }
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             return ExecutionResult(status = ExecutionStatus.FAILED, message = "Leverage enforcement failed: ${e.message}")
         }
 
@@ -245,6 +248,7 @@ internal class BybitTradeExecutorImpl(
                 message = linkId,
             )
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             logger.error(e) { "Failed to create order for $symbol" }
             ExecutionResult(status = ExecutionStatus.FAILED, message = e.message)
         }
@@ -256,6 +260,7 @@ internal class BybitTradeExecutorImpl(
             val exchange = restClient.getPositions(symbol = symbol)
             exchange.list.find { "${it.symbol}_${it.side}" == positionId }
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             logger.error { "Failed to fetch position for close: ${e.message}" }
             null
         }
@@ -284,6 +289,7 @@ internal class BybitTradeExecutorImpl(
             logger.info { "Close order: ${result.orderId} ($linkId) for $symbol" }
             ExecutionResult(status = ExecutionStatus.ACCEPTED, orderId = result.orderId, message = linkId)
         } catch (e: Exception) {
+            rethrowIfCancellation(e)
             logger.error(e) { "Failed to close position $positionId" }
             ExecutionResult(status = ExecutionStatus.FAILED, message = e.message)
         }
