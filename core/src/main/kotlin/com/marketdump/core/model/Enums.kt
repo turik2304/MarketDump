@@ -113,6 +113,9 @@ enum class OperatingPhase {
 enum class FallbackTrigger {
     DAILY_LOSS_EXCEEDED,
     WEEKLY_LOSS_EXCEEDED,
+    // Loop 25: a cluster of STOP_LOSS closes within a short rolling window (whipsaw chop) → halt new opens
+    // for a cooldown, then auto-clear. The Freqtrade StoplossGuard analogue. Flag-gated (PAPER+DEMO only).
+    LOSS_CLUSTERING,
     INSUFFICIENT_OUTCOMES,
     CALIBRATION_DRIFT,
     AI_PROVIDERS_UNAVAILABLE,

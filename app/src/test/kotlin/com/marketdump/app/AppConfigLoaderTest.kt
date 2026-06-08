@@ -216,6 +216,72 @@ class AppConfigLoaderTest {
         assertEquals(BybitMode.PRODUCTION, cfg.bybitMode)
     }
 
+    // --- Anti-whipsaw restraint (Loop 25) ---
+
+    @Test
+    fun `anti-whipsaw knobs default when env absent`() {
+        val cfg = AppConfigLoader.load(env = emptyMap(), sysProps = emptyMap())
+        assertEquals(AppConfig.DEFAULT.antiWhipsawEnabled, cfg.antiWhipsawEnabled)
+        assertEquals(AppConfig.DEFAULT.antiWhipsawStopCountThreshold, cfg.antiWhipsawStopCountThreshold)
+        assertEquals(AppConfig.DEFAULT.antiWhipsawLookbackCycles, cfg.antiWhipsawLookbackCycles)
+        assertEquals(AppConfig.DEFAULT.antiWhipsawCooldownCycles, cfg.antiWhipsawCooldownCycles)
+    }
+
+    @Test
+    fun `anti-whipsaw knobs apply from env (PAPER+DEMO)`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_ANTI_WHIPSAW_ENABLED" to "true",
+                "MARKETDUMP_ANTI_WHIPSAW_STOP_COUNT_THRESHOLD" to "4",
+                "MARKETDUMP_ANTI_WHIPSAW_LOOKBACK_CYCLES" to "6",
+                "MARKETDUMP_ANTI_WHIPSAW_COOLDOWN_CYCLES" to "3",
+                // default tradingMode=PAPER + bybitMode=DEMO satisfy the paper-only invariant
+            ),
+            sysProps = emptyMap(),
+        )
+        assertTrue(cfg.antiWhipsawEnabled)
+        assertEquals(4, cfg.antiWhipsawStopCountThreshold)
+        assertEquals(6, cfg.antiWhipsawLookbackCycles)
+        assertEquals(3, cfg.antiWhipsawCooldownCycles)
+    }
+
+    @Test
+    fun `anti-whipsaw out-of-range cycle value falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_ANTI_WHIPSAW_COOLDOWN_CYCLES" to "0"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.antiWhipsawCooldownCycles, cfg.antiWhipsawCooldownCycles)
+    }
+
+    @Test
+    fun `anti-whipsaw enabled outside PAPER+DEMO is rejected at load`() {
+        val ex = assertThrows(IllegalArgumentException::class.java) {
+            AppConfigLoader.load(
+                env = mapOf(
+                    "MARKETDUMP_ANTI_WHIPSAW_ENABLED" to "true",
+                    "MARKETDUMP_TRADING_MODE" to "LIVE", // LIVE+DEMO passes mode-consistency, fails anti-whipsaw
+                ),
+                sysProps = emptyMap(),
+            )
+        }
+        val msg = ex.message.orEmpty()
+        assertTrue(msg.contains("ANTI_WHIPSAW", ignoreCase = true), "expected message to name the flag, got: $msg")
+    }
+
+    @Test
+    fun `anti-whipsaw enabled with PAPER+DEMO loads cleanly`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf(
+                "MARKETDUMP_ANTI_WHIPSAW_ENABLED" to "true",
+                "MARKETDUMP_TRADING_MODE" to "PAPER",
+                "MARKETDUMP_BYBIT_MODE" to "DEMO",
+            ),
+            sysProps = emptyMap(),
+        )
+        assertTrue(cfg.antiWhipsawEnabled)
+    }
+
     @Test
     fun `ISO-8601 instant override parses correctly`() {
         val cfg = AppConfigLoader.load(

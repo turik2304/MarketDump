@@ -394,6 +394,17 @@ internal class AnalysisCycleWorker(
 
             is DecisionEngineResult.BlockedByFallback -> {
                 logger.info { "Decision for $symbol blocked by fallback: ${result.trigger}" }
+                if (result.trigger == FallbackTrigger.LOSS_CLUSTERING) {
+                    // Loop 25: an OPEN was suppressed while the global loss-clustering halt was active.
+                    // (TRADING_HALTED is enforced at DecisionEngineImpl's open fallback gate; this is the
+                    // anti-whipsaw-specific visibility for it.)
+                    telemetry?.event(
+                        eventType = EventType.ANTI_WHIPSAW_GLOBAL_BLOCKED,
+                        severity = Severity.INFO,
+                        message = "Anti-whipsaw: OPEN blocked — global loss-clustering halt active",
+                        attrs = mapOf("symbol" to symbol, "trigger" to result.trigger.name),
+                    )
+                }
             }
         }
     }

@@ -98,4 +98,29 @@ class FallbackStateRegistryPersistenceTest {
             "repo row should be swept when activeStates() detects expiry",
         )
     }
+
+    @Test
+    fun `LOSS_CLUSTERING maps to TRADING_HALTED and survives restart`() = runTest {
+        val repo = FakeRepo()
+        val reg1 = FallbackStateRegistry(repo)
+        reg1.activate(FallbackTrigger.LOSS_CLUSTERING, durationMs = 3_600_000)
+        assertTrue(
+            reg1.activeStates().any {
+                it.trigger == FallbackTrigger.LOSS_CLUSTERING &&
+                    it.mode == com.marketdump.core.model.FallbackMode.TRADING_HALTED
+            },
+        )
+        assertTrue(reg1.isTradingHalted())
+
+        // Restart: a fresh registry sharing the repo restores the durable halt as TRADING_HALTED.
+        val reg2 = FallbackStateRegistry(repo)
+        reg2.loadFromDb()
+        assertTrue(
+            reg2.activeStates().any {
+                it.trigger == FallbackTrigger.LOSS_CLUSTERING &&
+                    it.mode == com.marketdump.core.model.FallbackMode.TRADING_HALTED
+            },
+        )
+        assertTrue(reg2.isTradingHalted())
+    }
 }

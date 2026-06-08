@@ -34,6 +34,9 @@ internal class RiskManagerImpl(
     private val fallbackRegistry: FallbackStateRegistry,
     private val assetEligibility: AssetEligibilityService,
     private val outcomeRepo: DecisionOutcomeRepository,
+    // Loop 25 anti-whipsaw restraint. Defaulted-null so existing 5-arg test constructions keep
+    // compiling and the OFF path is a pure no-op (null → `?.` short-circuits every hook below).
+    private val antiWhipsaw: AntiWhipsawRestraint? = null,
 ) : RiskManager {
 
     private val mutex = Mutex()
@@ -60,6 +63,15 @@ internal class RiskManagerImpl(
         // Rule 3: Cooldown
         if (isInCooldown(decision.symbol)) {
             blockingRules.add("Symbol ${decision.symbol} in cooldown period")
+        }
+
+        // Rule 3b: Anti-whipsaw per-symbol post-STOP_LOSS cooldown (Loop 25, flag-gated; OFF → no-op).
+        // assess() runs only on the flat-symbol OPEN path (DecisionEngineImpl), so this gates OPENs
+        // only — held positions/closes never reach here. The GLOBAL loss-clustering breaker needs no
+        // rule here: it's enforced upstream at DecisionEngineImpl's open fallback gate via
+        // LOSS_CLUSTERING → TRADING_HALTED.
+        if (antiWhipsaw?.symbolCooldownActive(decision.symbol) == true) {
+            blockingRules.add("Symbol ${decision.symbol} in anti-whipsaw cooldown (recent STOP_LOSS)")
         }
 
         // Rule 4: Stop-loss required
@@ -152,6 +164,8 @@ internal class RiskManagerImpl(
 
     override suspend fun recordOutcome(outcome: DecisionOutcome) {
         val (dailyLossPct, weeklyLossPct) = computeAndUpdate()
+        // Loop 25: arm/refresh the loss-clustering breaker from the just-persisted outcome (OFF → no-op).
+        antiWhipsaw?.onOutcome(outcome)
         logger.info {
             "Outcome ${outcome.decisionId}: trade=${"%.2f".format(outcome.pnlPercent)}% " +
                 "portfolio-daily=${"%.2f".format(dailyLossPct)}% " +
@@ -161,6 +175,8 @@ internal class RiskManagerImpl(
 
     override suspend fun recomputeLossFallbacks() {
         computeAndUpdate()
+        // Loop 25: restart-safe recompute of the loss-clustering breaker (idempotent; OFF → no-op).
+        antiWhipsaw?.recompute()
     }
 
     private suspend fun computeAndUpdate(): Pair<Double, Double> {

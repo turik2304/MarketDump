@@ -39,6 +39,17 @@ data class AppConfig(
     val maxLeverage: Double = 3.0,
     val degradedModeMinConfidence: Double = 0.8,
 
+    // --- Anti-whipsaw restraint (Loop 25, flag-gated; OFF by default → no behavior change) ---
+    // Loss-clustering circuit breaker + per-symbol post-STOP_LOSS cooldown — the Freqtrade
+    // StoplossGuard + CooldownPeriod pattern. Gates OPENs only; never touches the frozen ATR exit
+    // geometry (ADR-006 §4.1) or closes. Windows are expressed in analysis cycles → wall-clock =
+    // analysisCycleIntervalMinutes × cycles, so they track the deployed cadence automatically.
+    // Enabling is paper-DEMO-only (enforced in AppConfigLoader.validateAntiWhipsawConfig).
+    val antiWhipsawEnabled: Boolean = false,
+    val antiWhipsawStopCountThreshold: Int = 3,  // # STOP_LOSS within the lookback that trips the global halt
+    val antiWhipsawLookbackCycles: Int = 4,      // rolling cluster window, in cycles
+    val antiWhipsawCooldownCycles: Int = 2,      // halt + per-symbol re-entry block duration, in cycles
+
     // --- Adaptive (ATR) exits (C.P0, flag-gated; OFF by default → fixed +3% TP / 20% SL unchanged) ---
     // When enabled, SL/TP are derived from candle ATR instead of the fixed ratios. Enable ONLY in
     // DEMO/paper after the ExitRuleBacktestRunner pre-check shows the ATR rule beats fixed (+EV).
@@ -175,6 +186,12 @@ data class AppConfig(
         require(bybitHttpConnectTimeoutMillis > 0) { "bybitHttpConnectTimeoutMillis must be > 0, was $bybitHttpConnectTimeoutMillis" }
         require(bybitHttpSocketTimeoutMillis > 0) { "bybitHttpSocketTimeoutMillis must be > 0, was $bybitHttpSocketTimeoutMillis" }
         require(bybitHttpRequestTimeoutMillis > 0) { "bybitHttpRequestTimeoutMillis must be > 0, was $bybitHttpRequestTimeoutMillis" }
+        // --- Anti-whipsaw restraint (Loop 25). Range belt-and-suspenders; the loader's
+        // .takeIf{>0} keeps a bad operator value from reaching here, and the paper-DEMO-only
+        // invariant is enforced in AppConfigLoader.validateAntiWhipsawConfig (clear boot-fail). ---
+        require(antiWhipsawStopCountThreshold > 0) { "antiWhipsawStopCountThreshold must be > 0, was $antiWhipsawStopCountThreshold" }
+        require(antiWhipsawLookbackCycles > 0) { "antiWhipsawLookbackCycles must be > 0, was $antiWhipsawLookbackCycles" }
+        require(antiWhipsawCooldownCycles > 0) { "antiWhipsawCooldownCycles must be > 0, was $antiWhipsawCooldownCycles" }
     }
 
     companion object {

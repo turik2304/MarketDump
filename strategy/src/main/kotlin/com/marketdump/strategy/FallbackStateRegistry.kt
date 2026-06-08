@@ -112,6 +112,7 @@ class FallbackStateRegistry(
 private fun triggerToMode(trigger: FallbackTrigger): FallbackMode = when (trigger) {
     FallbackTrigger.DAILY_LOSS_EXCEEDED -> FallbackMode.TRADING_HALTED
     FallbackTrigger.WEEKLY_LOSS_EXCEEDED -> FallbackMode.TRADING_HALTED
+    FallbackTrigger.LOSS_CLUSTERING -> FallbackMode.TRADING_HALTED
     FallbackTrigger.INSUFFICIENT_OUTCOMES -> FallbackMode.FROZEN_POLICY
     FallbackTrigger.CALIBRATION_DRIFT -> FallbackMode.FROZEN_POLICY
     FallbackTrigger.AI_PROVIDERS_UNAVAILABLE -> FallbackMode.RISK_ONLY

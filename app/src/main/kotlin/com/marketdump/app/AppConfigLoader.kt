@@ -222,6 +222,29 @@ object AppConfigLoader {
             ?.let { parseDouble("reversalConfidenceThreshold", it, base.reversalConfidenceThreshold) }
             ?: base.reversalConfidenceThreshold
 
+        // --- Anti-whipsaw restraint (Loop 25, flag-gated; OFF by default → no behavior change).
+        // Out-of-range cycle/threshold values fall back to default rather than crash boot; AppConfig's
+        // init require() is the belt-and-suspenders. The enabled⇒PAPER+DEMO invariant is enforced by
+        // validateAntiWhipsawConfig (boot-fail) below. ---
+        val antiWhipsawEnabled = parsed("MARKETDUMP_ANTI_WHIPSAW_ENABLED", "marketdump.antiWhipsawEnabled")
+            ?.let { parseBoolean("antiWhipsawEnabled", it, base.antiWhipsawEnabled) }
+            ?: base.antiWhipsawEnabled
+
+        val antiWhipsawStopCountThreshold = parsed("MARKETDUMP_ANTI_WHIPSAW_STOP_COUNT_THRESHOLD", "marketdump.antiWhipsawStopCountThreshold")
+            ?.let { parseInt("antiWhipsawStopCountThreshold", it, base.antiWhipsawStopCountThreshold) }
+            ?.takeIf { it > 0 }
+            ?: base.antiWhipsawStopCountThreshold
+
+        val antiWhipsawLookbackCycles = parsed("MARKETDUMP_ANTI_WHIPSAW_LOOKBACK_CYCLES", "marketdump.antiWhipsawLookbackCycles")
+            ?.let { parseInt("antiWhipsawLookbackCycles", it, base.antiWhipsawLookbackCycles) }
+            ?.takeIf { it > 0 }
+            ?: base.antiWhipsawLookbackCycles
+
+        val antiWhipsawCooldownCycles = parsed("MARKETDUMP_ANTI_WHIPSAW_COOLDOWN_CYCLES", "marketdump.antiWhipsawCooldownCycles")
+            ?.let { parseInt("antiWhipsawCooldownCycles", it, base.antiWhipsawCooldownCycles) }
+            ?.takeIf { it > 0 }
+            ?: base.antiWhipsawCooldownCycles
+
         // --- Adaptive (ATR) exits (C.P0, flag-gated; OFF by default) ---
         val exitAtrEnabled = parsed("MARKETDUMP_EXIT_ATR_ENABLED", "marketdump.exitAtrEnabled")
             ?.let { parseBoolean("exitAtrEnabled", it, base.exitAtrEnabled) }
@@ -380,6 +403,7 @@ object AppConfigLoader {
         )
 
         validateTradingModeConsistency(tradingMode, bybitMode)
+        validateAntiWhipsawConfig(antiWhipsawEnabled, tradingMode, bybitMode)
 
         val resolved = base.copy(
             aiDailySpendCapUsd = aiDailySpend,
@@ -409,6 +433,10 @@ object AppConfigLoader {
             maxRiskPerTradePercent = maxRiskPerTradePercent,
             maxPositionSizePercent = maxPositionSizePercent,
             reversalConfidenceThreshold = reversalConfidenceThreshold,
+            antiWhipsawEnabled = antiWhipsawEnabled,
+            antiWhipsawStopCountThreshold = antiWhipsawStopCountThreshold,
+            antiWhipsawLookbackCycles = antiWhipsawLookbackCycles,
+            antiWhipsawCooldownCycles = antiWhipsawCooldownCycles,
             exitAtrEnabled = exitAtrEnabled,
             exitAtrInterval = exitAtrInterval,
             exitAtrPeriod = exitAtrPeriod,
@@ -462,6 +490,7 @@ object AppConfigLoader {
                 "posSize:${resolved.maxPositionSizePercent}/dailyLoss:${resolved.maxDailyLossPercent}/" +
                 "weeklyLoss:${resolved.maxWeeklyLossPercent}/reversalConf:${resolved.reversalConfidenceThreshold}, " +
                 "exitAtr=${resolved.exitAtrEnabled}(int:${resolved.exitAtrInterval}/stopMult:${resolved.exitAtrStopMultiplier}/rr:${resolved.exitRewardRiskRatio}/fallbackFixed:${resolved.exitAtrFallbackToFixed}), " +
+                "antiWhipsaw=${resolved.antiWhipsawEnabled}(stops:${resolved.antiWhipsawStopCountThreshold}/lookback:${resolved.antiWhipsawLookbackCycles}c/cooldown:${resolved.antiWhipsawCooldownCycles}c), " +
                 "orphan=${resolved.outcomeOrphanHours}h, " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
@@ -487,6 +516,18 @@ object AppConfigLoader {
                 "orders to the real exchange. Either set MARKETDUMP_BYBIT_MODE=DEMO (with " +
                 "BYBIT_DEMO_API_KEY/BYBIT_DEMO_API_SECRET), or set MARKETDUMP_TRADING_MODE=LIVE if you " +
                 "intend to trade real money (with BYBIT_PROD_API_KEY/BYBIT_PROD_API_SECRET)."
+        }
+    }
+
+    // Loop 25: the anti-whipsaw experiment must never enable outside paper DEMO. Fails boot with a
+    // clear message (mirrors validateTradingModeConsistency) rather than silently running an
+    // unmeasured restraint against a LIVE/PRODUCTION profile.
+    private fun validateAntiWhipsawConfig(enabled: Boolean, tradingMode: TradingMode, bybitMode: BybitMode) {
+        require(!enabled || (tradingMode == TradingMode.PAPER && bybitMode == BybitMode.DEMO)) {
+            "Invalid config: MARKETDUMP_ANTI_WHIPSAW_ENABLED=true requires tradingMode=PAPER and " +
+                "bybitMode=DEMO (the Loop 25 anti-whipsaw experiment is paper-only). Was " +
+                "tradingMode=$tradingMode, bybitMode=$bybitMode. Set MARKETDUMP_ANTI_WHIPSAW_ENABLED=false " +
+                "to run outside paper DEMO."
         }
     }
 

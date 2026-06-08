@@ -39,6 +39,11 @@ object EventType {
     const val FALLBACK_ACTIVATED = "FALLBACK_ACTIVATED"
     const val FALLBACK_DEACTIVATED = "FALLBACK_DEACTIVATED"
 
+    // --- AntiWhipsawRestraint (Loop 25 — loss-clustering circuit breaker + per-symbol post-STOP_LOSS cooldown) ---
+    const val ANTI_WHIPSAW_SYMBOL_COOLDOWN_BLOCKED = "ANTI_WHIPSAW_SYMBOL_COOLDOWN_BLOCKED" // flat-symbol OPEN blocked: symbol still in its post-STOP_LOSS cooldown
+    const val ANTI_WHIPSAW_GLOBAL_TRIPPED = "ANTI_WHIPSAW_GLOBAL_TRIPPED"                   // stop cluster ≥ threshold → LOSS_CLUSTERING/TRADING_HALTED armed
+    const val ANTI_WHIPSAW_GLOBAL_BLOCKED = "ANTI_WHIPSAW_GLOBAL_BLOCKED"                   // AnalysisCycleWorker observed BlockedByFallback(LOSS_CLUSTERING): an OPEN was suppressed by the global halt
+
     // --- MarketEventPersistenceWorker (hot path) ---
     const val PERSISTENCE_FLUSH = "PERSISTENCE_FLUSH"
     const val PERSISTENCE_RETRY_EXHAUSTED = "PERSISTENCE_RETRY_EXHAUSTED"

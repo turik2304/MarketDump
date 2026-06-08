@@ -57,6 +57,7 @@ class HealthHttpServerTest {
         private fun modeFor(trigger: FallbackTrigger): FallbackMode = when (trigger) {
             FallbackTrigger.DAILY_LOSS_EXCEEDED,
             FallbackTrigger.WEEKLY_LOSS_EXCEEDED,
+            FallbackTrigger.LOSS_CLUSTERING,
             FallbackTrigger.LIVE_UNDERPERFORMS_PAPER -> FallbackMode.TRADING_HALTED
             FallbackTrigger.INSUFFICIENT_OUTCOMES,
             FallbackTrigger.CALIBRATION_DRIFT -> FallbackMode.FROZEN_POLICY
