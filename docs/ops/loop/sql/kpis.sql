@@ -71,5 +71,46 @@ order by measured_at desc, model_id limit 20;
 select signal_type, base_confidence, adjusted_confidence, hit_rate, sample_count
 from signal_calibrations order by hit_rate desc nulls last;
 
-\echo === NOT COMPUTABLE without schema additions: Sharpe/Sortino, portfolio max drawdown (no equity
-\echo     time series), isolated fees/slippage/funding. See context.md gaps #1-3,7. ===
+\echo === 8. risk-adjusted return: Sharpe + Sortino (per-trade; annualized is a naive iid approx) ===
+-- Per-trade Sharpe = mean(pnl_pct)/stddev_samp(pnl_pct). Sortino uses target-0 downside deviation
+-- sqrt(avg(min(r,0)^2)) over ALL trades (canonical target semideviation). Annualized scales by
+-- sqrt(trades/yr) where trades/yr = n * 31557600 / span_seconds — APPROX only (assumes iid, and is
+-- unstable for short spans / small n). Per-trade columns are the honest primary metric.
+with r as (
+  select pnl_percent,
+         extract(epoch from (max(closed_at) over () - min(closed_at) over ())) as span_seconds
+  from decision_outcomes
+  where exit_reason <> 'UNKNOWN'   -- and trading_mode = 'PAPER'  (uncomment to scope by phase)
+)
+select
+  count(*)                                                              as n,
+  round(avg(pnl_percent)::numeric, 4)                                  as mean_pct,
+  round(stddev_samp(pnl_percent)::numeric, 4)                          as stddev_pct,
+  round((avg(pnl_percent) / nullif(stddev_samp(pnl_percent), 0))::numeric, 3)             as sharpe_per_trade,
+  round((avg(pnl_percent)
+        / nullif(sqrt(avg(power(least(pnl_percent, 0), 2))), 0))::numeric, 3)             as sortino_per_trade,
+  round((avg(pnl_percent) / nullif(stddev_samp(pnl_percent), 0)
+        * sqrt(count(*) * 31557600.0 / nullif(max(span_seconds), 0)))::numeric, 2)        as sharpe_annualized_approx
+from r;
+
+\echo === 9. max drawdown from the realized-equity series (portfolio_equity_at_close by closed_at) ===
+-- Per-closed-trade granularity: this is realized-equity drawdown at trade-close points. It does NOT
+-- capture intra-trade troughs (no continuous equity series). running_peak = high-water mark to date.
+with eq as (
+  select closed_at,
+         portfolio_equity_at_close as equity,
+         max(portfolio_equity_at_close) over (
+           order by closed_at rows between unbounded preceding and current row) as running_peak
+  from decision_outcomes
+  where exit_reason <> 'UNKNOWN'        -- and trading_mode = 'PAPER'  (uncomment to scope by phase)
+    and portfolio_equity_at_close > 0   -- guard against unpopulated/zero rows
+)
+select
+  count(*)                                                                    as points,
+  round(max(running_peak)::numeric, 2)                                        as peak_equity_usd,
+  round(min(equity - running_peak)::numeric, 2)                               as max_drawdown_usd,
+  round(min((equity - running_peak) / nullif(running_peak, 0) * 100.0)::numeric, 2) as max_drawdown_pct
+from eq;
+
+\echo === STILL not isolated: intra-trade equity path / drawdown (sections 8-9 are per-closed-trade
+\echo     granularity), and fees/slippage/funding (folded into pnl, not broken out). gaps #1-3,7. ===

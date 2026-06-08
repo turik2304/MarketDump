@@ -15,7 +15,7 @@
 
 **OEC (Overall Evaluation Criterion)** — the single number every experiment is judged on:
 > `expectancy_per_trade × trade_frequency − total_costs`, quality-weighted by drawdown.
-> Proxy until an equity series exists (gap #1): **net realized PnL per week** with **profit factor ≥ 1.3** and
+> Proxy until a continuous equity series exists (gap #1; per-trade Sharpe/Sortino/realized-DD now in `kpis.sql` §8-9): **net realized PnL per week** with **profit factor ≥ 1.3** and
 > **avg-win/avg-loss ≥ 1.2**. Never optimize a sub-metric (e.g. win rate, trade count) in isolation — they're gameable.
 
 **Guardrails — already WIRED and enforced in code (`strategy/.../RiskManagerImpl.kt`); a change that regresses any of these is auto-rejected, not "monitored":**
@@ -57,11 +57,11 @@ Discipline: **one variable per loop**, **predict before measure**, **attribute b
 
 ## 2. System model & the flywheel
 
-Kotlin/JVM, Gradle multi-module. Bybit WS + Santiment → `market_events` → **AnalysisCycleWorker** (`analysisCycleIntervalMinutes`=240) → 3 AI providers → `AnalysisResult` → **DecisionEngineImpl** consensus (≥2 providers, ≥`minConsensusRatio` 0.667 weighted, ≥`minAverageConfidence` 0.6) → `TradingDecision`(decisions) | `NoAction`(non_actions) → **BybitTradeExecutorImpl** (paper) → **OutcomeReconciliationWorker** (2m) → `DecisionOutcome` → **SelfCalibrationWorker** (daily; `minOutcomesForSelfTeaching`=50) → `model_performance` trust weights + `signal_calibrations`.
+Kotlin/JVM, Gradle multi-module. Bybit WS + Santiment → `market_events` → **AnalysisCycleWorker** (`analysisCycleIntervalMinutes`=240 code / **120** running via env; since `f3796d4` builds a dense context via **`AnalysisContextBuilder`** — multi-TF klines + per-type windows + `MarketStructure` in `AnalysisContext.marketSnapshot`, replacing the old `findRecent(200)` tick dump) → 3 AI providers → `AnalysisResult` → **DecisionEngineImpl** consensus (≥2 providers, ≥`minConsensusRatio` 0.667 weighted, ≥`minAverageConfidence` 0.6) → `TradingDecision`(decisions) | `NoAction`(non_actions) → **BybitTradeExecutorImpl** (paper) → **OutcomeReconciliationWorker** (2m) → `DecisionOutcome` → **SelfCalibrationWorker** (daily; `minOutcomesForSelfTeaching`=50) → `model_performance` trust weights + `signal_calibrations`.
 
 **The flywheel (this IS continual learning / RL-from-outcomes):** trade → outcome → calibration → better model trust → better trades. It has **never started** (0 trades all-time). Bootstrapping it is the whole game right now.
 
-Key files: `core/.../config/AppConfig.kt` (knobs), `strategy/.../DecisionEngineImpl.kt` (consensus+exits), `strategy/.../RiskManagerImpl.kt` (guardrails), `core/.../config/StaticTradingUniverse.kt` (BTC,ETH), `app/.../{AnalysisCycleWorker,OutcomeReconciliationWorker,SelfCalibrationWorker}.kt`, `bybit/.../BybitTradeExecutorImpl.kt`.
+Key files: `core/.../config/AppConfig.kt` (knobs), `strategy/.../DecisionEngineImpl.kt` (consensus+exits), `strategy/.../RiskManagerImpl.kt` (guardrails), `core/.../config/StaticTradingUniverse.kt` (BTC,ETH), `app/.../{AnalysisCycleWorker,AnalysisContextBuilder,OutcomeReconciliationWorker,SelfCalibrationWorker}.kt`, `core/.../api/KlineProvider.kt` → `bybit/.../market/BybitKlineProvider.kt`, `bybit/.../BybitTradeExecutorImpl.kt`.
 
 ## 3. Money funnel — find the binding constraint each loop
 
@@ -69,7 +69,7 @@ Key files: `core/.../config/AppConfig.kt` (knobs), `strategy/.../DecisionEngineI
 data quality → signal quality (conf) → consensus pass rate → trades/day
   → expectancy (win% × avg-win − loss% × avg-loss) → − costs (AI + fees + funding) → net PnL → risk-adjusted
 ```
-**Constraint #1 (now): pass rate = 0** (conf ~0.59 < 0.6 gate) → 0 trades. Bootstrap to start trading.
+**Constraint #1 (now): pass rate = 0** (conf ~0.59 < 0.6 gate) → 0 trades. **Loop 5 refined this:** the upstream sub-constraint is *signal quality* — the AI was context-starved (~2 min of ticks, no candles/structure), not merely gate-blocked. Addressed in `f3796d4` (Loop 6, context enrichment); re-measuring.
 **Constraint #2 (latent, CRITICAL once it trades): the exit math is structurally unprofitable.**
 - SL distance = `maxRiskPerTradePercent / maxPositionSizePercent` = 1.0/5.0 = **20% price move** (`DecisionEngineImpl.kt:243`).
 - TP = fixed **+3%** fallback because `targetPrice` is always passed null (`:257`, resolved to `entry×1.03`/`×0.97` at `:294`/`:311`).
@@ -79,7 +79,7 @@ data quality → signal quality (conf) → consensus pass rate → trades/day
 ## 4. KPI & guardrail catalog → `sql/kpis.sql`, `sql/health.sql`
 
 OEC inputs (computable): realized PnL (`decision_outcomes.pnl_percent` + jsonb `pnlAbsolute`), win rate (`>0.2%` epsilon), expectancy, profit factor, avg win/loss, trade count, duration, AI cost/trade & cost/PnL (join `ai_call_audits` by `cycle_id`), consensus pass rate, per-model trust, per-signal hit rate.
-**NOT computable (gaps):** Sharpe/Sortino, portfolio max drawdown (no equity series), isolated fees/slippage/funding. See §10.
+**Now computable** (from `decision_outcomes.portfolio_equity_at_close` ordered by `closed_at` — a per-closed-trade equity series): Sharpe/Sortino + realized max drawdown → `kpis.sql` §8-9. **Still NOT isolated:** intra-trade / continuous-equity drawdown (per-trade granularity only), fees/slippage/funding. See §10.
 **payload probe:** `SELECT jsonb_typeof(payload) FROM decision_outcomes LIMIT 1;` (expect `object` → `payload->>'x'`; if `string` → `(payload #>> '{}')::jsonb ->> 'x'`).
 
 ## 5. Runbook — extract everything from the running service
@@ -96,6 +96,12 @@ ssh … "grep -E '\"level\":\"(WARN|ERROR)\"' $F | tail -40"     # problems
 # DB (read-only)  →  bash scripts/db-query.sh < sql/kpis.sql   /   < sql/health.sql
 ```
 `/readyz` 503 if any worker stale (analysis-cycle 12h, outcome-reconciliation 6m, self-calibration 36h, market-event-persistence 5m) or TRADING_HALTED/AI_PROVIDERS_UNAVAILABLE. 32 telemetry EventTypes in `telemetry_events`.
+
+**MANDATORY log scan every OBSERVE — `telemetry_events` is NOT the full error picture.** Many WARN/ERROR are emitted only to the app **log stream** and never persisted to `telemetry_events`, so a clean `health.sql §3/§4` does **not** mean healthy. Always read the live log and scan it:
+```
+mcp__coolify__application_logs uuid=<APP_UUID> lines=200   # ssh/docker-exec is usually permission-denied → use this MCP tool
+```
+Scan the output for: `ERROR`, `WARN`, **`10002`/`recv_window`** (Bybit signed-REST clock-skew — `BybitRestClient`/`BybitTradeExecutorImpl`, **log-only**), `PROVIDER_FAILED`, `OutOfMemory`/OOM, WS reconnect storms, Santiment `429`. **Known log-only blocker:** Bybit `10002` when the container clock drifts > `recvWindow` (5 s) from Bybit server time → silently breaks order placement *and* outcome reconciliation while telemetry/`/healthz` stay green. Treat the log stream as authoritative for infra/exchange errors; cross-check counts with the DB, never the reverse.
 
 ## 6. Memory subsystem (RAG) — biggest signal-quality lever, currently STUBBED
 
@@ -120,7 +126,7 @@ Every production failure becomes a regression eval that gates deploys (started: 
 - Goodhart: the OEC must stay non-gameable; guardrails are the backstop. Non-stationarity: recalibrate on a rolling window (walk-forward), don't overfit a short window.
 
 ## 10. Known gaps (block full measurement / profit)
-1. No equity time series → Sharpe/Sortino/portfolio-drawdown uncomputable. Add `portfolio_snapshots` per cycle.
+1. **PARTIAL:** a per-closed-trade equity series exists (`portfolio_equity_at_close`) → Sharpe/Sortino/realized max-DD now computed in `kpis.sql` §8-9. Still missing a per-*cycle* continuous series (`portfolio_snapshots`) for intra-trade/continuous drawdown.
 2. Fees not isolated (`feesUsd` null) — parse Bybit `execFee`.
 3. Slippage never captured (`slippageBps` null) — compute in reconciler.
 4. `model_performance.sharpe_ratio`/`max_drawdown_percent` columns never written.

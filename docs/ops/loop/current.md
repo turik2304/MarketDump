@@ -1,36 +1,25 @@
 # Current Snapshot (VOLATILE — overwrite each loop)
 
-**Loop:** 0 (baseline)  ·  **As of:** 2026-05-29 ~11:00 UTC  ·  **Deployed:** `3c090b4`  ·  **bybitMode:** DEMO (paper)
+**Loop 25 (anti-whipsaw) SHIPPED + ENABLED (`antiWhipsaw=true`, paper DEMO) — `f8028d2` · MEASURING the cohort · 0/8 whipsaw streak = regime chop, not a bug.**  ·  **As of:** 2026-06-08  ·  **Running (prod):** `f8028d2` (deployed + healthy; flag ON 15:53Z)  ·  **bybitMode:** DEMO  ·  **gate conf:0.58 / consensus:0.667** (Loop 22 kept, inert)  ·  **ATR live + FROZEN (ADR-006 §4.1)**  ·  **OEC: `decision_outcomes`=30, 50% win, avg +0.224%, sum +6.7%, equity ~$165k (peak $169.6k); Sharpe 0.10/tr · Sortino 0.16 · max DD -3.75% (-$6.4k)** (last 8 = 0/8, all STOP_LOSS — chop; the cohort this fixes)
 
-## Service state
-- App: **stopped by operator** to clear tables; `3c090b4` push redeploys/restarts. DB: up.
-- Tables: **truncated to 0** (clean slate; pre-clear snapshot `pre-clear-20260529-105805.sql`).
-- Pre-clear session: 0 WARN / 0 ERROR; Bybit ingestion + AI calls healthy.
+## NEXT ACTION: MONITOR the Loop 25 anti-whipsaw cohort (~2 wk), then KEEP/REVERT
+Loop 25 **SHIPPED + ENABLED**: `f8028d2` (built `/dev --codex`, flat cherry-pick→main, pushed→Coolify), then `MARKETDUMP_ANTI_WHIPSAW_ENABLED=true` set in Coolify + restart **2026-06-08 ~15:53Z** — verified live: `antiWhipsaw=true(stops:3/lookback:4c/cooldown:2c)`, PAPER+DEMO, workers+watchdog up, `/healthz`+`/workerz` ok, 0 ERROR/FATAL, no OOM. Windows @120m cadence: lookback 480m, cooldown 240m. **WATCH (query `[deploy_time, now]`):** telemetry `ANTI_WHIPSAW_{GLOBAL_TRIPPED,GLOBAL_BLOCKED,SYMBOL_COOLDOWN_BLOCKED}` + do chop re-entries drop on the next cluster. **KEEP** if whipsaw re-entries↓ & OEC ≥ flat & no guardrail regression; **REVERT** via `MARKETDUMP_ANTI_WHIPSAW_ENABLED=false` (clears the durable halt instantly). Reviews were clean (Codex caught+fixed **P0** disable-revert + **P1** restart-scan; conventions PASS; tester green). Spec (tracked in `f8028d2`) → `docs/specs/260608-loop25-anti-whipsaw-circuit-breaker.md`. **THEN (re-ranked 2026-06-08, see ledger):** RAG memory C.P1 (lead, offline/shadow-first) → offline decision-replay harness (precondition) → ER/Choppiness gate (secondary). vol-sizing demoted.
+
+## This session (2026-06-08) — full entries in `ledger.md §Loop 22 CLOSE / Loop 25`
+- **Loop 22 → NULL (kept 0.58 inert).** Durable re-OBSERVE via `analysis_results.confidence_score`: every OPEN since the 06-05 change had avg-conf **≥0.627** → in-band [0.58,0.60) cohort EMPTY; the gate never bound. The 06-06 "1 in-band (conf 0.59)" was a single-provider log artifact (real 3-provider avg 0.627). Real binding constraints: `same_direction` + regime/chop.
+- **0/8 whipsaw OBSERVE:** market trend→chop; trend strategy whipsawed both ways (even flipped to 4 LONGs 06-07, all stopped). NOT a bug (prod healthy, restarts=0, 3/3 providers, 0 ERROR/FATAL). Small $ (weekly +0.2%, ~1% drawdown, far from 3%/7% caps). Gaps: `MarketRegime` hardcoded UNKNOWN; cooldown inert (60m<120m); **no code-side trend-quality entry filter**.
+- **3 `/deepthink --ultra` rounds + GitHub OSS + nof1.ai real-money evidence** (`docs/ultra/260608-*`): converged — real trend bots **AVOID** chop (StoplossGuard + CooldownPeriod + pairlist curation), don't trade it. Diversification = **false comfort** (crypto corr→1 in risk-off). nof1: frontier LLMs lose via overtrading, winners win on **restraint** (our 0/8 = canonical LLM failure). ⇒ add restraint, not a chop strategy.
+
+## Backlog (after Loop 25; ONE at a time) — RE-RANKED 2026-06-08 by 3× `/deepthink --ultra` (`docs/ultra/260608-*`)
+- **(1 LEAD) RAG memory (C.P1)** — offline/shadow-first; wire interface-only `KnowledgeRetriever`/`EmbeddingProvider` + embed `DecisionOutcome`s + populate `retrievedExperiences` so the AI sees its own past wins/losses on similar `MarketStructure` → deflate provider overconfidence (Gemini 0.72-conf/0.28-hit). Targets the CAUSE (signal quality). Caveat: N-limited (30-item memory), big build (embeddings + pgvector + retriever + prompt wiring), hard to validate offline.
+- **(2 precondition) offline decision-replay harness** — for RAG-shadow + entry-filter validation; `NonActionScoringWorker` (B.P0′) is a head-start.
+- **(3 secondary) adaptive trend-quality / Choppiness entry gate** — DEMOTED from lead: partly redundant (LLMs already see `MarketStructure` + are prompted on trend/regime), starves the 50-outcome flywheel, overfit-prone at N=30. Cheap pre-check first: does ER/Chop discriminate the 0/8 losers?
+- **(later, needs N≥50) provider calibration / trust re-tune** — trust dormant (<50 samples) + soft.
+- **DEMOTED: volatility-scaled sizing** — implicit-via-ATR but masked by the 5% notional cap (flat-notional today); explicit scaler = latent double-count / Sharpe-cosmetic. Downscale-only, offline-gated, if ever.
+- Accrue toward minOutcomes=50 (30/50). **REJECTED by evidence:** symbol diversification (false comfort), mean-reversion / trading-the-chop (cost+attribution), regime-switch meta-classifier (overfits OOS).
 
 ## OEC & guardrails
-- **OEC = net risk-adjusted realized PnL.** Current value: **n/a (0 trades)**.
-- Guardrails (wired, enforced): daily-loss 3% / weekly 7% / leverage 3x / pos 5% / risk-per-trade 1% / exposure 30% / cooldown 60m. None breached (no trades).
+OEC = **30 outcomes, 50% win, avg +0.224%/trade, sum +6.7%, equity ~$165k** (paper; last 8 all STOP_LOSS = regime chop, weekly +0.2%). **Risk-adjusted (kpis.sql §8-9, prod 2026-06-08): Sharpe 0.10/trade · Sortino 0.16/trade · max realized DD -3.75% / -$6,366 from peak $169,578** (annualized Sharpe ~4.4 = naive-iid approx, span too short to trust). bybitMode=DEMO; ATR live + **FROZEN** (§4.1); consensus 0.667 / **confidence 0.58** (Loop 22 kept, null); risk 1.0% / daily 3% / weekly 7% caps **unchanged**. One experiment per loop.
 
-## Funnel — binding constraints
-| Stage | Value | Note |
-|-------|-------|------|
-| consensus pass rate | **0%** | conf ~0.59 vs 0.6 gate → **Constraint #1** |
-| trades opened | **0 all-time** | flywheel never started |
-| expectancy / PnL | n/a | no outcomes |
-| **exit reward:risk** | **~1:6.7 (latent)** | +3% TP vs ~20% SL → needs ~87% win rate → **Constraint #2, gates live** |
-| AI cost | ~$0.6–1.2/cycle vs $30/day | spend, no return |
-| Sharpe/drawdown | not computable | no equity series (gap #1) |
-
-## Verify after `3c090b4` repopulates (last loop's experiments → measuring)
-1. `non_actions` gets rows on confidence-rejected cycles? (enables OPE pre-checks) — **prereq for B.P0/B.P1**
-2. `analysis_results.primary_symbol` non-null on empty-signal rows?
-3. `signalType` converging on the enumerated vocabulary?
-4. First post-restart cycle confidence vs cold-start ~0.59 (warm-up effect)?
-5. `jsonb_typeof(decision_outcomes.payload)` once a trade exists.
-
-## Binding constraint this loop
-Pass rate = 0 → nothing trades → no outcomes → no calibration, and **even if it traded, exits are ~1:6.7 reward:risk**. So: bootstrap trading (Phase B) AND fix exits (Phase C.P0) are both required for money; A.P0 (env knobs) unblocks fast iteration on both.
-
-## Next action
-~~A.P0 env-map the trading knobs~~ ✅ **done — Loop 1 (`1175f60`)**: gate/consensus/cadence/risk/calibration knobs are now `MARKETDUMP_*` env-tunable (defaults unchanged), so bootstrap experiments are Coolify env changes, no redeploy-of-code.
-**Loop 2 → B.P0:** after `3c090b4`+`1175f60` redeploy repopulates data, confirm `non_actions.hypothetical_outcome_percent` is backfilled and run the OPE counterfactual (`sql/kpis.sql §6`) — only if rejected-trade EV > 0 do B.P1 (lower the gate via env). See `ledger.md`.
+## Hard rails (unchanged)
+Paper only (DEMO); **never loosen a live guardrail**; **ask before real-money / destructive / live-promotion** (writable DB + prod-host); predict-before-measure; **scan logs every OBSERVE**. Iterate direct-to-main, **never PR previews** (preview = PRODUCTION Bybit keys = real money). Flat history (cherry-pick/squash, not `merge --no-ff`). **Never point local backtest/storage at prod DB**; `db-query.sh` read-only; eval harnesses use PUBLIC klines only. Base images pull from `public.ecr.aws` (Docker Hub 429 workaround). **Codex max effort = `--effort xhigh`**; Gemini flaky on large resumed threads (retry/degrade gracefully).
