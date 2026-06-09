@@ -6,6 +6,7 @@ import com.marketdump.core.model.MarketEvent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -175,5 +176,86 @@ class DecisionReplayRunnerTest {
         assertEquals(1, report.zeroStopUnscoreable)
         assertEquals(1, report.result.baselineN) // only the valid case is scoreable
         assertEquals("no discrimination expected", report.prediction)
+    }
+
+    // ---- RAG memory (Increment 1) end-to-end ----
+
+    @Test
+    fun `memory report-only run retrieves an earlier same-direction neighbor and keeps all trades`() = runTest {
+        val entryA = 100 * h1
+        val entryB = 200 * h1
+        val klines = (1..40).map { candle(entryA - it * h1, 100.0 + it) } // ample pre-entry history for both cases
+        val runner = DecisionReplayRunner(FakeKlineProvider(klines))
+        fun longCase(id: String, entryMs: Long, exitMs: Long, pnl: Double) = ReplayCase(
+            decisionId = id, cycleId = "c-$id", symbol = "BTCUSDT", direction = "LONG",
+            entryTimeMs = entryMs, entryPrice = 100.0, stopLossPrice = 98.0, targetPrice = 104.0,
+            positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+            outcome = ReplayOutcome(
+                exitReason = "X", pnlPercent = pnl, exitTimeMs = exitMs, outcomeCreatedAtMs = exitMs + 60_000,
+            ),
+        )
+        val fixture = ReplayFixture(
+            schemaVersion = 1,
+            cases = listOf(
+                longCase("A", entryA, entryA + h1, 2.0),
+                longCase("B", entryB, entryB + h1, -1.0),
+            ),
+        )
+        val report = runner.run(fixture, RagMemoryPolicy(veto = false), "report-only smoke at N=2")
+        val cov = report.memoryCoverage
+        assertNotNull(cov)
+        assertEquals(2, cov!!.queries)
+        assertEquals(1, cov.queriesWithAnyNeighbor) // only B sees A; A's only candidate (B) closes in the future
+        assertEquals(0, report.result.vetoedN) // report-only changes nothing
+        assertEquals(2, report.result.retainedN)
+    }
+
+    @Test
+    fun `memory run refuses (fail-loud) when a case lacks knowledge-time fields`() = runTest {
+        val entry = 100 * h1
+        val klines = (1..40).map { candle(entry - it * h1, 100.0 + it) }
+        val runner = DecisionReplayRunner(FakeKlineProvider(klines))
+        val fixture = ReplayFixture(
+            schemaVersion = 1,
+            cases = listOf(
+                ReplayCase(
+                    decisionId = "legacy", cycleId = "c", symbol = "BTCUSDT", direction = "LONG",
+                    entryTimeMs = entry, entryPrice = 100.0, stopLossPrice = 98.0, targetPrice = 104.0,
+                    positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+                    outcome = ReplayOutcome(exitReason = "TAKE_PROFIT", pnlPercent = 2.0), // no exit_time_ms / created
+                ),
+            ),
+        )
+        val ex = runCatching { runner.run(fixture, RagMemoryPolicy(veto = false), "expect refusal") }.exceptionOrNull()
+        assertTrue(ex is IllegalArgumentException, "expected IllegalArgumentException, got $ex")
+        assertTrue(ex!!.message!!.contains("exit_time_ms"), "message should name the missing field: ${ex.message}")
+    }
+
+    @Test
+    fun `report-only ragmemory suppresses the paired gate while veto mode keeps it`() = runTest {
+        val entryA = 100 * h1
+        val entryB = 200 * h1
+        val klines = (1..40).map { candle(entryA - it * h1, 100.0 + it) }
+        val runner = DecisionReplayRunner(FakeKlineProvider(klines))
+        fun longCase(id: String, entryMs: Long, exitMs: Long, pnl: Double) = ReplayCase(
+            decisionId = id, cycleId = "c-$id", symbol = "BTCUSDT", direction = "LONG",
+            entryTimeMs = entryMs, entryPrice = 100.0, stopLossPrice = 98.0, targetPrice = 104.0,
+            positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+            outcome = ReplayOutcome(exitReason = "X", pnlPercent = pnl, exitTimeMs = exitMs, outcomeCreatedAtMs = exitMs + 60_000),
+        )
+        val fixture = ReplayFixture(
+            schemaVersion = 1,
+            cases = listOf(longCase("A", entryA, entryA + h1, 2.0), longCase("B", entryB, entryB + h1, -1.0)),
+        )
+
+        val reportOnly = runner.run(fixture, RagMemoryPolicy(veto = false), "report-only")
+        assertFalse(reportOnly.pairedGateApplicable)
+        val roMd = reportOnly.render()
+        assertTrue(roMd.contains("RAG memory retrieval & calibration"))
+        assertFalse(roMd.contains("deltaNetRTotal"), "report-only must omit the paired Δnet-R gate")
+
+        val vetoMode = runner.run(fixture, RagMemoryPolicy(veto = true), "veto mode")
+        assertTrue(vetoMode.pairedGateApplicable)
+        assertTrue(vetoMode.render().contains("deltaNetRTotal"), "veto mode keeps the paired gate")
     }
 }

@@ -18,20 +18,21 @@ import java.io.File
  * Required:
  *   --prediction="..."   pre-registered expectation (predict-before-measure; refuses to run without it)
  * Optional:
- *   --filter=<spec>      default "erchop"; also "minconf[:thr]" or a generic "KEY:OP:THRESHOLD"
- *                        (e.g. "ci_1h:gt:61.8"); unknown feature keys are rejected.
+ *   --filter=<spec>      default "erchop"; also "minconf[:thr]", a generic "KEY:OP:THRESHOLD"
+ *                        (e.g. "ci_1h:gt:61.8"; unknown feature keys are rejected), or a RAG-memory policy:
+ *                        "ragmemory" (REPORT-ONLY retrieval + calibration metrics) or "ragmemory-veto"
+ *                        (conservative memory veto through the paired gate). Memory needs exit_time_ms +
+ *                        outcome_created_at_ms in the fixture (re-export with the updated SQL) or it refuses.
  *   --fixture=<path>     default build/decision-replay/fixture.json (export via
  *                        scripts/export-decision-replay-fixture.sh — read-only, never at compute time here)
  *
- *   ./gradlew :app:decisionReplay --args='--filter=erchop --prediction="no discrimination expected"'
+ *   ./gradlew :app:decisionReplay --args='--filter=ragmemory --prediction="thin coverage at N=31"'
  */
 fun main(args: Array<String>) = runBlocking {
     val prediction = argValue(args, "--prediction")
         ?: error("--prediction=\"...\" is REQUIRED (predict-before-measure). Re-run with your pre-registered expectation.")
     val filterSpec = argValue(args, "--filter") ?: "erchop"
     val fixturePath = argValue(args, "--fixture") ?: "build/decision-replay/fixture.json"
-
-    val policy = FilterRegistry.parse(filterSpec)
 
     val file = File(fixturePath)
     if (!file.exists()) {
@@ -43,7 +44,12 @@ fun main(args: Array<String>) = runBlocking {
     val httpClient = HttpClient(CIO)
     try {
         val klineProvider = bybitPublicKlineProvider(httpClient, config.bybitMode)
-        val report = DecisionReplayRunner(klineProvider).run(fixture, policy, prediction)
+        val runner = DecisionReplayRunner(klineProvider)
+        val report = if (FilterRegistry.isMemory(filterSpec)) {
+            runner.run(fixture, FilterRegistry.parseMemory(filterSpec), prediction)
+        } else {
+            runner.run(fixture, FilterRegistry.parse(filterSpec), prediction)
+        }
         val rendered = report.render()
         println(rendered)
         runCatching {

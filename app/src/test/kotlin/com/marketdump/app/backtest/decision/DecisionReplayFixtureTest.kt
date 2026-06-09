@@ -1,6 +1,7 @@
 package com.marketdump.app.backtest.decision
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -20,6 +21,8 @@ class DecisionReplayFixtureTest {
         assertEquals(2, long.providers.size)
         assertEquals("TAKE_PROFIT", long.outcome.exitReason)
         assertEquals(2.5, long.outcome.pnlPercent)
+        assertEquals(1780758000000L, long.outcome.exitTimeMs)
+        assertEquals(1780758060000L, long.outcome.outcomeCreatedAtMs)
         assertEquals("SHORT", fx.cases.first { it.decisionId == "dec-short-1" }.direction)
     }
 
@@ -38,5 +41,8 @@ class DecisionReplayFixtureTest {
         assertEquals(1, fx.cases.size)
         assertTrue(fx.cases[0].providers.isEmpty())
         assertEquals(1.0, fx.cases[0].outcome.pnlPercent)
+        // A legacy fixture without the knowledge-time fields reads as null (the memory policy then refuses).
+        assertNull(fx.cases[0].outcome.exitTimeMs)
+        assertNull(fx.cases[0].outcome.outcomeCreatedAtMs)
     }
 }

@@ -1,5 +1,6 @@
 package com.marketdump.app.backtest.decision
 
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
@@ -22,6 +23,10 @@ internal object ReplayMetrics {
     const val MIN_RETENTION_PCT = 70.0
     const val MIN_PF_EXECUTED = 1.2
 
+    // --- RAG memory (report-only diagnostics; never affect the gate) ---
+    const val MIN_NEIGHBORS_FOR_SIGNAL = 3  // a query needs >= this many neighbors to count as "min-neighbors"
+    const val ADVERSE_AVG_R = -0.5          // "bad-memory warning": aggregate avg-R adverse enough to flag
+
     /** One scored, scoreable case (zero-stop cases are excluded upstream, so [realizedR] is well-defined). */
     data class ScoredCase(
         val case: ReplayCase,
@@ -29,6 +34,8 @@ internal object ReplayMetrics {
         val realizedR: Double,
         val features: ReplayFeatureSet,
         val utcDay: Long,
+        /** Non-null only for memory-policy runs: the as-of retrieved memory for this case (report-only). */
+        val memoryLookup: MemoryLookup? = null,
     ) {
         val kept: Boolean get() = action is ReplayAction.TakeRecorded
         val vetoed: Boolean get() = action is ReplayAction.Veto
@@ -145,5 +152,96 @@ internal object ReplayMetrics {
         means.sort()
         val lower = means[(CI_LOWER_PCTL * BOOTSTRAP_B).toInt().coerceIn(0, BOOTSTRAP_B - 1)]
         return BootstrapCi(lower, meanDelta, pairable.size)
+    }
+
+    /**
+     * REPORT-ONLY retrieval + calibration metrics for a RAG-memory run (cases carrying a
+     * [ScoredCase.memoryLookup]). Returns null for non-memory runs. Does NOT touch [ReplayResult] or the gate —
+     * at N=31 this is purely diagnostic ("is there a SIGN of signal?"), never a decision.
+     */
+    data class MemoryCoverage(
+        val queries: Int,
+        val queriesWithAnyNeighbor: Int,
+        val queriesWithMinNeighbors: Int,
+        val coveragePct: Double,
+        val avgNeighbors: Double,
+        val totalEligible: Int,
+        val excludedByFutureClose: Int,
+        val excludedByFutureCreated: Int,
+        val excludedTooFewFeatures: Int,
+        /** Over covered cases: fraction where sign(neighbor avg-R) == sign(realized R). Null if none covered. */
+        val signAgreementPct: Double?,
+        /** Pearson corr(neighbor avg-R, realized R) over covered cases. Null if < 2 covered or zero variance. */
+        val neighborRVsRealizedCorr: Double?,
+        /** Fraction of queries with strong-adverse memory (>= MIN_NEIGHBORS_FOR_SIGNAL neighbors, avg-R <= ADVERSE_AVG_R). */
+        val badMemoryWarnRatePct: Double,
+        /** Mean(agreeing-provider confidence − neighbor empirical win-rate) over covered cases; + = overconfident. Null if none. */
+        val calibrationGap: Double?,
+    )
+
+    private data class Queried(val lookup: MemoryLookup, val realizedR: Double, val avgConfidence: Double?)
+    private data class Covered(val aggregate: ExperienceAggregate, val realizedR: Double, val avgConfidence: Double?)
+
+    fun memoryCoverage(scored: List<ScoredCase>): MemoryCoverage? {
+        // (lookup, realizedR, agreeing-provider confidence) for every case that ran a memory query.
+        val queried = scored.mapNotNull { sc ->
+            val lk = sc.memoryLookup ?: return@mapNotNull null
+            Queried(lk, sc.realizedR, sc.features[FeatureKey.AVG_CONFIDENCE])
+        }
+        if (queried.isEmpty()) return null
+        // covered = queries whose memory has >= 1 neighbor (aggregate present).
+        val covered = queried.mapNotNull { q -> q.lookup.aggregate?.let { Covered(it, q.realizedR, q.avgConfidence) } }
+
+        // Does neighbor avg-R track the realized R (sign + correlation) over the covered cases?
+        val pairs = covered.map { it.aggregate.avgR to it.realizedR }
+        val signAgreementPct = if (pairs.isNotEmpty()) {
+            pairs.count { (nr, rr) -> sgn(nr) == sgn(rr) }.toDouble() / pairs.size * 100.0
+        } else {
+            null
+        }
+        // Provider agreeing-confidence vs the memory's empirical win-rate (the overconfidence axis).
+        val calib = covered.mapNotNull { c -> c.avgConfidence?.let { it - c.aggregate.winRate } }
+        val badWarn = covered.count { it.aggregate.neighborCount >= MIN_NEIGHBORS_FOR_SIGNAL && it.aggregate.avgR <= ADVERSE_AVG_R }
+
+        return MemoryCoverage(
+            queries = queried.size,
+            queriesWithAnyNeighbor = covered.size,
+            queriesWithMinNeighbors = queried.count { (it.lookup.aggregate?.neighborCount ?: 0) >= MIN_NEIGHBORS_FOR_SIGNAL },
+            coveragePct = covered.size.toDouble() / queried.size * 100.0,
+            avgNeighbors = queried.map { it.lookup.neighbors.size.toDouble() }.average(),
+            totalEligible = queried.sumOf { it.lookup.eligibleCount },
+            excludedByFutureClose = queried.sumOf { it.lookup.excludedByFutureClose },
+            excludedByFutureCreated = queried.sumOf { it.lookup.excludedByFutureCreated },
+            excludedTooFewFeatures = queried.sumOf { it.lookup.excludedTooFewFeatures },
+            signAgreementPct = signAgreementPct,
+            neighborRVsRealizedCorr = pearson(pairs.map { it.first }, pairs.map { it.second }),
+            badMemoryWarnRatePct = badWarn.toDouble() / queried.size * 100.0,
+            calibrationGap = if (calib.isNotEmpty()) calib.average() else null,
+        )
+    }
+
+    private fun sgn(v: Double): Int = when {
+        v > 0.0 -> 1
+        v < 0.0 -> -1
+        else -> 0
+    }
+
+    /** Pearson correlation; null if fewer than 2 points or either series has zero variance. */
+    private fun pearson(xs: List<Double>, ys: List<Double>): Double? {
+        if (xs.size < 2) return null
+        val mx = xs.average()
+        val my = ys.average()
+        var sxy = 0.0
+        var sxx = 0.0
+        var syy = 0.0
+        for (i in xs.indices) {
+            val dx = xs[i] - mx
+            val dy = ys[i] - my
+            sxy += dx * dy
+            sxx += dx * dx
+            syy += dy * dy
+        }
+        if (sxx <= 0.0 || syy <= 0.0) return null
+        return sxy / sqrt(sxx * syy)
     }
 }

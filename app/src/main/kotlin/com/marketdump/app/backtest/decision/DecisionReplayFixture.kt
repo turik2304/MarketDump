@@ -87,6 +87,19 @@ data class ReplayOutcome(
     @SerialName("pnl_percent") val pnlPercent: Double,
     @SerialName("duration_seconds") val durationSeconds: Long = 0,
     @SerialName("exit_time_utc") val exitTimeUtc: String? = null,
+    /**
+     * Epoch-millis of the exchange CLOSE (UTC). With [outcomeCreatedAtMs] this forms the DUAL no-lookahead
+     * cutoff for RAG-memory retrieval: a past trade is a visible "memory" for a candidate only if BOTH
+     * predate the candidate's entry. NULLABLE so a legacy fixture predating this field reads as null — the
+     * memory policy then REFUSES to run (fail-loud) rather than silently retrieving with unknown timing.
+     */
+    @SerialName("exit_time_ms") val exitTimeMs: Long? = null,
+    /**
+     * Epoch-millis when the bot's reconciler RECORDED this outcome (UTC) — the KNOWLEDGE time, which can lag
+     * [exitTimeMs]. Required (with it) so a replay never "knows" an outcome before the live bot reconciled it.
+     * NULLABLE for legacy fixtures; the memory policy refuses to run when it is missing.
+     */
+    @SerialName("outcome_created_at_ms") val outcomeCreatedAtMs: Long? = null,
     @SerialName("max_drawdown_percent") val maxDrawdownPercent: Double? = null,
     @SerialName("max_profit_percent") val maxProfitPercent: Double? = null,
 )

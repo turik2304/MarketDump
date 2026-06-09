@@ -87,6 +87,26 @@ interface ReplayPolicy {
     fun decide(features: ReplayFeatureSet, votes: ProviderVotes): ReplayAction
 }
 
+/**
+ * Memory-aware policy seam (RAG Increment 1): like [ReplayPolicy] but additionally handed the as-of
+ * [MemoryLookup] — the candidate's OWN past same-direction outcomes on similar market structure, retrieved
+ * under a strict dual no-lookahead cutoff (see [ExperienceMemoryIndex]). It still receives NO realized outcome
+ * for the CURRENT trade (oracle-safe); the memory holds only PAST closed outcomes predating this entry. A
+ * future RAG-shadow consumer implements this same seam.
+ */
+interface ReplayMemoryPolicy {
+    val name: String
+
+    /**
+     * true ⇒ this policy NEVER vetoes (it exists only to surface retrieval/calibration metrics), so the report
+     * SUPPRESSES the subtractive paired Δnet-R gate — a report-only run must not read as an economic gate.
+     * false ⇒ the policy can veto and is scored through the same paired gate as the entry filters.
+     */
+    val reportOnly: Boolean
+
+    fun decide(features: ReplayFeatureSet, votes: ProviderVotes, memory: MemoryLookup): ReplayAction
+}
+
 /** Numeric comparators for [ThresholdFilter]. */
 enum class Comparator(val token: String, val symbol: String) {
     LT("lt", "<"), LE("le", "<="), GT("gt", ">"), GE("ge", ">=");
@@ -171,15 +191,30 @@ class MinAvgConfidenceFilter(val threshold: Double = 0.58) : ReplayPolicy {
     }
 }
 
-/** Resolves a CLI `--filter=` spec to a [ReplayPolicy]. */
+/** Resolves a CLI `--filter=` spec to a [ReplayPolicy] (standard) or a [ReplayMemoryPolicy] (RAG memory). */
 object FilterRegistry {
-    fun parse(spec: String): ReplayPolicy = when {
-        spec == "erchop" -> ErChoppinessFilter()
-        spec == "minconf" -> MinAvgConfidenceFilter()
-        spec.startsWith("minconf:") -> MinAvgConfidenceFilter(
-            spec.substringAfter(":").toDoubleOrNull()
-                ?: throw IllegalArgumentException("minconf threshold must be a number, got '${spec.substringAfter(":")}'"),
-        )
-        else -> ThresholdFilter.parse(spec)
+    fun parse(spec: String): ReplayPolicy {
+        require(!isMemory(spec)) {
+            "'$spec' is a memory policy — resolve it via parseMemory() (the ReplayMemoryPolicy run path), not parse()"
+        }
+        return when {
+            spec == "erchop" -> ErChoppinessFilter()
+            spec == "minconf" -> MinAvgConfidenceFilter()
+            spec.startsWith("minconf:") -> MinAvgConfidenceFilter(
+                spec.substringAfter(":").toDoubleOrNull()
+                    ?: throw IllegalArgumentException("minconf threshold must be a number, got '${spec.substringAfter(":")}'"),
+            )
+            else -> ThresholdFilter.parse(spec)
+        }
+    }
+
+    /** True for the memory-aware policies, which run through the [ReplayMemoryPolicy] path, not [parse]. */
+    fun isMemory(spec: String): Boolean = spec == "ragmemory" || spec == "ragmemory-veto"
+
+    /** Resolve a memory-policy spec (caller checks [isMemory] first). */
+    fun parseMemory(spec: String): ReplayMemoryPolicy = when (spec) {
+        "ragmemory" -> RagMemoryPolicy(veto = false)
+        "ragmemory-veto" -> RagMemoryPolicy(veto = true)
+        else -> throw IllegalArgumentException("not a memory filter: '$spec' (expected ragmemory | ragmemory-veto)")
     }
 }

@@ -20,7 +20,7 @@
         {"provider": "anthropic", "model_id": "claude", "confidence_score": 0.62, "signal_direction": "LONG", "signal_confidence": 0.60},
         {"provider": "openai", "model_id": "gpt", "confidence_score": 0.58, "signal_direction": "LONG", "signal_confidence": 0.55}
       ],
-      "outcome": {"exit_reason": "TAKE_PROFIT", "pnl_percent": 2.5, "duration_seconds": 3600, "exit_time_utc": "2026-06-02T15:00:00Z", "max_drawdown_percent": 0.5, "max_profit_percent": 2.6}
+      "outcome": {"exit_reason": "TAKE_PROFIT", "pnl_percent": 2.5, "duration_seconds": 3600, "exit_time_utc": "2026-06-02T15:00:00Z", "exit_time_ms": 1780758000000, "outcome_created_at_ms": 1780758060000, "max_drawdown_percent": 0.5, "max_profit_percent": 2.6}
     },
     {
       "decision_id": "dec-short-1",
@@ -38,7 +38,7 @@
       "providers": [
         {"provider": "gemini", "model_id": "gem", "confidence_score": 0.72, "signal_direction": "SHORT", "signal_confidence": 0.70}
       ],
-      "outcome": {"exit_reason": "STOP_LOSS", "pnl_percent": -2.0, "duration_seconds": 7200}
+      "outcome": {"exit_reason": "STOP_LOSS", "pnl_percent": -2.0, "duration_seconds": 7200, "exit_time_ms": 1780876800000, "outcome_created_at_ms": 1780876860000}
     }
   ]
 }

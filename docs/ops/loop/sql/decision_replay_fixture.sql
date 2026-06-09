@@ -75,6 +75,10 @@ FROM (
       'pnl_percent', o.pnl_percent,
       'duration_seconds', o.duration_seconds,
       'exit_time_utc', to_char((o.closed_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      -- DUAL no-lookahead cutoff for RAG-memory retrieval: closed_at = exchange close; created_at = when the
+      -- reconciler RECORDED the outcome (knowledge time, can lag close). Both as absolute epoch-ms (UTC).
+      'exit_time_ms', (extract(epoch FROM (o.closed_at AT TIME ZONE 'UTC')) * 1000)::bigint,
+      'outcome_created_at_ms', (extract(epoch FROM (o.created_at AT TIME ZONE 'UTC')) * 1000)::bigint,
       'max_drawdown_percent', (o.payload->>'maxDrawdown')::float8,
       'max_profit_percent', (o.payload->>'maxProfit')::float8
     )
