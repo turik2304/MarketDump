@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "generated_at_utc": "2026-06-09T00:00:00Z",
+  "source_query": "synthetic (test fixture — NOT exported from prod)",
+  "cases": [
+    {
+      "decision_id": "dec-long-1",
+      "cycle_id": "cyc-1",
+      "symbol": "BTCUSDT",
+      "direction": "LONG",
+      "entry_time_utc": "2026-06-02T14:00:00Z",
+      "entry_time_ms": 1780754400000,
+      "entry_price": 100.0,
+      "stop_loss_price": 98.0,
+      "target_price": 104.0,
+      "position_size_percent": 5.0,
+      "consensus_score": 1.0,
+      "risk_score": 0.0,
+      "providers": [
+        {"provider": "anthropic", "model_id": "claude", "confidence_score": 0.62, "signal_direction": "LONG", "signal_confidence": 0.60},
+        {"provider": "openai", "model_id": "gpt", "confidence_score": 0.58, "signal_direction": "LONG", "signal_confidence": 0.55}
+      ],
+      "outcome": {"exit_reason": "TAKE_PROFIT", "pnl_percent": 2.5, "duration_seconds": 3600, "exit_time_utc": "2026-06-02T15:00:00Z", "max_drawdown_percent": 0.5, "max_profit_percent": 2.6}
+    },
+    {
+      "decision_id": "dec-short-1",
+      "cycle_id": "cyc-2",
+      "symbol": "ETHUSDT",
+      "direction": "SHORT",
+      "entry_time_utc": "2026-06-03T10:00:00Z",
+      "entry_time_ms": 1780869600000,
+      "entry_price": 2000.0,
+      "stop_loss_price": 2040.0,
+      "target_price": 1920.0,
+      "position_size_percent": 5.0,
+      "consensus_score": 0.667,
+      "risk_score": 0.0,
+      "providers": [
+        {"provider": "gemini", "model_id": "gem", "confidence_score": 0.72, "signal_direction": "SHORT", "signal_confidence": 0.70}
+      ],
+      "outcome": {"exit_reason": "STOP_LOSS", "pnl_percent": -2.0, "duration_seconds": 7200}
+    }
+  ]
+}

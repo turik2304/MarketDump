@@ -1,0 +1,86 @@
+-- Offline decision-replay fixture exporter (READ-ONLY).
+--
+-- Emits ONE compact JSON object matching ReplayFixture
+-- (app/src/main/kotlin/com/marketdump/app/backtest/decision/DecisionReplayFixture.kt). One case per
+-- OPEN_LONG / OPEN_SHORT decision that HAS a realized outcome and a non-null source_cycle_id.
+--
+-- Run via scripts/export-decision-replay-fixture.sh, which pipes this through scripts/db-query.sh
+-- (forces `default_transaction_read_only = on`). This file NEVER writes; the replay harness reads only the
+-- exported local JSON, never the prod DB, at compute time (ADR-006 eval-only rail).
+--
+-- NOTE: decisions with a NULL source_cycle_id are EXCLUDED (the provider-vote join would be untrustworthy);
+-- they are simply absent from the fixture, so totalCases in the report reflects only included trades.
+\pset format unaligned
+\pset tuples_only on
+
+SELECT jsonb_build_object(
+  'schema_version', 1,
+  'generated_at_utc', to_char((now() AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+  'source_query', 'docs/ops/loop/sql/decision_replay_fixture.sql',
+  -- Honesty diagnostic: OPEN trades with a realized outcome but NO source_cycle_id are excluded below
+  -- (the provider join would be untrustworthy). Surfaced so the report can show what the fixture omitted.
+  'excluded_missing_cycle_id', (
+    SELECT count(*) FROM decisions d2 JOIN decision_outcomes o2 ON o2.decision_id = d2.id
+    WHERE d2.decision_type IN ('OPEN_LONG', 'OPEN_SHORT') AND d2.source_cycle_id IS NULL
+  ),
+  'cases', COALESCE(jsonb_agg(c ORDER BY (c->>'entry_time_ms')::bigint), '[]'::jsonb)
+)
+FROM (
+  SELECT jsonb_build_object(
+    'decision_id', d.id,
+    'cycle_id', d.source_cycle_id,
+    'symbol', d.symbol,
+    'direction', CASE d.decision_type WHEN 'OPEN_LONG' THEN 'LONG' WHEN 'OPEN_SHORT' THEN 'SHORT' END,
+    'entry_time_utc', to_char((d.timestamp AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+    -- AT TIME ZONE 'UTC' interprets the stored wall-clock (timestamp without tz, persisted as UTC) as UTC
+    -- so the epoch is absolute — matches scripts/erchop_precheck.py's calendar.timegm (parity).
+    'entry_time_ms', (extract(epoch FROM (d.timestamp AT TIME ZONE 'UTC')) * 1000)::bigint,
+    'entry_price', (d.payload->>'entryPrice')::float8,
+    'stop_loss_price', (d.payload->>'stopLossPrice')::float8,
+    'target_price', (d.payload->>'targetPrice')::float8,
+    'position_size_percent', (d.payload->>'positionSizePercent')::float8,
+    'consensus_score', (d.payload->>'consensusScore')::float8,
+    'risk_score', (d.payload->>'riskScore')::float8,
+    'providers', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object(
+        'provider', a.provider,
+        'model_id', a.model_id,
+        'confidence_score', a.confidence_score,
+        'signal_direction', sig.dir,
+        'signal_confidence', sig.conf
+      ) ORDER BY a.model_id)
+      FROM (
+        -- Latest analysis row per model FOR THIS SYMBOL in the cycle. cycle_id is shared across symbols
+        -- (a cycle analyzes BTC+ETH ⇒ ~6 rows), so DISTINCT ON (model_id) MUST be scoped by primary_symbol
+        -- or it could pick another symbol's row. NOTE: signal_direction/confidence below is the per-provider
+        -- DIRECTIONAL signal scoped to the symbol — an APPROXIMATION of the live ProviderVoteResolver (it
+        -- does NOT replicate its NEUTRAL-tie counting); the replay's vote features are documented as such.
+        SELECT DISTINCT ON (ar.model_id) ar.model_id, ar.provider, ar.confidence_score, ar.payload
+        FROM analysis_results ar
+        WHERE ar.cycle_id = d.source_cycle_id
+          AND (ar.primary_symbol = d.symbol OR ar.primary_symbol IS NULL)
+        ORDER BY ar.model_id, (ar.primary_symbol = d.symbol) DESC NULLS LAST, ar.timestamp DESC
+      ) a
+      LEFT JOIN LATERAL (
+        -- The provider's strongest directional signal for THIS symbol (null if it abstained).
+        SELECT s->>'direction' AS dir, (s->>'confidence')::float8 AS conf
+        FROM jsonb_array_elements(COALESCE(a.payload->'signals', '[]'::jsonb)) s
+        WHERE s->>'symbol' = d.symbol AND s->>'direction' IN ('LONG','SHORT')
+        ORDER BY (s->>'confidence')::float8 DESC NULLS LAST
+        LIMIT 1
+      ) sig ON true
+    ), '[]'::jsonb),
+    'outcome', jsonb_build_object(
+      'exit_reason', o.exit_reason,
+      'pnl_percent', o.pnl_percent,
+      'duration_seconds', o.duration_seconds,
+      'exit_time_utc', to_char((o.closed_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'max_drawdown_percent', (o.payload->>'maxDrawdown')::float8,
+      'max_profit_percent', (o.payload->>'maxProfit')::float8
+    )
+  ) AS c
+  FROM decisions d
+  JOIN decision_outcomes o ON o.decision_id = d.id
+  WHERE d.decision_type IN ('OPEN_LONG','OPEN_SHORT')
+    AND d.source_cycle_id IS NOT NULL
+) sub;

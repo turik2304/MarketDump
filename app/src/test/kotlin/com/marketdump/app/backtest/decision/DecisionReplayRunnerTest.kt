@@ -1,0 +1,179 @@
+package com.marketdump.app.backtest.decision
+
+import com.marketdump.core.api.KlineProvider
+import com.marketdump.core.model.DataSource
+import com.marketdump.core.model.MarketEvent
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import kotlin.time.Instant
+
+class DecisionReplayRunnerTest {
+
+    private val h1 = 3_600_000L
+
+    private fun candle(
+        ms: Long,
+        close: Double,
+        high: Double = close + 0.5,
+        low: Double = close - 0.5,
+        confirmed: Boolean = true,
+        interval: String = "60",
+    ) = MarketEvent.CandleUpdate(
+        id = "c-$ms",
+        timestamp = Instant.fromEpochMilliseconds(ms),
+        source = DataSource.BYBIT,
+        symbol = "BTCUSDT",
+        interval = interval,
+        open = close,
+        high = high,
+        low = low,
+        close = close,
+        volume = 1.0,
+        confirmed = confirmed,
+    )
+
+    // ---- pure feature math (verbatim parity with scripts/erchop_precheck.py) ----
+
+    @Test
+    fun `efficiency ratio is 1 for a clean trend and near 0 for a zigzag`() {
+        val trend = (0..15).map { candle(it * h1, 100.0 + it) }
+        assertEquals(1.0, ReplayFeatures.efficiencyRatio(trend, 10)!!, 1e-9)
+        val zig = (0..15).map { candle(it * h1, if (it % 2 == 0) 100.0 else 101.0) }
+        assertTrue(ReplayFeatures.efficiencyRatio(zig, 10)!! < 0.2)
+    }
+
+    @Test
+    fun `choppiness is low for a clean trend and high for tight oscillation`() {
+        val trend = (0..15).map { candle(it * h1, 100.0 + it, high = 100.0 + it + 0.1, low = 100.0 + it - 0.1) }
+        assertTrue(ReplayFeatures.choppiness(trend, 14)!! < 40.0)
+        val osc = (0..15).map { val c = if (it % 2 == 0) 100.0 else 102.0; candle(it * h1, c, high = 102.0, low = 100.0) }
+        assertTrue(ReplayFeatures.choppiness(osc, 14)!! > 60.0)
+    }
+
+    @Test
+    fun `feature math returns null with too few candles`() {
+        val few = (0..4).map { candle(it * h1, 100.0 + it) }
+        assertNull(ReplayFeatures.efficiencyRatio(few, 10))
+        assertNull(ReplayFeatures.choppiness(few, 14))
+    }
+
+    @Test
+    fun `trend slope and range reconstruct from the window`() {
+        val up = (0..15).map { candle(it * h1, 100.0 + it, high = 100.0 + it + 0.2, low = 100.0 + it - 0.2) }
+        assertTrue(ReplayFeatures.trendSlopePercent(up, 14)!! > 0.0) // rising closes
+        assertTrue(ReplayFeatures.rangePercent(up, 14)!! > 0.0)
+        val down = (0..15).map { candle(it * h1, 130.0 - it, high = 130.0 - it + 0.2, low = 130.0 - it - 0.2) }
+        assertTrue(ReplayFeatures.trendSlopePercent(down, 14)!! < 0.0) // falling closes
+        val few = (0..2).map { candle(it * h1, 100.0) }
+        assertNull(ReplayFeatures.trendSlopePercent(few, 14))
+        assertNull(ReplayFeatures.rangePercent(few, 14))
+    }
+
+    // ---- lookahead safety ----
+
+    @Test
+    fun `usableAtEntry excludes the entry-closing candle, future candles, and unconfirmed`() {
+        val entry = 100 * h1
+        val candles = buildList {
+            for (k in 1..6) add(candle(entry - k * h1, 100.0)) // closes at entry-(k-1)*h1
+            add(candle(entry - h1, 100.0, confirmed = false)) // unconfirmed near entry
+            add(candle(entry + h1, 100.0)) // future
+        }
+        val usable = ReplayFeatures.usableAtEntry(candles, h1, entry)
+        assertTrue(usable.all { it.timestamp.toEpochMilliseconds() + h1 <= entry - 60_000L })
+        assertTrue(usable.all { it.confirmed })
+        // k=1 closes exactly at entry → excluded; k=2..6 included = 5.
+        assertEquals(5, usable.size)
+    }
+
+    // ---- subtractive scoring ----
+
+    private fun sc(pnl: Double, r: Double, action: ReplayAction, day: Long) = ReplayMetrics.ScoredCase(
+        ReplayCase(
+            decisionId = "d", cycleId = "c", symbol = "BTCUSDT", direction = "LONG",
+            entryTimeMs = 0, entryPrice = 100.0, stopLossPrice = 99.0, targetPrice = 103.0,
+            positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+            outcome = ReplayOutcome(exitReason = "X", pnlPercent = pnl),
+        ),
+        action, r, ReplayFeatureSet(emptyMap()), day,
+    )
+
+    @Test
+    fun `subtractive partition - vetoing a loser raises delta net-R and tracks retention`() {
+        val scored = listOf(
+            sc(2.0, 2.0, ReplayAction.TakeRecorded, 1),
+            sc(-1.0, -1.0, ReplayAction.TakeRecorded, 2),
+            sc(1.5, 1.5, ReplayAction.TakeRecorded, 3),
+            sc(-3.0, -3.0, ReplayAction.Veto("loser"), 4),
+        )
+        val r = ReplayMetrics.evaluate(scored)
+        assertEquals(4, r.baselineN)
+        assertEquals(3, r.retainedN)
+        assertEquals(1, r.vetoedN)
+        assertEquals(2.5, r.candidateNetR, 1e-9) // 2 - 1 + 1.5 + 0
+        assertEquals(-0.5, r.baselineNetR, 1e-9) // 2 - 1 + 1.5 - 3
+        assertEquals(3.0, r.deltaNetRTotal, 1e-9) // -(-3)
+        assertEquals(75.0, r.retentionPct, 1e-9)
+    }
+
+    @Test
+    fun `all-vetoed keeps nothing and fails the gate`() {
+        val r = ReplayMetrics.evaluate((1..4).map { sc(-1.0, -1.0, ReplayAction.Veto("x"), it.toLong()) })
+        assertEquals(0, r.retainedN)
+        assertEquals(0.0, r.candidateNetR, 1e-9)
+        assertEquals(0.0, r.retentionPct, 1e-9)
+        assertFalse(r.statisticalPass)
+    }
+
+    @Test
+    fun `eval-only result is never promotion- or live-eligible`() {
+        val r = ReplayMetrics.evaluate(listOf(sc(1.0, 1.0, ReplayAction.TakeRecorded, 1)))
+        assertFalse(r.promotionEligible)
+        assertFalse(r.liveEligible)
+    }
+
+    // ---- end-to-end through the runner with a fake provider (no network) ----
+
+    private class FakeKlineProvider(private val candles: List<MarketEvent.CandleUpdate>) : KlineProvider {
+        override suspend fun getKlines(
+            symbol: String,
+            interval: String,
+            limit: Int,
+            category: String,
+            startTimeMs: Long?,
+            endTimeMs: Long?,
+        ): List<MarketEvent.CandleUpdate> = candles
+    }
+
+    @Test
+    fun `runner end-to-end - zero-stop case is unscoreable, valid case is scored`() = runTest {
+        val entry = 100 * h1
+        val klines = (1..40).map { candle(entry - it * h1, 100.0 + it) } // ample pre-entry history
+        val runner = DecisionReplayRunner(FakeKlineProvider(klines))
+        val fixture = ReplayFixture(
+            schemaVersion = 1,
+            cases = listOf(
+                ReplayCase(
+                    decisionId = "ok", cycleId = "c1", symbol = "BTCUSDT", direction = "LONG",
+                    entryTimeMs = entry, entryPrice = 100.0, stopLossPrice = 98.0, targetPrice = 104.0,
+                    positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+                    outcome = ReplayOutcome(exitReason = "TAKE_PROFIT", pnlPercent = 2.0),
+                ),
+                ReplayCase(
+                    decisionId = "zerostop", cycleId = "c2", symbol = "BTCUSDT", direction = "LONG",
+                    entryTimeMs = entry, entryPrice = 100.0, stopLossPrice = 100.0, targetPrice = 104.0,
+                    positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+                    outcome = ReplayOutcome(exitReason = "X", pnlPercent = 1.0),
+                ),
+            ),
+        )
+        val report = runner.run(fixture, ErChoppinessFilter(), "no discrimination expected")
+        assertEquals(1, report.zeroStopUnscoreable)
+        assertEquals(1, report.result.baselineN) // only the valid case is scoreable
+        assertEquals("no discrimination expected", report.prediction)
+    }
+}

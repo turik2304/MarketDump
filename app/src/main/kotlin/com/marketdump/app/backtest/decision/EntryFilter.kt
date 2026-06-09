@@ -1,0 +1,185 @@
+package com.marketdump.app.backtest.decision
+
+import com.marketdump.core.model.SignalDirection
+
+/**
+ * Provenance of a feature. ENTRY_ONLY is the only legal origin in this harness: every [FeatureKey] is
+ * reconstructable from data available AT the decision instant, so a candidate filter can never key off
+ * the realized outcome (oracle-safety). An OUTCOME origin deliberately does not exist.
+ */
+enum class FeatureOrigin { ENTRY_ONLY }
+
+/**
+ * The hardcoded allow-list of features a [ReplayPolicy] may read. Every key is [FeatureOrigin.ENTRY_ONLY]
+ * by construction. The filter parser ([FilterRegistry]) rejects any key not in this enum — so a malformed
+ * fixture cannot smuggle `pnl_percent` / `exit_reason` into the filterable feature space.
+ *
+ * FIDELITY SCOPE (eval-only): these are HARNESS-RECONSTRUCTED entry-time features for testing whether a
+ * NEW candidate filter would discriminate — deterministic and lookahead-safe, but self-defined. Only the
+ * CI/ER features are validated bit-for-bit against an external baseline (`scripts/erchop_precheck.py`). The
+ * vote-derived and MarketStructure features are PROXIES — NOT guaranteed identical to the live
+ * `ProviderVoteResolver` / `AnalysisContextBuilder` values; do not use them to replay an EXISTING live gate
+ * without first reconciling against the live computation (or computing them in Kotlin via the real source).
+ */
+enum class FeatureKey(val origin: FeatureOrigin) {
+    /** Consensus score on the decision (entry-time, straight from the fixture). */
+    CONSENSUS_SCORE(FeatureOrigin.ENTRY_ONLY),
+    /**
+     * Mean confidence over providers whose directional signal matched the taken direction. A confidence
+     * PROXY — NOT the live ProviderVoteResolver vote (which counts LONG/SHORT signals per provider and ties
+     * to NEUTRAL); diverges only when a provider emits conflicting same-symbol signals.
+     */
+    AVG_CONFIDENCE(FeatureOrigin.ENTRY_ONLY),
+    /** Count of providers whose directional signal matched the taken direction (same proxy caveat as AVG_CONFIDENCE). */
+    AGREEING_PROVIDERS(FeatureOrigin.ENTRY_ONLY),
+    /** Choppiness Index (period 14) on 1h, reconstructed lookahead-safe from public klines (parity-validated). */
+    CI_1H(FeatureOrigin.ENTRY_ONLY),
+    /** Kaufman Efficiency Ratio (period 10) on 1h (parity-validated vs erchop_precheck.py). */
+    ER_1H(FeatureOrigin.ENTRY_ONLY),
+    /** Choppiness Index (period 14) on 4h (parity-validated). */
+    CI_4H(FeatureOrigin.ENTRY_ONLY),
+    /** Kaufman Efficiency Ratio (period 10) on 4h (parity-validated). */
+    ER_4H(FeatureOrigin.ENTRY_ONLY),
+    /** Stdev of close-to-close returns (percent) over a fixed 14-candle 4h window (see FIDELITY SCOPE). */
+    VOLATILITY_PCT_4H(FeatureOrigin.ENTRY_ONLY),
+    /** Least-squares slope/candle as % of mean close, over a fixed 14-candle 4h window (NOT the live MarketStructure window). */
+    TREND_SLOPE_PCT_4H(FeatureOrigin.ENTRY_ONLY),
+    /** (maxHigh − minLow) / minLow as percent, over a fixed 14-candle 4h window (NOT the live MarketStructure window). */
+    RANGE_PCT_4H(FeatureOrigin.ENTRY_ONLY),
+    ;
+
+    companion object {
+        fun fromKey(key: String): FeatureKey? = entries.firstOrNull { it.name.equals(key, ignoreCase = true) }
+    }
+}
+
+/**
+ * Entry-time feature vector for one [ReplayCase]. A value is null when un-reconstructable (e.g. too few
+ * klines, or no agreeing providers). Filters MUST fail-open on null (never veto on missing data).
+ */
+data class ReplayFeatureSet(val values: Map<FeatureKey, Double?>) {
+    operator fun get(key: FeatureKey): Double? = values[key]
+}
+
+/** Provider votes for one case, handed to the policy alongside the feature set (entry-time only). */
+data class ProviderVotes(val rows: List<ProviderRow>)
+
+/**
+ * What a policy decides for a historical taken trade.
+ * - [TakeRecorded]: keep the trade (its realized outcome stands).
+ * - [Veto]: the candidate filter would have removed this trade (scored as 0R — opportunity cost).
+ * - [DirectionChange]: the candidate would have flipped direction — UNSCOREABLE from a realized long/short
+ *   outcome (a future public-kline counterfactual scorer is required), so it is excluded from paired stats.
+ */
+sealed interface ReplayAction {
+    data object TakeRecorded : ReplayAction
+    data class Veto(val reason: String) : ReplayAction
+    data class DirectionChange(val direction: SignalDirection) : ReplayAction
+}
+
+/**
+ * The seam. Entry filters implement this; a future RAG-shadow consumer implements the SAME interface
+ * (it would emit [ReplayAction.DirectionChange]). The policy receives ONLY entry-time features + votes,
+ * never the outcome.
+ */
+interface ReplayPolicy {
+    val name: String
+    fun decide(features: ReplayFeatureSet, votes: ProviderVotes): ReplayAction
+}
+
+/** Numeric comparators for [ThresholdFilter]. */
+enum class Comparator(val token: String, val symbol: String) {
+    LT("lt", "<"), LE("le", "<="), GT("gt", ">"), GE("ge", ">=");
+
+    fun test(value: Double, threshold: Double): Boolean = when (this) {
+        LT -> value < threshold
+        LE -> value <= threshold
+        GT -> value > threshold
+        GE -> value >= threshold
+    }
+
+    companion object {
+        fun fromToken(t: String): Comparator? = entries.firstOrNull { it.token.equals(t, ignoreCase = true) }
+    }
+}
+
+/**
+ * Generic single-feature numeric predicate: VETO when `feature <cmp> threshold` holds. Fails OPEN when the
+ * feature is null (missing data never vetoes). Only ENTRY_ONLY catalog keys are constructable.
+ */
+class ThresholdFilter(
+    val key: FeatureKey,
+    val cmp: Comparator,
+    val threshold: Double,
+) : ReplayPolicy {
+    override val name: String = "${key.name.lowercase()}:${cmp.token}:$threshold"
+
+    override fun decide(features: ReplayFeatureSet, votes: ProviderVotes): ReplayAction {
+        val v = features[key] ?: return ReplayAction.TakeRecorded // fail-open on missing data
+        return if (cmp.test(v, threshold)) ReplayAction.Veto("$name (value=$v)") else ReplayAction.TakeRecorded
+    }
+
+    companion object {
+        /** Parse "KEY:OP:THRESHOLD" (e.g. "ci_1h:gt:61.8"). Throws on an unknown key/op or bad number. */
+        fun parse(spec: String): ThresholdFilter {
+            val parts = spec.split(":")
+            require(parts.size == 3) { "filter spec must be KEY:OP:THRESHOLD, got '$spec'" }
+            val key = FeatureKey.fromKey(parts[0])
+                ?: throw IllegalArgumentException("unknown feature key '${parts[0]}'. Allowed: ${FeatureKey.entries.joinToString { it.name.lowercase() }}")
+            val cmp = Comparator.fromToken(parts[1])
+                ?: throw IllegalArgumentException("unknown comparator '${parts[1]}'. Allowed: ${Comparator.entries.joinToString { it.token }}")
+            val threshold = parts[2].toDoubleOrNull()
+                ?: throw IllegalArgumentException("threshold must be a number, got '${parts[2]}'")
+            return ThresholdFilter(key, cmp, threshold)
+        }
+    }
+}
+
+/**
+ * Reproduces the 2026-06-09 ER/Choppiness pre-check (`scripts/erchop_precheck.py`): VETO a trade whose
+ * 1h entry context looked choppy — `CI_1H > 61.8` OR `ER_1H < 0.30` (each guarded so a null feature does
+ * not contribute a veto). Built-in because the rule is compound (OR), which [ThresholdFilter] cannot
+ * express. CI/ER are PASSIVE example features — the gate was rejected; this exists for the parity check,
+ * not to be re-tuned on the same cohort.
+ */
+class ErChoppinessFilter(
+    val ciThreshold: Double = 61.8,
+    val erThreshold: Double = 0.30,
+) : ReplayPolicy {
+    override val name: String = "erchop(ci>$ciThreshold OR er<$erThreshold, 1h)"
+
+    override fun decide(features: ReplayFeatureSet, votes: ProviderVotes): ReplayAction {
+        val ci = features[FeatureKey.CI_1H]
+        val er = features[FeatureKey.ER_1H]
+        val choppyByCi = ci != null && ci > ciThreshold
+        val inefficientByEr = er != null && er < erThreshold
+        return if (choppyByCi || inefficientByEr) {
+            ReplayAction.Veto("erchop: ci_1h=$ci er_1h=$er")
+        } else {
+            ReplayAction.TakeRecorded
+        }
+    }
+}
+
+/** VETO a trade whose agreeing-provider average confidence is below [threshold]. */
+class MinAvgConfidenceFilter(val threshold: Double = 0.58) : ReplayPolicy {
+    override val name: String = "minconf:$threshold"
+
+    override fun decide(features: ReplayFeatureSet, votes: ProviderVotes): ReplayAction {
+        val c = features[FeatureKey.AVG_CONFIDENCE] ?: return ReplayAction.TakeRecorded
+        return if (c < threshold) ReplayAction.Veto("avg_confidence=$c < $threshold") else ReplayAction.TakeRecorded
+    }
+}
+
+/** Resolves a CLI `--filter=` spec to a [ReplayPolicy]. */
+object FilterRegistry {
+    fun parse(spec: String): ReplayPolicy = when {
+        spec == "erchop" -> ErChoppinessFilter()
+        spec == "minconf" -> MinAvgConfidenceFilter()
+        spec.startsWith("minconf:") -> MinAvgConfidenceFilter(
+            spec.substringAfter(":").toDoubleOrNull()
+                ?: throw IllegalArgumentException("minconf threshold must be a number, got '${spec.substringAfter(":")}'"),
+        )
+        else -> ThresholdFilter.parse(spec)
+    }
+}

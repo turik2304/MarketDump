@@ -1,0 +1,42 @@
+package com.marketdump.app.backtest.decision
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DecisionReplayFixtureTest {
+
+    private fun load(name: String): String =
+        this::class.java.getResourceAsStream(name)!!.bufferedReader().readText()
+
+    @Test
+    fun `parses the synthetic fixture`() {
+        val fx = ReplayFixture.parse(load("/replay/synthetic-fixture.json"))
+        assertEquals(1, fx.schemaVersion)
+        assertEquals(2, fx.cases.size)
+        val long = fx.cases.first { it.decisionId == "dec-long-1" }
+        assertEquals("LONG", long.direction)
+        assertEquals(100.0, long.entryPrice)
+        assertEquals(2, long.providers.size)
+        assertEquals("TAKE_PROFIT", long.outcome.exitReason)
+        assertEquals(2.5, long.outcome.pnlPercent)
+        assertEquals("SHORT", fx.cases.first { it.decisionId == "dec-short-1" }.direction)
+    }
+
+    @Test
+    fun `ignores unknown keys so a future exporter superset does not break parsing`() {
+        val json = """
+            {"schema_version":1,"cases":[
+              {"decision_id":"d","cycle_id":"c","symbol":"BTCUSDT","direction":"LONG",
+               "entry_time_ms":1,"entry_price":100.0,"stop_loss_price":99.0,"target_price":103.0,
+               "position_size_percent":5.0,"consensus_score":1.0,"risk_score":0.0,"providers":[],
+               "future_unknown_column":"ignored",
+               "outcome":{"exit_reason":"TAKE_PROFIT","pnl_percent":1.0,"some_new_field":42}}
+            ]}
+        """.trimIndent()
+        val fx = ReplayFixture.parse(json)
+        assertEquals(1, fx.cases.size)
+        assertTrue(fx.cases[0].providers.isEmpty())
+        assertEquals(1.0, fx.cases[0].outcome.pnlPercent)
+    }
+}

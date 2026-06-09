@@ -69,3 +69,16 @@ tasks.register<JavaExec>("exitRatchetBacktest") {
     mainClass.set("com.marketdump.app.backtest.ratchet.ExitRatchetBacktestMainKt")
     classpath = sourceSets["main"].runtimeClasspath
 }
+
+// EVAL-ONLY offline decision-replay harness: replays historical TAKEN trades (from a LOCAL fixture exported
+// read-only via scripts/export-decision-replay-fixture.sh) against a candidate entry-filter, scoring a paired
+// baseline-vs-candidate result (subtractive Δnet-R + UTC-day block-bootstrap CI). PUBLIC klines only (for
+// lookahead-safe CI/ER reconstruction); NO DB at compute, no orders, no AppConfig change. Never §4.4-eligible.
+//   scripts/export-decision-replay-fixture.sh                                  # export the fixture first (read-only)
+//   ./gradlew :app:decisionReplay --args='--filter=erchop --prediction="no discrimination expected"'
+tasks.register<JavaExec>("decisionReplay") {
+    group = "verification"
+    description = "EVAL-ONLY offline decision-replay harness: paired baseline-vs-candidate entry-filter eval over a local fixture + public klines."
+    mainClass.set("com.marketdump.app.backtest.decision.DecisionReplayMainKt")
+    classpath = sourceSets["main"].runtimeClasspath
+}
