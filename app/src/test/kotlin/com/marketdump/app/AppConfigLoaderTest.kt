@@ -76,6 +76,48 @@ class AppConfigLoaderTest {
     }
 
     @Test
+    fun `orphan flat-grace defaults when env absent`() {
+        val cfg = AppConfigLoader.load(env = emptyMap(), sysProps = emptyMap())
+        assertEquals(10L, cfg.outcomeOrphanFlatGraceMinutes)
+    }
+
+    @Test
+    fun `orphan flat-grace applies from env`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_OUTCOME_ORPHAN_FLAT_GRACE_MINUTES" to "25"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(25L, cfg.outcomeOrphanFlatGraceMinutes)
+    }
+
+    @Test
+    fun `orphan flat-grace zero is accepted as the legacy kill-switch`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_OUTCOME_ORPHAN_FLAT_GRACE_MINUTES" to "0"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(0L, cfg.outcomeOrphanFlatGraceMinutes)
+    }
+
+    @Test
+    fun `orphan flat-grace malformed falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_OUTCOME_ORPHAN_FLAT_GRACE_MINUTES" to "soon"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.outcomeOrphanFlatGraceMinutes, cfg.outcomeOrphanFlatGraceMinutes)
+    }
+
+    @Test
+    fun `orphan flat-grace negative falls back to default`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_OUTCOME_ORPHAN_FLAT_GRACE_MINUTES" to "-5"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(AppConfig.DEFAULT.outcomeOrphanFlatGraceMinutes, cfg.outcomeOrphanFlatGraceMinutes)
+    }
+
+    @Test
     fun `env var takes precedence over sysprop`() {
         val cfg = AppConfigLoader.load(
             env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "25"),

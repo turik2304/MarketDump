@@ -204,6 +204,12 @@ object AppConfigLoader {
             ?.takeIf { it > 0.0 }
             ?: base.outcomeOrphanHours
 
+        // 0 is VALID here: it restores the legacy first-flat-tick orphan close (env kill-switch).
+        val outcomeOrphanFlatGraceMinutes = parsed("MARKETDUMP_OUTCOME_ORPHAN_FLAT_GRACE_MINUTES", "marketdump.outcomeOrphanFlatGraceMinutes")
+            ?.let { parseLong("outcomeOrphanFlatGraceMinutes", it, base.outcomeOrphanFlatGraceMinutes) }
+            ?.takeIf { it >= 0 }
+            ?: base.outcomeOrphanFlatGraceMinutes
+
         // C.P1: outcomePositionMatchGraceMinutes is retired — Bybit one-way position.createdTime is sticky, so the
         // openedAt-grace attribution match was dead code. Warn once if the retired knob is still set, then ignore.
         if (parsed("MARKETDUMP_OUTCOME_POSITION_MATCH_GRACE_MINUTES", "marketdump.outcomePositionMatchGraceMinutes") != null) {
@@ -430,6 +436,7 @@ object AppConfigLoader {
             maxWeeklyLossPercent = maxWeeklyLossPercent,
             cooldownMinutes = cooldownMinutes,
             outcomeOrphanHours = outcomeOrphanHours,
+            outcomeOrphanFlatGraceMinutes = outcomeOrphanFlatGraceMinutes,
             maxRiskPerTradePercent = maxRiskPerTradePercent,
             maxPositionSizePercent = maxPositionSizePercent,
             reversalConfidenceThreshold = reversalConfidenceThreshold,
@@ -491,7 +498,7 @@ object AppConfigLoader {
                 "weeklyLoss:${resolved.maxWeeklyLossPercent}/reversalConf:${resolved.reversalConfidenceThreshold}, " +
                 "exitAtr=${resolved.exitAtrEnabled}(int:${resolved.exitAtrInterval}/stopMult:${resolved.exitAtrStopMultiplier}/rr:${resolved.exitRewardRiskRatio}/fallbackFixed:${resolved.exitAtrFallbackToFixed}), " +
                 "antiWhipsaw=${resolved.antiWhipsawEnabled}(stops:${resolved.antiWhipsawStopCountThreshold}/lookback:${resolved.antiWhipsawLookbackCycles}c/cooldown:${resolved.antiWhipsawCooldownCycles}c), " +
-                "orphan=${resolved.outcomeOrphanHours}h, " +
+                "orphan=${resolved.outcomeOrphanHours}h/flatGrace=${resolved.outcomeOrphanFlatGraceMinutes}m, " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
                 "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +

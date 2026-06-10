@@ -28,6 +28,7 @@ object EventType {
     const val ORPHAN_CLOSED = "ORPHAN_CLOSED" // legacy (pre-C.P0′ fabricated 0-PnL orphan); kept for historical rows
     const val ORPHAN_STILL_OPEN = "ORPHAN_STILL_OPEN" // past orphan window but still OPEN on exchange — not closed, no outcome
     const val ORPHAN_MARKED_CLOSED_NO_OUTCOME = "ORPHAN_MARKED_CLOSED_NO_OUTCOME" // no close + no live position — closed with no fabricated outcome
+    const val ORPHAN_FLAT_GRACE_DEFERRED = "ORPHAN_FLAT_GRACE_DEFERRED" // flat+unmatched past the orphan window — terminal close deferred while closed-pnl may still surface
 
     // --- NonActionScoringWorker (B.P0′ — counterfactual scoring / OPE-lite) ---
     const val NONACTION_OPE_SUMMARY = "NONACTION_OPE_SUMMARY"   // per-cycle aggregate of rejected-trade value under the exit policy

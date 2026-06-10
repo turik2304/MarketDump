@@ -1,9 +1,12 @@
 package com.marketdump.app
 
+import com.marketdump.app.logging.RecentEventRingBuffer
+import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.DecisionOutcomeRepository
 import com.marketdump.core.api.DecisionRepository
 import com.marketdump.core.api.MarketEventRepository
 import com.marketdump.core.api.RiskManager
+import com.marketdump.core.api.TelemetryEventRepository
 import com.marketdump.core.api.TradeExecutor
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.ClosedTrade
@@ -27,6 +30,14 @@ import com.marketdump.core.model.TimeHorizon
 import com.marketdump.core.model.TradeAction
 import com.marketdump.core.model.TradingDecision
 import com.marketdump.core.model.TradingMode
+import com.marketdump.core.model.telemetry.EventType
+import com.marketdump.core.model.telemetry.Severity
+import com.marketdump.core.model.telemetry.TelemetryEvent
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -42,11 +53,12 @@ import kotlin.time.Instant
 class OutcomeReconciliationWorkerTest {
 
     private class FakeTradeExecutor(
-        val positions: List<Position> = emptyList(),
+        // var: multi-tick grace tests mutate exchange state between cycles on ONE worker instance.
+        var positions: List<Position> = emptyList(),
         val balanceUsd: Double = 10_000.0,
-        val closedTrades: Map<String, List<ClosedTrade>> = emptyMap(),
+        var closedTrades: Map<String, List<ClosedTrade>> = emptyMap(),
         val positionsReadFails: Boolean = false,
-        val closedReadFails: Boolean = false,
+        var closedReadFails: Boolean = false,
     ) : TradeExecutor {
         override suspend fun openPosition(decision: TradingDecision): ExecutionResult =
             ExecutionResult(status = ExecutionStatus.ACCEPTED)
@@ -172,6 +184,21 @@ class OutcomeReconciliationWorkerTest {
         override suspend fun setCooldown(symbol: String) = Unit
     }
 
+    private class CapturingTelemetryRepo : TelemetryEventRepository {
+        val saved = CopyOnWriteArrayList<TelemetryEvent>()
+        override suspend fun save(event: TelemetryEvent) {
+            saved += event
+        }
+        override suspend fun findRecent(
+            since: Instant,
+            severity: Severity?,
+            worker: String?,
+            eventType: String?,
+            limit: Int,
+        ): List<TelemetryEvent> = emptyList()
+        override suspend fun deleteOlderThan(cutoff: Instant, severityAtMost: Severity?): Int = 0
+    }
+
     private fun openLong(
         id: String = "d1",
         symbol: String = "BTCUSDT",
@@ -263,7 +290,12 @@ class OutcomeReconciliationWorkerTest {
         eventRepo: MarketEventRepository = FakeMarketEventRepo(),
         risk: RiskManager = RecordingRiskManager(),
         config: AppConfig = AppConfig(outcomeOrphanHours = 6.0),
-    ) = OutcomeReconciliationWorker(config, executor, decisionRepo, outcomeRepo, eventRepo, risk)
+        telemetry: TelemetryEventLogger? = null,
+        now: () -> Instant = { Clock.System.now() },
+    ) = OutcomeReconciliationWorker(
+        config, executor, decisionRepo, outcomeRepo, eventRepo, risk,
+        telemetry = telemetry, nowProvider = now,
+    )
 
     @Test
     fun `closed SHORT records outcome even though closed-pnl side is the closing side (Buy maps to LONG)`() = runTest {
@@ -483,16 +515,209 @@ class OutcomeReconciliationWorkerTest {
     }
 
     @Test
-    fun `true orphan (no live position, no closed trade) is marked closed with NO outcome`() = runTest {
-        // C.P0′: a fabricated 0-PnL UNKNOWN outcome poisons calibration. A true orphan is closed with no row.
-        val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
+    fun `true orphan defers on the first flat tick and is closed with NO outcome after the grace`() = runTest {
+        // C.P0′ + flat-grace: a true orphan is still closed with no fabricated row — but never on the FIRST
+        // flat tick (the 2026-06-10 race: Bybit surfaces a fresh fill's closed-pnl seconds late). grace=4m
+        // with the default 2m interval (increment clamp 2×2m=4m) closes on the second confirmed tick.
+        var fakeNow = Clock.System.now()
+        val oldDecision = openLong(timestamp = fakeNow - 7.hours)
         val repo = FakeDecisionRepo(listOf(oldDecision))
         val outcomes = FakeOutcomeRepo()
         val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList())) // no live position, no close
-        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
-               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        val w = worker(
+            executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+            config = AppConfig(outcomeOrphanHours = 6.0, outcomeOrphanFlatGraceMinutes = 4),
+            now = { fakeNow },
+        )
+        w.runCycleSafe()
+        assertTrue(repo.closedIds.isEmpty(), "the first flat tick must DEFER, not terminally close")
+        assertTrue(outcomes.saved.isEmpty())
+        fakeNow += 4.minutes
+        w.runCycleSafe()
         assertTrue(outcomes.saved.isEmpty(), "true orphan must NOT fabricate a 0-PnL outcome")
-        assertEquals(1, repo.closedIds.size, "but the decision is still marked closed")
+        assertEquals(listOf(oldDecision.id), repo.closedIds, "closed exactly once after the confirmed-flat grace")
+    }
+
+    @Test
+    fun `incident regression - closed-pnl surfacing one tick after flat is captured, not orphan-closed`() = runTest {
+        // 2026-06-10: both TPs filled ~1s before a reconcile tick; positions gone, closed-pnl rows not yet
+        // visible → the no-grace path terminally closed both decisions with NO outcome. With the grace:
+        // tick 1 defers; the row surfaces; tick 2 records the REAL outcome via the normal closed-pnl-first path.
+        var fakeNow = Clock.System.now()
+        val oldDecision = openShort(timestamp = fakeNow - 9.hours) // entry 100, SL 105, TP 90
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val risk = RecordingRiskManager()
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList())) // fill happened; row not yet visible
+        val w = worker(
+            executor = exec, decisionRepo = repo, outcomeRepo = outcomes, risk = risk,
+            config = AppConfig(outcomeOrphanHours = 6.0), now = { fakeNow },
+        )
+        w.runCycleSafe()
+        assertTrue(repo.closedIds.isEmpty(), "the flat+unmatched tick must defer")
+        assertTrue(outcomes.saved.isEmpty())
+        // Bybit surfaces the fill before the next tick.
+        exec.closedTrades = mapOf(
+            "BTCUSDT" to listOf(
+                closedTrade(
+                    side = SignalDirection.LONG, // closing a SHORT = Buy
+                    avgExitPrice = 90.1,
+                    closedPnlUsd = 40.0,
+                    createdTime = fakeNow - 1.minutes,
+                    updatedTime = fakeNow - 30.seconds,
+                ),
+            ),
+        )
+        fakeNow += 2.minutes
+        w.runCycleSafe()
+        assertEquals(1, outcomes.saved.size, "the late-surfacing close is captured via the normal path")
+        assertEquals(ExitReason.TAKE_PROFIT, outcomes.saved.single().exitReason)
+        assertEquals(listOf(oldDecision.id), repo.closedIds)
+        assertEquals(40.0, risk.recorded.single().pnlAbsolute)
+    }
+
+    @Test
+    fun `deferral telemetry fires once per episode and grace does not expire early`() = runTest {
+        val ring = RecentEventRingBuffer()
+        val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val telemetry = TelemetryEventLogger(CapturingTelemetryRepo(), telemetryScope, ring, module = "test")
+            var fakeNow = Clock.System.now()
+            val oldDecision = openLong(timestamp = fakeNow - 7.hours)
+            val repo = FakeDecisionRepo(listOf(oldDecision))
+            val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+            val w = worker(
+                executor = exec, decisionRepo = repo,
+                config = AppConfig(outcomeOrphanHours = 6.0, outcomeOrphanFlatGraceMinutes = 10),
+                telemetry = telemetry, now = { fakeNow },
+            )
+            w.runCycleSafe() // episode starts
+            fakeNow += 5.minutes
+            w.runCycleSafe() // within grace (increment clamped to 4m < 10m) — no close, no re-emit
+            assertTrue(repo.closedIds.isEmpty(), "still within the confirmed-flat grace")
+            // WARN events land in the ring buffer synchronously at emit time — no async drain needed.
+            assertEquals(
+                1,
+                ring.snapshot().count { it.eventType == EventType.ORPHAN_FLAT_GRACE_DEFERRED },
+                "deferral telemetry is once per grace episode, not per tick",
+            )
+        } finally {
+            telemetryScope.cancel()
+        }
+    }
+
+    @Test
+    fun `live position reappearing during grace resets the episode`() = runTest {
+        var fakeNow = Clock.System.now()
+        val oldDecision = openLong(timestamp = fakeNow - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+        val w = worker(
+            executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+            config = AppConfig(outcomeOrphanHours = 6.0, outcomeOrphanFlatGraceMinutes = 4),
+            now = { fakeNow },
+        )
+        w.runCycleSafe() // flat tick 1 — episode starts
+        exec.positions = listOf(livePosition(openedAt = oldDecision.timestamp + 5.seconds)) // same symbol+side back live
+        fakeNow += 2.minutes
+        w.runCycleSafe() // branch (3): live again → episode cleared
+        exec.positions = emptyList()
+        fakeNow += 10.minutes // wall time since tick 1 is far past the grace
+        w.runCycleSafe() // re-flat: NEW episode — must defer again, not close on stale state
+        assertTrue(repo.closedIds.isEmpty(), "a flicker resets the grace — the new episode defers")
+        fakeNow += 4.minutes
+        w.runCycleSafe()
+        assertEquals(1, repo.closedIds.size, "the new episode then expires normally")
+        assertTrue(outcomes.saved.isEmpty())
+    }
+
+    @Test
+    fun `a closed-pnl read outage during grace neither closes nor fast-forwards it`() = runTest {
+        var fakeNow = Clock.System.now()
+        val oldDecision = openLong(timestamp = fakeNow - 7.hours)
+        val repo = FakeDecisionRepo(listOf(oldDecision))
+        val outcomes = FakeOutcomeRepo()
+        val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+        val w = worker(
+            executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+            config = AppConfig(outcomeOrphanHours = 6.0, outcomeOrphanFlatGraceMinutes = 10),
+            now = { fakeNow },
+        )
+        w.runCycleSafe() // flat tick 1 — episode starts (confirmed 0m)
+        exec.closedReadFails = true
+        fakeNow += 20.minutes // a read outage longer than the whole grace
+        w.runCycleSafe() // failure defers and never reaches the orphan branch
+        assertTrue(repo.closedIds.isEmpty(), "a failed closed-pnl read must NOT orphan-close")
+        exec.closedReadFails = false
+        w.runCycleSafe() // first confirmed tick after the outage: increment clamped to 2× interval (4m) < 10m
+        assertTrue(repo.closedIds.isEmpty(), "an outage must not fast-forward the confirmed-flat grace")
+        repeat(2) { // 4 + 4 more confirmed minutes → 12m ≥ 10m
+            fakeNow += 4.minutes
+            w.runCycleSafe()
+        }
+        assertEquals(1, repo.closedIds.size, "closed once the CONFIRMED flat time reaches the grace")
+        assertTrue(outcomes.saved.isEmpty())
+    }
+
+    @Test
+    fun `pre-window flat decision is untouched by the grace machinery`() = runTest {
+        val ring = RecentEventRingBuffer()
+        val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val telemetry = TelemetryEventLogger(CapturingTelemetryRepo(), telemetryScope, ring, module = "test")
+            var fakeNow = Clock.System.now()
+            val youngDecision = openLong(timestamp = fakeNow - 4.hours) // flat+unmatched but inside the 6h window
+            val repo = FakeDecisionRepo(listOf(youngDecision))
+            val outcomes = FakeOutcomeRepo()
+            val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+            val w = worker(
+                executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+                config = AppConfig(outcomeOrphanHours = 6.0, outcomeOrphanFlatGraceMinutes = 4),
+                telemetry = telemetry, now = { fakeNow },
+            )
+            w.runCycleSafe()
+            fakeNow += 4.minutes
+            w.runCycleSafe() // would expire a grace episode if one had wrongly started pre-window
+            assertTrue(repo.closedIds.isEmpty(), "a pre-window decision must never be orphan-closed")
+            assertTrue(outcomes.saved.isEmpty())
+            assertEquals(
+                0,
+                ring.snapshot().count { it.eventType == EventType.ORPHAN_FLAT_GRACE_DEFERRED },
+                "no grace episode starts before the orphan window",
+            )
+        } finally {
+            telemetryScope.cancel()
+        }
+    }
+
+    @Test
+    fun `grace zero restores the legacy immediate orphan close`() = runTest {
+        val ring = RecentEventRingBuffer()
+        val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val telemetry = TelemetryEventLogger(CapturingTelemetryRepo(), telemetryScope, ring, module = "test")
+            val oldDecision = openLong(timestamp = Clock.System.now() - 7.hours)
+            val repo = FakeDecisionRepo(listOf(oldDecision))
+            val outcomes = FakeOutcomeRepo()
+            val exec = FakeTradeExecutor(closedTrades = mapOf("BTCUSDT" to emptyList()))
+            worker(
+                executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+                config = AppConfig(outcomeOrphanHours = 6.0, outcomeOrphanFlatGraceMinutes = 0),
+                telemetry = telemetry,
+            ).runCycleSafe()
+            assertEquals(1, repo.closedIds.size, "grace=0 (env kill-switch) closes on the first flat tick, like legacy")
+            assertTrue(outcomes.saved.isEmpty())
+            assertEquals(
+                0,
+                ring.snapshot().count { it.eventType == EventType.ORPHAN_FLAT_GRACE_DEFERRED },
+                "no deferral episode under the legacy kill-switch",
+            )
+            val closedEvent = ring.snapshot().single { it.eventType == EventType.ORPHAN_MARKED_CLOSED_NO_OUTCOME }
+            assertEquals("0", closedEvent.attrs["flatForMinutes"])
+        } finally {
+            telemetryScope.cancel()
+        }
     }
 
     @Test
@@ -537,11 +762,12 @@ class OutcomeReconciliationWorkerTest {
     }
 
     @Test
-    fun `opposite-side live position still marks a true orphan`() = runTest {
+    fun `opposite-side live position still marks a true orphan after the grace`() = runTest {
         // The guard is symbol AND side: a live OPPOSITE-side position (LONG while the decision was SHORT) is NOT
-        // this decision's position, so the short decision is still a genuine true orphan. Guards against a future
-        // accidental symbol-only guard.
-        val oldDecision = openShort(symbol = "ETHUSDT", timestamp = Clock.System.now() - 7.hours)
+        // this decision's position, so the short decision is still a genuine true orphan (closed after the
+        // flat-grace, like any branch-4 decision). Guards against a future accidental symbol-only guard.
+        var fakeNow = Clock.System.now()
+        val oldDecision = openShort(symbol = "ETHUSDT", timestamp = fakeNow - 7.hours)
         val repo = FakeDecisionRepo(listOf(oldDecision))
         val outcomes = FakeOutcomeRepo()
         val exec = FakeTradeExecutor(
@@ -550,8 +776,15 @@ class OutcomeReconciliationWorkerTest {
             ),
             closedTrades = mapOf("ETHUSDT" to emptyList()),
         )
-        worker(executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
-               config = AppConfig(outcomeOrphanHours = 6.0)).runCycleSafe()
+        val w = worker(
+            executor = exec, decisionRepo = repo, outcomeRepo = outcomes,
+            config = AppConfig(outcomeOrphanHours = 6.0, outcomeOrphanFlatGraceMinutes = 4),
+            now = { fakeNow },
+        )
+        w.runCycleSafe()
+        assertTrue(repo.closedIds.isEmpty(), "an opposite-side position does not shield, but tick 1 still defers")
+        fakeNow += 4.minutes
+        w.runCycleSafe()
         assertTrue(outcomes.saved.isEmpty(), "no fabricated outcome for a true orphan")
         assertEquals(1, repo.closedIds.size, "opposite-side live position is not this decision's — still a true orphan")
     }

@@ -52,9 +52,12 @@ private const val PRICE_MATCH_TOLERANCE = 0.003  // 0.3% — exitReason inferenc
  *        - Enrich maxDrawdown/maxProfit from stored `MarketEvent.PriceUpdate`s.
  *        - Save outcome, flip `is_open` on the decision, feed into RiskManager for rolling-loss
  *          fallback activation.
- *   4. Orphan guard: decisions older than [AppConfig.outcomeOrphanHours] with no matching
- *      closed-pnl row are closed as `UNKNOWN` — prevents the reconciler from looping on
- *      rejected orders or closed-pnl rows that never materialise.
+ *   4. Orphan guard: decisions older than [AppConfig.outcomeOrphanHours] with no matching closed-pnl
+ *      row AND no live position are closed with NO outcome — but only after the flat+unmatched state
+ *      has persisted for [AppConfig.outcomeOrphanFlatGraceMinutes] of CONFIRMED observation: Bybit
+ *      surfaces fresh closed-pnl rows seconds late, and a tick landing inside that lag dropped two
+ *      real TP outcomes on 2026-06-10. Still prevents looping on rejected orders / rows that never
+ *      materialise — they just take one grace period longer to give up on.
  *
  * Scope: one position per symbol-side, one outcome per Open decision, price-match-first
  * exitReason inference. Hedge mode and backfill of pre-existing stale rows are out of scope.
@@ -68,6 +71,8 @@ internal class OutcomeReconciliationWorker(
     private val riskManager: RiskManager,
     private val heartbeat: WorkerHeartbeatRegistry? = null,
     private val telemetry: TelemetryEventLogger? = null,
+    // Injectable clock so tests can drive the orphan window and the flat-grace deterministically.
+    private val nowProvider: () -> Instant = { Clock.System.now() },
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -151,11 +156,12 @@ internal class OutcomeReconciliationWorker(
         // Crash-recovery: if we previously saved the outcome but died before markClosed, finish the job
         // idempotently. Done first so an outcome row always reconciles the decision regardless of live state.
         if (decisionOutcomeRepo.findByDecisionId(decision.id) != null) {
+            graceByDecision.remove(decision.id)
             decisionRepo.markClosed(decision.id)
             return
         }
 
-        val now = Clock.System.now()
+        val now = nowProvider()
 
         // (1) CLOSED-PNL FIRST — the source of truth. A real close wins even if a newer same-side position is
         // live, so an older closed decision still gets its real outcome (not shielded by a re-open). A read
@@ -177,6 +183,8 @@ internal class OutcomeReconciliationWorker(
             // Reserve this closed-pnl row so a sibling same-symbol decision can't claim it this cycle (even if
             // we defer the write below). usedKeys is per-cycle, so a deferred decision is re-evaluated next cycle.
             usedClosedTradeKeys.add(closedTradeKey(match))
+            // A real close exists — the decision is no longer flat+unmatched, even if the write below defers.
+            graceByDecision.remove(decision.id)
             // Defer rather than persist portfolioEquityAtClose=0 when the balance read was unavailable.
             if (portfolioEquity <= 0.0) {
                 logger.warn { "Portfolio equity unavailable (<=0) — deferring outcome for ${decision.id} until balance reads cleanly" }
@@ -199,14 +207,78 @@ internal class OutcomeReconciliationWorker(
         if (liveSameSymbolSide != null) {
             // (3) LIVE ORPHAN — a live position of this symbol+side exists past the window but is NOT closed.
             // NEVER fabricate an outcome and NEVER close it; keep reconciling until it actually closes (then
-            // closed-pnl-first records the real outcome).
+            // closed-pnl-first records the real outcome). A reappearing position also ends any flat-grace
+            // episode — a later re-flat starts a fresh one.
+            graceByDecision.remove(decision.id)
             if (pastOrphanWindow) emitStillOpenOnce(decision)
             return
         }
 
-        // (4) TRUE ORPHAN — no closed-pnl record AND no live position of this symbol+side (both reads confirmed).
-        // Mark the decision closed but write NO outcome — a fabricated 0-PnL UNKNOWN row poisons calibration.
-        if (pastOrphanWindow) markOrphanClosedNoOutcome(decision)
+        // (4) TRUE ORPHAN candidate — no closed-pnl record AND no live position of this symbol+side (both
+        // reads confirmed). Mark closed with NO outcome (a fabricated 0-PnL row poisons calibration) — but
+        // only after the flat+unmatched state persists for the confirmed-flat grace: Bybit surfaces fresh
+        // closed-pnl rows seconds late, so the first flat tick after a real fill must DEFER (the decision
+        // stays open and closed-pnl-first above claims the row on a later tick).
+        if (pastOrphanWindow) handleFlatUnmatchedPastWindow(decision, now)
+    }
+
+    /**
+     * Flat-grace episode for a past-window branch-(4) decision: when it was FIRST seen flat+unmatched, when
+     * that was last CONFIRMED, and how much confirmed-flat time accumulated. Per-process (like
+     * [stillOpenLogged]) — a restart resets the episode, which only grants MORE grace, never less.
+     */
+    private data class GraceState(
+        val firstSeenFlatAt: Instant,
+        var lastConfirmedFlatAt: Instant,
+        var confirmedFlatMs: Long = 0L,
+    )
+
+    private val graceByDecision = HashMap<String, GraceState>()
+
+    /**
+     * (4) TRUE ORPHAN with confirmed-flat grace. Accumulates only time between CONFIRMED flat+unmatched
+     * observations, each increment clamped to 2× the reconcile interval — a read-failure outage or clock
+     * step can never fast-forward the grace into an instant terminal close. `graceMinutes=0` restores the
+     * legacy immediate close (env kill-switch).
+     */
+    private suspend fun handleFlatUnmatchedPastWindow(decision: TradingDecision, now: Instant) {
+        if (config.outcomeOrphanFlatGraceMinutes == 0L) {
+            markOrphanClosedNoOutcome(decision, flatForMs = 0L)
+            return
+        }
+        val state = graceByDecision[decision.id]
+        if (state == null) {
+            graceByDecision[decision.id] = GraceState(firstSeenFlatAt = now, lastConfirmedFlatAt = now)
+            emitFlatGraceDeferred(decision)
+            return
+        }
+        val incrementCapMs = 2 * config.outcomeReconciliationIntervalMinutes.minutes.inWholeMilliseconds
+        state.confirmedFlatMs += (now - state.lastConfirmedFlatAt).inWholeMilliseconds.coerceIn(0L, incrementCapMs)
+        state.lastConfirmedFlatAt = now
+        if (state.confirmedFlatMs >= config.outcomeOrphanFlatGraceMinutes.minutes.inWholeMilliseconds) {
+            markOrphanClosedNoOutcome(decision, flatForMs = state.confirmedFlatMs)
+        }
+    }
+
+    /** Emitted once per grace episode (episode start = map-entry creation), not per tick. */
+    private fun emitFlatGraceDeferred(decision: TradingDecision) {
+        logger.warn {
+            "Decision ${decision.id} (${decision.symbol}) is past the ${config.outcomeOrphanHours}h orphan " +
+                "window with no live position and no closed-pnl match — deferring terminal close for " +
+                "${config.outcomeOrphanFlatGraceMinutes}m of confirmed-flat grace (a fresh fill's closed-pnl " +
+                "row can take seconds to surface)."
+        }
+        telemetry?.event(
+            eventType = EventType.ORPHAN_FLAT_GRACE_DEFERRED,
+            severity = Severity.WARN,
+            message = "Flat+unmatched past the orphan window — terminal close deferred while closed-pnl may still surface",
+            attrs = mapOf(
+                "decisionId" to decision.id,
+                "symbol" to decision.symbol,
+                "orphanHours" to config.outcomeOrphanHours.toString(),
+                "graceMinutes" to config.outcomeOrphanFlatGraceMinutes.toString(),
+            ),
+        )
     }
 
     /**
@@ -348,10 +420,11 @@ internal class OutcomeReconciliationWorker(
      * DecisionOutcome — fabricating a 0-PnL UNKNOWN row poisons self-calibration and hides the real (unknown)
      * result. The decision simply has no outcome, which is honest.
      */
-    private suspend fun markOrphanClosedNoOutcome(decision: TradingDecision) {
+    private suspend fun markOrphanClosedNoOutcome(decision: TradingDecision, flatForMs: Long) {
         logger.warn {
             "Orphan decision ${decision.id} (${decision.symbol}) — no closed-pnl match and no live position " +
-                "after ${config.outcomeOrphanHours}h. Marking closed with NO outcome."
+                "after ${config.outcomeOrphanHours}h (flat for ${flatForMs / 60_000L}m of confirmed grace). " +
+                "Marking closed with NO outcome."
         }
         telemetry?.event(
             eventType = EventType.ORPHAN_MARKED_CLOSED_NO_OUTCOME,
@@ -361,10 +434,12 @@ internal class OutcomeReconciliationWorker(
                 "decisionId" to decision.id,
                 "symbol" to decision.symbol,
                 "orphanHours" to config.outcomeOrphanHours.toString(),
+                "flatForMinutes" to (flatForMs / 60_000L).toString(),
             ),
         )
         decisionRepo.markClosed(decision.id)
         stillOpenLogged.remove(decision.id)
+        graceByDecision.remove(decision.id)
     }
 
     private suspend fun inferExitReason(

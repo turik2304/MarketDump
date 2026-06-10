@@ -104,6 +104,10 @@ data class AppConfig(
     val outcomeReconciliationIntervalMinutes: Long = 2,
     val outcomeLookbackMinutesSlack: Long = 1,
     val outcomeOrphanHours: Double = 6.0,
+    // Confirmed-flat grace before a TRUE-ORPHAN terminal close: Bybit surfaces fresh closed-pnl rows
+    // seconds late, so closing on the FIRST flat tick can drop a real outcome (2026-06-10 incident).
+    // 0 = legacy immediate close (env kill-switch).
+    val outcomeOrphanFlatGraceMinutes: Long = 10,
     val reconcileDecisionsAfter: Instant? = null,
 
     // --- AI provider rollout (Phase 2b) ---
@@ -160,6 +164,9 @@ data class AppConfig(
 ) {
     init {
         require(outcomeOrphanHours > 0) { "outcomeOrphanHours must be > 0, was $outcomeOrphanHours" }
+        require(outcomeOrphanFlatGraceMinutes >= 0) {
+            "outcomeOrphanFlatGraceMinutes must be >= 0, was $outcomeOrphanFlatGraceMinutes"
+        }
         require(nonActionScoringIntervalMinutes > 0) { "nonActionScoringIntervalMinutes must be > 0, was $nonActionScoringIntervalMinutes" }
         require(nonActionScoringHorizonHours > 0) { "nonActionScoringHorizonHours must be > 0, was $nonActionScoringHorizonHours" }
         require(nonActionScoringMaxAgeHours >= nonActionScoringHorizonHours) {
