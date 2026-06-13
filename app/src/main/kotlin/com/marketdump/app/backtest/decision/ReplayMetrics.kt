@@ -129,12 +129,23 @@ internal object ReplayMetrics {
     /**
      * Paired Δ(candidate − baseline) per-trade R, bootstrapped by resampling UTC entry-DAYS (block
      * bootstrap → respects intra-day autocorrelation), deterministic via [BOOTSTRAP_SEED]. Returns the
-     * 2.5th-percentile lower bound of the bootstrapped MEAN ΔR.
+     * 2.5th-percentile lower bound of the bootstrapped MEAN ΔR. Delegates to [blockBootstrapLowerBound]
+     * (same seed/order ⇒ byte-identical to the pre-refactor result).
      */
-    fun pairedBootstrap(pairable: List<ScoredCase>): BootstrapCi {
-        if (pairable.isEmpty()) return BootstrapCi(0.0, 0.0, 0)
-        val meanDelta = pairable.sumOf { it.deltaR } / pairable.size
-        val byDay: Map<Long, List<Double>> = pairable.groupBy({ it.utcDay }, { it.deltaR })
+    fun pairedBootstrap(pairable: List<ScoredCase>): BootstrapCi =
+        blockBootstrapLowerBound(pairable.map { it.utcDay to it.deltaR })
+
+    /**
+     * Generic UTC-day block bootstrap over (utcDay, delta) pairs — the shared core for BOTH the subtractive
+     * paired gate ([pairedBootstrap]) and the horse-race paired arm deltas ([pairedArmDelta]). Groups deltas
+     * by UTC entry-day, resamples DAYS with replacement (B=[BOOTSTRAP_B], seed=[BOOTSTRAP_SEED]) so intra-day
+     * autocorrelation is respected, and returns the 2.5th-percentile lower bound of the bootstrapped mean.
+     * Deterministic.
+     */
+    fun blockBootstrapLowerBound(dayDeltas: List<Pair<Long, Double>>): BootstrapCi {
+        if (dayDeltas.isEmpty()) return BootstrapCi(0.0, 0.0, 0)
+        val meanDelta = dayDeltas.sumOf { it.second } / dayDeltas.size
+        val byDay: Map<Long, List<Double>> = dayDeltas.groupBy({ it.first }, { it.second })
         val days = byDay.keys.sorted()
         val rng = Random(BOOTSTRAP_SEED)
         val means = DoubleArray(BOOTSTRAP_B) {
@@ -151,7 +162,7 @@ internal object ReplayMetrics {
         }
         means.sort()
         val lower = means[(CI_LOWER_PCTL * BOOTSTRAP_B).toInt().coerceIn(0, BOOTSTRAP_B - 1)]
-        return BootstrapCi(lower, meanDelta, pairable.size)
+        return BootstrapCi(lower, meanDelta, dayDeltas.size)
     }
 
     /**
@@ -243,5 +254,108 @@ internal object ReplayMetrics {
         }
         if (sxx <= 0.0 || syy <= 0.0) return null
         return sxy / sqrt(sxx * syy)
+    }
+
+    // --- Horse-race (null-baseline) arm metrics (eval-only) ---
+    // The horse race is NOT subtractive: each arm GENERATES its own entry direction at the same timestamp and
+    // is simulated through the identical exit geometry + cost model, so we compare INDEPENDENT per-arm R series
+    // (and paired Δ between arms), not keep/veto over a single recorded outcome.
+
+    /**
+     * One arm's realized result at ONE entry; all arms share the same entry/exit geometry/cost, so only the
+     * direction varies. [r]/[netPnlPct] are null when the arm is unscoreable AT THIS ENTRY (e.g. B1 with a
+     * flat/None 4h slope) — such cases are excluded from THAT arm's summary and from any paired delta that
+     * involves it (Codex P2: per-comparison common set). [direction] is "LONG"/"SHORT"/null (kept as String
+     * so this pure metrics object stays free of core-model deps).
+     */
+    data class ArmTrade(
+        val decisionId: String,
+        val symbol: String,
+        val utcDay: Long,
+        val direction: String?,
+        val r: Double?,
+        val netPnlPct: Double?,
+        val win: Boolean,
+        val unresolved: Boolean,
+        val skippedReason: String?,
+    )
+
+    data class ArmSummary(
+        val armName: String,
+        val scoreableN: Int,
+        val skippedN: Int,
+        val wins: Int,
+        val winRatePct: Double,
+        val netR: Double,
+        val avgR: Double,
+        val pf: Double,
+        val unresolvedN: Int,
+    )
+
+    data class PairedDelta(
+        val armName: String,
+        val vsArmName: String,
+        val commonN: Int,
+        val uniqueUtcDays: Int,
+        val lowBlockN: Boolean,
+        val meanDeltaR: Double,
+        val ciLowerBound: Double,
+    )
+
+    /** Per-arm aggregate over its scoreable entries (PF on net pnl%, win-rate/avg-R on the R series). */
+    fun summarizeArm(armName: String, trades: List<ArmTrade>): ArmSummary {
+        val scoreable = trades.filter { it.r != null }
+        val pnls = scoreable.mapNotNull { it.netPnlPct }
+        val grossWin = pnls.filter { it > 0.0 }.sum()
+        val grossLoss = pnls.filter { it <= 0.0 }.sum() // <= 0
+        val pf = when {
+            grossLoss < 0.0 -> grossWin / -grossLoss
+            grossWin > 0.0 -> Double.POSITIVE_INFINITY
+            else -> 0.0
+        }
+        val wins = scoreable.count { it.win }
+        val netR = scoreable.sumOf { it.r ?: 0.0 }
+        return ArmSummary(
+            armName = armName,
+            scoreableN = scoreable.size,
+            skippedN = trades.size - scoreable.size,
+            wins = wins,
+            winRatePct = if (scoreable.isNotEmpty()) wins.toDouble() / scoreable.size * 100.0 else 0.0,
+            netR = netR,
+            avgR = if (scoreable.isNotEmpty()) netR / scoreable.size else 0.0,
+            pf = pf,
+            unresolvedN = scoreable.count { it.unresolved },
+        )
+    }
+
+    /**
+     * Paired Δ(champion − baseline) per-entry R over entries scoreable in BOTH arms (matched by decisionId),
+     * block-bootstrapped by UTC day. Each comparison keeps its OWN common set + lowBlockN (Codex P2): an entry
+     * unscoreable for one arm (e.g. B1 flat slope) is dropped from THIS comparison only, never from the other.
+     */
+    fun pairedArmDelta(
+        championName: String,
+        baselineName: String,
+        champion: List<ArmTrade>,
+        baseline: List<ArmTrade>,
+    ): PairedDelta {
+        val baseById = baseline.associateBy { it.decisionId }
+        val dayDeltas = champion.mapNotNull { c ->
+            val b = baseById[c.decisionId] ?: return@mapNotNull null
+            val cr = c.r ?: return@mapNotNull null
+            val br = b.r ?: return@mapNotNull null
+            c.utcDay to (cr - br)
+        }
+        val ci = blockBootstrapLowerBound(dayDeltas)
+        val uniqueDays = dayDeltas.map { it.first }.toSet().size
+        return PairedDelta(
+            armName = championName,
+            vsArmName = baselineName,
+            commonN = dayDeltas.size,
+            uniqueUtcDays = uniqueDays,
+            lowBlockN = uniqueDays < MIN_UNIQUE_DAYS,
+            meanDeltaR = ci.meanDelta,
+            ciLowerBound = ci.lowerBound,
+        )
     }
 }

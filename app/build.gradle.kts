@@ -70,15 +70,20 @@ tasks.register<JavaExec>("exitRatchetBacktest") {
     classpath = sourceSets["main"].runtimeClasspath
 }
 
-// EVAL-ONLY offline decision-replay harness: replays historical TAKEN trades (from a LOCAL fixture exported
-// read-only via scripts/export-decision-replay-fixture.sh) against a candidate entry-filter, scoring a paired
-// baseline-vs-candidate result (subtractive Δnet-R + UTC-day block-bootstrap CI). PUBLIC klines only (for
-// lookahead-safe CI/ER reconstruction); NO DB at compute, no orders, no AppConfig change. Never §4.4-eligible.
+// EVAL-ONLY offline decision-replay harness over a LOCAL fixture exported read-only via
+// scripts/export-decision-replay-fixture.sh. Two modes (PUBLIC klines only; NO DB at compute, no orders, no
+// AppConfig change; never §4.4-eligible):
+//   --mode=filter (default): replay TAKEN trades vs a candidate entry-filter (subtractive Δnet-R + UTC-day
+//                            block-bootstrap CI).
+//   --mode=horse-race:       null-baseline arms A(ai) vs B0(random) vs B1(4h-trend) — each takes its own
+//                            direction at the SAME entry, simulated through the IDENTICAL ATR exit + cost model,
+//                            reported per-arm + paired ΔR(A−B0)/ΔR(A−B1). Answers skill-vs-luck/beta.
 //   scripts/export-decision-replay-fixture.sh                                  # export the fixture first (read-only)
 //   ./gradlew :app:decisionReplay --args='--filter=erchop --prediction="no discrimination expected"'
+//   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
 tasks.register<JavaExec>("decisionReplay") {
     group = "verification"
-    description = "EVAL-ONLY offline decision-replay harness: paired baseline-vs-candidate entry-filter eval over a local fixture + public klines."
+    description = "EVAL-ONLY offline decision-replay: --mode=filter (paired entry-filter eval) or --mode=horse-race (A/B0/B1 null-baseline arms) over a local fixture + public klines."
     mainClass.set("com.marketdump.app.backtest.decision.DecisionReplayMainKt")
     classpath = sourceSets["main"].runtimeClasspath
 }

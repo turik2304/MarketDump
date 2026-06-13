@@ -18,20 +18,30 @@ import java.io.File
  * Required:
  *   --prediction="..."   pre-registered expectation (predict-before-measure; refuses to run without it)
  * Optional:
- *   --filter=<spec>      default "erchop"; also "minconf[:thr]", a generic "KEY:OP:THRESHOLD"
+ *   --mode=<filter|horse-race>  default "filter" (subtractive entry-filter replay). "horse-race" runs the
+ *                        null-baseline arms A(ai) vs B0(random) vs B1(4h-trend): each arm takes its own
+ *                        direction at the SAME entry, simulated through the IDENTICAL ATR exit + cost model,
+ *                        reported per-arm + paired ΔR(A−B0)/ΔR(A−B1). Eval-only (skill-vs-luck/beta).
+ *   --filter=<spec>      (filter mode) default "erchop"; also "minconf[:thr]", a generic "KEY:OP:THRESHOLD"
  *                        (e.g. "ci_1h:gt:61.8"; unknown feature keys are rejected), or a RAG-memory policy:
  *                        "ragmemory" (REPORT-ONLY retrieval + calibration metrics) or "ragmemory-veto"
  *                        (conservative memory veto through the paired gate). Memory needs exit_time_ms +
  *                        outcome_created_at_ms in the fixture (re-export with the updated SQL) or it refuses.
+ *   --seed=<long>        (horse-race) B0 random-direction seed, default 42 (deterministic, order-independent).
+ *   --horizon-hours=<n>  (horse-race) fixed forward sim window for every arm, default 48 (NOT A's recorded exit).
  *   --fixture=<path>     default build/decision-replay/fixture.json (export via
  *                        scripts/export-decision-replay-fixture.sh — read-only, never at compute time here)
  *
  *   ./gradlew :app:decisionReplay --args='--filter=ragmemory --prediction="thin coverage at N=31"'
+ *   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
  */
 fun main(args: Array<String>) = runBlocking {
     val prediction = argValue(args, "--prediction")
         ?: error("--prediction=\"...\" is REQUIRED (predict-before-measure). Re-run with your pre-registered expectation.")
+    val mode = argValue(args, "--mode") ?: "filter"
     val filterSpec = argValue(args, "--filter") ?: "erchop"
+    val seed = argValue(args, "--seed")?.toLongOrNull() ?: 42L
+    val horizonHours = argValue(args, "--horizon-hours")?.toIntOrNull() ?: 48
     val fixturePath = argValue(args, "--fixture") ?: "build/decision-replay/fixture.json"
 
     val file = File(fixturePath)
@@ -45,12 +55,15 @@ fun main(args: Array<String>) = runBlocking {
     try {
         val klineProvider = bybitPublicKlineProvider(httpClient, config.bybitMode)
         val runner = DecisionReplayRunner(klineProvider)
-        val report = if (FilterRegistry.isMemory(filterSpec)) {
-            runner.run(fixture, FilterRegistry.parseMemory(filterSpec), prediction)
-        } else {
-            runner.run(fixture, FilterRegistry.parse(filterSpec), prediction)
+        val rendered = when (mode) {
+            "filter" -> if (FilterRegistry.isMemory(filterSpec)) {
+                runner.run(fixture, FilterRegistry.parseMemory(filterSpec), prediction).render()
+            } else {
+                runner.run(fixture, FilterRegistry.parse(filterSpec), prediction).render()
+            }
+            "horse-race" -> runner.runHorseRace(fixture, prediction, config, seed, horizonHours).render()
+            else -> error("unknown --mode '$mode' (expected: filter | horse-race)")
         }
-        val rendered = report.render()
         println(rendered)
         runCatching {
             val dir = File("build/decision-replay").apply { mkdirs() }
