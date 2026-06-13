@@ -28,9 +28,19 @@ data class ReplayFixture(
      */
     @SerialName("excluded_missing_cycle_id") val excludedMissingCycleId: Int? = null,
     @SerialName("cases") val cases: List<ReplayCase>,
+    /**
+     * REJECTED directional decisions (the gate said NoAction though a LONG/SHORT was considered) — the
+     * population for the eval-only `--mode=restraint` value-of-restraint measure (Increment 2). Optional +
+     * defaulted so a legacy v1 fixture (no non_actions section) still parses; restraint mode errors loudly
+     * when it is empty.
+     */
+    @SerialName("non_actions") val nonActions: List<ReplayNonAction> = emptyList(),
+    /** Honesty diagnostics from the non_actions export: total rows seen, and those excluded (NEUTRAL / no entry). */
+    @SerialName("non_actions_total") val nonActionsTotal: Int? = null,
+    @SerialName("excluded_non_actions_neutral_or_no_entry") val excludedNonActionsNeutralOrNoEntry: Int? = null,
 ) {
     companion object {
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
 
         // ignoreUnknownKeys: the exporter may add diagnostic columns over time; the harness must not
         // break on a superset. isLenient stays false — malformed JSON should fail loudly.
@@ -64,6 +74,30 @@ data class ReplayCase(
     @SerialName("risk_score") val riskScore: Double,
     @SerialName("providers") val providers: List<ProviderRow>,
     @SerialName("outcome") val outcome: ReplayOutcome,
+)
+
+/**
+ * One historical REJECTED directional decision (a `non_actions` row): the committee leaned a direction but the
+ * gate produced NoAction. The eval-only restraint measure re-simulates this would-be trade FRESH from public
+ * klines (NOT [hypotheticalOutcomePercent]) through the SAME exit+cost model the horse race uses.
+ */
+@Serializable
+data class ReplayNonAction(
+    @SerialName("non_action_id") val nonActionId: String,
+    @SerialName("symbol") val symbol: String,
+    /** "LONG" | "SHORT" — the considered direction (the exporter excludes NEUTRAL / no-entry rows). */
+    @SerialName("considered_direction") val consideredDirection: String,
+    /** The gate reason — classified (Consensus / Average confidence ⇒ the conviction gate) to scope the measure. */
+    @SerialName("rejection_reason") val rejectionReason: String,
+    @SerialName("signal_confidence") val signalConfidence: Double,
+    @SerialName("entry_time_utc") val entryTimeUtc: String = "",
+    /** Epoch-millis of the rejected decision, UTC — the lookahead anchor + UTC-day block key. */
+    @SerialName("entry_time_ms") val entryTimeMs: Long,
+    /** Live would-be entry recorded at decision time. Parity/diagnostic ONLY — the sim fills from klines. */
+    @SerialName("hypothetical_entry_price") val hypotheticalEntryPrice: Double,
+    /** Live recorded forward score (~6h live horizon) — DIAGNOSTIC ONLY; restraint recomputes fresh at the fixed horizon. */
+    @SerialName("hypothetical_outcome_percent") val hypotheticalOutcomePercent: Double? = null,
+    @SerialName("reviewed_at_ms") val reviewedAtMs: Long? = null,
 )
 
 /** A single provider's vote in the cycle that produced the decision (entry-time). */

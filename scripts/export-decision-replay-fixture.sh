@@ -22,5 +22,8 @@ mkdir -p "$(dirname "$OUT")"
 # from psql command tags (e.g. the read-only SET echo). db-query.sh reads SQL from stdin.
 bash "$HERE/db-query.sh" < "$SQL_FILE" | grep '^{' > "$OUT"
 
-CASES=$(grep -o '"decision_id"' "$OUT" | wc -l | tr -d ' ')
-echo "wrote $OUT ($CASES cases)"
+# grep -o exits 1 on zero matches; guard each (|| true) so `set -o pipefail` doesn't abort a valid export
+# that simply has no cases or no directional non_actions yet.
+CASES=$( { grep -o '"decision_id"' "$OUT" || true; } | wc -l | tr -d ' ')
+NONACT=$( { grep -o '"non_action_id"' "$OUT" || true; } | wc -l | tr -d ' ')
+echo "wrote $OUT ($CASES cases, $NONACT non_actions)"

@@ -18,6 +18,7 @@ internal object ReplayMetrics {
     const val BOOTSTRAP_B = 1000
     const val BOOTSTRAP_SEED = 42L
     const val CI_LOWER_PCTL = 0.025
+    const val CI_UPPER_PCTL = 0.975
     const val MS_PER_DAY = 86_400_000L
     const val MIN_UNIQUE_DAYS = 10        // fewer unique UTC days ⇒ block bootstrap too thin to trust
     const val MIN_RETENTION_PCT = 70.0
@@ -164,6 +165,69 @@ internal object ReplayMetrics {
         val lower = means[(CI_LOWER_PCTL * BOOTSTRAP_B).toInt().coerceIn(0, BOOTSTRAP_B - 1)]
         return BootstrapCi(lower, meanDelta, dayDeltas.size)
     }
+
+    // --- Restraint / value-of-gate (Increment 2, eval-only) ---
+    // The restraint measure is a SINGLE population (rejected directional rows), not a paired arm. We report two
+    // two-sided bootstrap CIs: (a) mean R per rejected trade (block bootstrap over rejection-active days), and
+    // (b) the PERIOD policy total ΔR(P_all−P_gate) = Σ rejected R, bootstrapped over the FULL considered-day
+    // universe (taken ∪ rejected days, 0 on non-rejection days) so the total is not conditional on active days.
+
+    /** Two-sided bootstrap CI (2.5/97.5%ile) around a point estimate computed over [n] units. */
+    data class TwoSidedCi(val lower: Double, val point: Double, val upper: Double, val n: Int)
+
+    /**
+     * Mean R per rejected trade, two-sided. Block bootstrap over UTC entry-days (resample days, pool their rows,
+     * take the mean); deterministic given [seed] (default [BOOTSTRAP_SEED]). [dayRs] = (utcDay, R) per scoreable
+     * rejected row.
+     */
+    fun restraintMeanCi(dayRs: List<Pair<Long, Double>>, seed: Long = BOOTSTRAP_SEED): TwoSidedCi {
+        if (dayRs.isEmpty()) return TwoSidedCi(0.0, 0.0, 0.0, 0)
+        val point = dayRs.sumOf { it.second } / dayRs.size
+        val byDay: Map<Long, List<Double>> = dayRs.groupBy({ it.first }, { it.second })
+        val days = byDay.keys.sorted()
+        val rng = Random(seed)
+        val means = DoubleArray(BOOTSTRAP_B) {
+            var sum = 0.0
+            var cnt = 0
+            repeat(days.size) {
+                val d = days[rng.nextInt(days.size)]
+                for (v in byDay.getValue(d)) {
+                    sum += v
+                    cnt++
+                }
+            }
+            if (cnt > 0) sum / cnt else 0.0
+        }
+        means.sort()
+        return TwoSidedCi(pctl(means, CI_LOWER_PCTL), point, pctl(means, CI_UPPER_PCTL), dayRs.size)
+    }
+
+    /**
+     * PERIOD policy total ΔR (= Σ rejected R), two-sided, bootstrapped over the FULL considered-day universe so
+     * it is NOT conditional on rejection-active days (Codex). [consideredDays] = every UTC day in the fixture
+     * (taken ∪ in-scope rejected); [rejectedRByDay] = summed rejected R per day (absent day ⇒ 0). Resamples
+     * |consideredDays| days with replacement and sums their per-day totals; deterministic given [seed].
+     */
+    fun restraintDaySumCi(
+        consideredDays: List<Long>,
+        rejectedRByDay: Map<Long, Double>,
+        seed: Long = BOOTSTRAP_SEED,
+    ): TwoSidedCi {
+        if (consideredDays.isEmpty()) return TwoSidedCi(0.0, 0.0, 0.0, 0)
+        val dayTotals = consideredDays.map { rejectedRByDay[it] ?: 0.0 }
+        val point = dayTotals.sum()
+        val rng = Random(seed)
+        val sums = DoubleArray(BOOTSTRAP_B) {
+            var s = 0.0
+            repeat(dayTotals.size) { s += dayTotals[rng.nextInt(dayTotals.size)] }
+            s
+        }
+        sums.sort()
+        return TwoSidedCi(pctl(sums, CI_LOWER_PCTL), point, pctl(sums, CI_UPPER_PCTL), consideredDays.size)
+    }
+
+    private fun pctl(sorted: DoubleArray, p: Double): Double =
+        sorted[(p * BOOTSTRAP_B).toInt().coerceIn(0, BOOTSTRAP_B - 1)]
 
     /**
      * REPORT-ONLY retrieval + calibration metrics for a RAG-memory run (cases carrying a

@@ -1,8 +1,10 @@
 -- Offline decision-replay fixture exporter (READ-ONLY).
 --
 -- Emits ONE compact JSON object matching ReplayFixture
--- (app/src/main/kotlin/com/marketdump/app/backtest/decision/DecisionReplayFixture.kt). One case per
--- OPEN_LONG / OPEN_SHORT decision that HAS a realized outcome and a non-null source_cycle_id.
+-- (app/src/main/kotlin/com/marketdump/app/backtest/decision/DecisionReplayFixture.kt). One `cases` entry per
+-- OPEN_LONG / OPEN_SHORT decision that HAS a realized outcome and a non-null source_cycle_id, PLUS a
+-- `non_actions` array of REJECTED directional decisions (committee leaned LONG/SHORT but the gate said
+-- NoAction) for the eval-only `--mode=restraint` value-of-restraint measure (Increment 2).
 --
 -- Run via scripts/export-decision-replay-fixture.sh, which pipes this through scripts/db-query.sh
 -- (forces `default_transaction_read_only = on`). This file NEVER writes; the replay harness reads only the
@@ -14,7 +16,7 @@
 \pset tuples_only on
 
 SELECT jsonb_build_object(
-  'schema_version', 1,
+  'schema_version', 2,
   'generated_at_utc', to_char((now() AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   'source_query', 'docs/ops/loop/sql/decision_replay_fixture.sql',
   -- Honesty diagnostic: OPEN trades with a realized outcome but NO source_cycle_id are excluded below
@@ -23,6 +25,33 @@ SELECT jsonb_build_object(
     SELECT count(*) FROM decisions d2 JOIN decision_outcomes o2 ON o2.decision_id = d2.id
     WHERE d2.decision_type IN ('OPEN_LONG', 'OPEN_SHORT') AND d2.source_cycle_id IS NULL
   ),
+  -- non_actions: REJECTED directional decisions (Increment 2 restraint measure). No FK to decisions/cycles
+  -- exists on this table, so it is a standalone scalar subquery. Epoch via `AT TIME ZONE 'UTC'` to match the
+  -- decision export below (session-tz-independent). Only LONG/SHORT rows with a usable entry are emitted; the
+  -- excluded count (NEUTRAL / non-positive entry) is surfaced for honesty.
+  'non_actions_total', (SELECT count(*) FROM non_actions),
+  'excluded_non_actions_neutral_or_no_entry', (
+    SELECT count(*) FROM non_actions n2
+    WHERE n2.considered_direction NOT IN ('LONG', 'SHORT')
+       OR n2.hypothetical_entry_price IS NULL OR n2.hypothetical_entry_price <= 0
+  ),
+  'non_actions', COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'non_action_id', n.id,
+      'symbol', n.symbol,
+      'considered_direction', n.considered_direction,
+      'rejection_reason', n.rejection_reason,
+      'signal_confidence', n.signal_confidence,
+      'entry_time_utc', to_char((n.timestamp AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+      'entry_time_ms', (extract(epoch FROM (n.timestamp AT TIME ZONE 'UTC')) * 1000)::bigint,
+      'hypothetical_entry_price', n.hypothetical_entry_price,
+      'hypothetical_outcome_percent', n.hypothetical_outcome_percent,
+      'reviewed_at_ms', CASE WHEN n.reviewed_at IS NULL THEN NULL
+        ELSE (extract(epoch FROM (n.reviewed_at AT TIME ZONE 'UTC')) * 1000)::bigint END
+    ) ORDER BY n.timestamp)
+    FROM non_actions n
+    WHERE n.considered_direction IN ('LONG', 'SHORT') AND n.hypothetical_entry_price > 0
+  ), '[]'::jsonb),
   'cases', COALESCE(jsonb_agg(c ORDER BY (c->>'entry_time_ms')::bigint), '[]'::jsonb)
 )
 FROM (

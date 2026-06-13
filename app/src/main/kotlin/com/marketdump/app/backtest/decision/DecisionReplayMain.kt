@@ -18,22 +18,27 @@ import java.io.File
  * Required:
  *   --prediction="..."   pre-registered expectation (predict-before-measure; refuses to run without it)
  * Optional:
- *   --mode=<filter|horse-race>  default "filter" (subtractive entry-filter replay). "horse-race" runs the
- *                        null-baseline arms A(ai) vs B0(random) vs B1(4h-trend): each arm takes its own
+ *   --mode=<filter|horse-race|restraint>  default "filter" (subtractive entry-filter replay). "horse-race" runs
+ *                        the null-baseline arms A(ai) vs B0(random) vs B1(4h-trend): each arm takes its own
  *                        direction at the SAME entry, simulated through the IDENTICAL ATR exit + cost model,
- *                        reported per-arm + paired ΔR(A−B0)/ΔR(A−B1). Eval-only (skill-vs-luck/beta).
+ *                        reported per-arm + paired ΔR(A−B0)/ΔR(A−B1). "restraint" (Increment 2) re-simulates the
+ *                        REJECTED decisions (non_actions) the gate declined, through the same exit/cost model, to
+ *                        measure ΔR(P_all−P_gate) = the value of the gate. Eval-only (skill-vs-luck/beta).
  *   --filter=<spec>      (filter mode) default "erchop"; also "minconf[:thr]", a generic "KEY:OP:THRESHOLD"
  *                        (e.g. "ci_1h:gt:61.8"; unknown feature keys are rejected), or a RAG-memory policy:
  *                        "ragmemory" (REPORT-ONLY retrieval + calibration metrics) or "ragmemory-veto"
  *                        (conservative memory veto through the paired gate). Memory needs exit_time_ms +
  *                        outcome_created_at_ms in the fixture (re-export with the updated SQL) or it refuses.
- *   --seed=<long>        (horse-race) B0 random-direction seed, default 42 (deterministic, order-independent).
- *   --horizon-hours=<n>  (horse-race) fixed forward sim window for every arm, default 48 (NOT A's recorded exit).
+ *   --seed=<long>        (horse-race) B0 random-direction seed; (horse-race/restraint) bootstrap seed; default 42.
+ *   --horizon-hours=<n>  (horse-race/restraint) fixed forward sim window, default 48 (NOT A's recorded exit).
+ *   --restraint-scope=<gate-only|all-directional>  (restraint) default "gate-only" (consensus + avg-confidence
+ *                        rejections — the AI conviction gate). "all-directional" = every rejection (diagnostic).
  *   --fixture=<path>     default build/decision-replay/fixture.json (export via
  *                        scripts/export-decision-replay-fixture.sh — read-only, never at compute time here)
  *
  *   ./gradlew :app:decisionReplay --args='--filter=ragmemory --prediction="thin coverage at N=31"'
  *   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
+ *   ./gradlew :app:decisionReplay --args='--mode=restraint --restraint-scope=gate-only --prediction="gate netR>=0" --horizon-hours=48'
  */
 fun main(args: Array<String>) = runBlocking {
     val prediction = argValue(args, "--prediction")
@@ -42,6 +47,7 @@ fun main(args: Array<String>) = runBlocking {
     val filterSpec = argValue(args, "--filter") ?: "erchop"
     val seed = argValue(args, "--seed")?.toLongOrNull() ?: 42L
     val horizonHours = argValue(args, "--horizon-hours")?.toIntOrNull() ?: 48
+    val restraintScope = argValue(args, "--restraint-scope") ?: "gate-only"
     val fixturePath = argValue(args, "--fixture") ?: "build/decision-replay/fixture.json"
 
     val file = File(fixturePath)
@@ -62,7 +68,12 @@ fun main(args: Array<String>) = runBlocking {
                 runner.run(fixture, FilterRegistry.parse(filterSpec), prediction).render()
             }
             "horse-race" -> runner.runHorseRace(fixture, prediction, config, seed, horizonHours).render()
-            else -> error("unknown --mode '$mode' (expected: filter | horse-race)")
+            "restraint" -> {
+                val scope = RestraintScope.fromCli(restraintScope)
+                    ?: error("unknown --restraint-scope '$restraintScope' (expected: gate-only | all-directional)")
+                runner.runRestraint(fixture, prediction, config, seed, horizonHours, scope).render()
+            }
+            else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint)")
         }
         println(rendered)
         runCatching {

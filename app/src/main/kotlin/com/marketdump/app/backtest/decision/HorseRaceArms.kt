@@ -57,3 +57,47 @@ internal object HorseRaceArms {
         else -> null
     }
 }
+
+/** Restraint-measure scope (Increment 2): which rejected `non_actions` rows count as "the gate's decision". */
+internal enum class RestraintScope(val cli: String) {
+    /** Only the AI conviction gate: consensus-ratio + average-confidence rejections. The default estimand. */
+    GATE_ONLY("gate-only"),
+
+    /** Every persisted directional rejection (any reason) — a looser upper-bound diagnostic. */
+    ALL_DIRECTIONAL("all-directional"),
+    ;
+
+    companion object {
+        fun fromCli(s: String): RestraintScope? = entries.firstOrNull { it.cli == s }
+    }
+}
+
+/**
+ * Classification of a `non_actions.rejection_reason` by the stable prefixes emitted at the DecisionEngineImpl
+ * NoAction sites. Only the two CONVICTION-gate classes are "gate-only" — ATR-unavailable (data gap),
+ * risk-blocked (hard guardrail), and reversal/position-management are NOT "should we have trusted this signal"
+ * decisions, so they are excluded from the default scope.
+ */
+internal enum class RejectionClass(val label: String, val gate: Boolean) {
+    CONSENSUS_GATE("consensus-gate", gate = true),
+    CONFIDENCE_GATE("confidence-gate", gate = true),
+    ATR_UNAVAILABLE("atr-unavailable", gate = false),
+    RISK_BLOCKED("risk-blocked", gate = false),
+    REVERSAL_OR_OTHER("reversal-or-other", gate = false),
+}
+
+internal object RejectionReasons {
+    /** Prefix-match the reason text to a class. Prefixes mirror DecisionEngineImpl NoAction reasons (stable). */
+    fun classify(reason: String): RejectionClass = when {
+        reason.startsWith("Consensus ") -> RejectionClass.CONSENSUS_GATE
+        reason.startsWith("Average confidence ") -> RejectionClass.CONFIDENCE_GATE
+        reason.startsWith("ATR exit unavailable") -> RejectionClass.ATR_UNAVAILABLE
+        reason.startsWith("Risk assessment blocked") -> RejectionClass.RISK_BLOCKED
+        else -> RejectionClass.REVERSAL_OR_OTHER
+    }
+
+    fun inScope(cls: RejectionClass, scope: RestraintScope): Boolean = when (scope) {
+        RestraintScope.GATE_ONLY -> cls.gate
+        RestraintScope.ALL_DIRECTIONAL -> true
+    }
+}

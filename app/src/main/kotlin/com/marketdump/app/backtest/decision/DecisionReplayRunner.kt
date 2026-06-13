@@ -196,15 +196,15 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
                 val b0Dir = HorseRaceArms.randomDirection(seed, case.decisionId, symbol, entryTimeMs)
                 val b1Dir = HorseRaceArms.trendDirection(slope)
 
-                val a = simulateArm(exit, case, symbol, utcDay, e.direction, entryPrice, preEntry, path)
-                val b0 = simulateArm(exit, case, symbol, utcDay, b0Dir, entryPrice, preEntry, path)
+                val a = simulateArm(exit, case.decisionId, symbol, utcDay, e.direction, entryPrice, preEntry, path)
+                val b0 = simulateArm(exit, case.decisionId, symbol, utcDay, b0Dir, entryPrice, preEntry, path)
                 val b1 = if (b1Dir == null) {
                     ReplayMetrics.ArmTrade(
                         case.decisionId, symbol, utcDay,
                         direction = null, r = null, netPnlPct = null, win = false, unresolved = false, skippedReason = "no-slope",
                     )
                 } else {
-                    simulateArm(exit, case, symbol, utcDay, b1Dir, entryPrice, preEntry, path)
+                    simulateArm(exit, case.decisionId, symbol, utcDay, b1Dir, entryPrice, preEntry, path)
                 }
                 aTrades += a
                 b0Trades += b0
@@ -252,10 +252,189 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
         )
     }
 
-    /** Simulate ONE arm at one entry through the shared ATR exit + cost model (SL_FIRST tie-break). */
+    /**
+     * EVAL-ONLY value-of-restraint measure (Increment 2). Re-simulates the REJECTED directional decisions
+     * (`non_actions`) the gate declined, through the SAME ATR exit + cost model + fixed [horizonHours] the horse
+     * race uses, to estimate the policy delta ΔR(P_all − P_gate) = Σ simulated R over the rejected set (taken
+     * trades are common to both policies, so they cancel). NEGATIVE ⇒ the gate avoided losses (adds value);
+     * POSITIVE ⇒ it left money on the table. Default [scope] = gate-only (the conviction gate); all-directional
+     * is a looser diagnostic. Fresh re-sim — the recorded `hypothetical_outcome_percent` is parity-only. Entry
+     * fill = first path candle at/after the decision (same convention as the horse race). Rows whose forward
+     * klines do not cover the full fixed horizon are SKIPPED as immature (never scored on a truncated window).
+     */
+    suspend fun runRestraint(
+        fixture: ReplayFixture,
+        prediction: String,
+        config: AppConfig,
+        seed: Long,
+        horizonHours: Int,
+        scope: RestraintScope,
+    ): RestraintReport {
+        require(fixture.nonActions.isNotEmpty()) {
+            "restraint mode needs a non_actions section in the fixture, but it is empty. Re-export with the " +
+                "updated docs/ops/loop/sql/decision_replay_fixture.sql (scripts/export-decision-replay-fixture.sh)."
+        }
+        val exit = ExitRuleBacktestRunner(config, klineProvider)
+        val horizonMs = horizonHours.toLong() * MS_PER_HOUR
+        val atrIntervalMs = (exit.intervalToMinutes(config.exitAtrInterval) ?: 60).toLong() * 60_000L
+        val pathIntervalMs = (exit.intervalToMinutes(config.exitBacktestPathInterval) ?: 5).toLong() * 60_000L
+        val atrLookbackMs = atrIntervalMs * (config.exitAtrPeriod + ATR_LOOKBACK_SLACK)
+
+        // Reason-class breakdown over the WHOLE exported non_actions set (honesty: shows composition).
+        val classCounts = LinkedHashMap<String, Int>()
+        for (na in fixture.nonActions) {
+            val label = RejectionReasons.classify(na.rejectionReason).label
+            classCounts[label] = (classCounts[label] ?: 0) + 1
+        }
+
+        var outOfScope = 0
+        var badDirection = 0
+        var nonPositiveEntry = 0
+        val bySymbol = LinkedHashMap<String, MutableList<RestraintEntry>>()
+        for (na in fixture.nonActions) {
+            if (!RejectionReasons.inScope(RejectionReasons.classify(na.rejectionReason), scope)) {
+                outOfScope++
+                continue
+            }
+            val dir = parseDirection(na.consideredDirection)
+            if (dir == null) {
+                badDirection++
+                continue
+            }
+            if (na.hypotheticalEntryPrice <= 0.0) {
+                nonPositiveEntry++
+                continue
+            }
+            bySymbol.getOrPut(na.symbol) { ArrayList() }.add(RestraintEntry(na, dir))
+        }
+        val inScopeN = bySymbol.values.sumOf { it.size }
+
+        val trades = ArrayList<ReplayMetrics.ArmTrade>()
+        val rows = ArrayList<RestraintCaseRow>()
+        var skippedNoPath = 0
+        var skippedNoAtr = 0
+        var skippedImmature = 0
+        var driftSumAbs = 0.0
+        var driftN = 0
+
+        for ((symbol, entries) in bySymbol) {
+            if (entries.isEmpty()) continue
+            val minEntry = entries.minOf { it.na.entryTimeMs }
+            val maxEntry = entries.maxOf { it.na.entryTimeMs }
+            val atrCandles = exit.fetchRange(symbol, config.exitAtrInterval, minEntry - atrLookbackMs, maxEntry)
+            val pathCandles = exit.fetchRange(symbol, config.exitBacktestPathInterval, minEntry, maxEntry + horizonMs)
+            // Data frontier = CLOSE time of the latest fetched path candle. An entry whose horizon extends past
+            // this is IMMATURE (public klines don't yet cover the full window) ⇒ skipped (no truncated scoring).
+            val dataFrontierMs = pathCandles.lastOrNull()?.let { it.timestamp.toEpochMilliseconds() + pathIntervalMs }
+
+            for (e in entries) {
+                val na = e.na
+                val entryTimeMs = na.entryTimeMs
+                val utcDay = entryTimeMs / ReplayMetrics.MS_PER_DAY
+                val horizonEnd = entryTimeMs + horizonMs
+
+                // Maturity: the full [entry, entry+horizon] window must be covered by available klines.
+                if (dataFrontierMs == null || dataFrontierMs < horizonEnd) {
+                    skippedImmature++
+                    continue
+                }
+                // Entry fill = first path candle at/after the decision (matches the horse race + ExitRuleBacktestRunner).
+                val entryIdx = pathCandles.indexOfFirst { it.timestamp.toEpochMilliseconds() >= entryTimeMs }
+                if (entryIdx < 0) {
+                    skippedNoPath++
+                    continue
+                }
+                val entryPrice = pathCandles[entryIdx].open
+                if (entryPrice <= 0.0) {
+                    skippedNoPath++
+                    continue
+                }
+                // Forward path capped at the FIXED horizon by candle CLOSE (no post-horizon leak), same as the horse race.
+                val path = pathCandles.subList(entryIdx, pathCandles.size)
+                    .takeWhile { it.timestamp.toEpochMilliseconds() + pathIntervalMs <= horizonEnd }
+                if (path.isEmpty()) {
+                    skippedNoPath++
+                    continue
+                }
+                val preEntry = atrCandles.filter { it.timestamp.toEpochMilliseconds() + atrIntervalMs <= entryTimeMs }
+                // ATR probe + SKIP (NO fixed fallback) — aligned with runHorseRace + NonActionScoringWorker.
+                if (exit.atrPlanFor(e.direction, entryPrice, preEntry) == null) {
+                    skippedNoAtr++
+                    continue
+                }
+                val t = simulateArm(exit, na.nonActionId, symbol, utcDay, e.direction, entryPrice, preEntry, path)
+                trades += t
+                driftSumAbs += abs(entryPrice - na.hypotheticalEntryPrice) / na.hypotheticalEntryPrice * 100.0
+                driftN++
+                rows += RestraintCaseRow(
+                    nonActionId = na.nonActionId,
+                    symbol = symbol,
+                    utcDay = utcDay,
+                    direction = e.direction.name,
+                    reasonClass = RejectionReasons.classify(na.rejectionReason).label,
+                    signalConfidence = na.signalConfidence,
+                    r = t.r,
+                    netPnlPct = t.netPnlPct,
+                    recordedOutcomePct = na.hypotheticalOutcomePercent,
+                )
+            }
+        }
+
+        val summary = ReplayMetrics.summarizeArm(B2_ARM_NAME, trades)
+        val scoreable = trades.filter { it.r != null }
+        val dayRs = scoreable.map { it.utcDay to (it.r ?: 0.0) }
+        val meanCi = ReplayMetrics.restraintMeanCi(dayRs, seed)
+
+        // Day-sum policy total over the FULL considered-day universe = taken-trade days ∪ ALL in-scope rejected
+        // days (incl. days whose only in-scope row was SKIPPED immature/no-ATR/no-path ⇒ they contribute 0), so
+        // the period total ΔR isn't conditional on the scoreable rejected days (Codex P0).
+        val takenDays = fixture.cases.map { it.entryTimeMs / ReplayMetrics.MS_PER_DAY }
+        val inScopeRejectedDays = bySymbol.values.flatten().map { it.na.entryTimeMs / ReplayMetrics.MS_PER_DAY }
+        val rejectedRByDay = dayRs.groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }
+        val consideredDays = (takenDays + inScopeRejectedDays).toSet().sorted()
+        val totalCi = ReplayMetrics.restraintDaySumCi(consideredDays, rejectedRByDay, seed)
+
+        return RestraintReport(
+            prediction = prediction,
+            scope = scope,
+            schemaVersion = fixture.schemaVersion,
+            generatedAtUtc = fixture.generatedAtUtc,
+            fixtureNonActions = fixture.nonActions.size,
+            nonActionsTotal = fixture.nonActionsTotal,
+            excludedNeutralOrNoEntry = fixture.excludedNonActionsNeutralOrNoEntry,
+            reasonClassCounts = classCounts,
+            outOfScope = outOfScope,
+            inScopeN = inScopeN,
+            badDirection = badDirection,
+            nonPositiveEntry = nonPositiveEntry,
+            skippedImmature = skippedImmature,
+            skippedNoPath = skippedNoPath,
+            skippedNoAtr = skippedNoAtr,
+            seed = seed,
+            horizonHours = horizonHours,
+            atrInterval = config.exitAtrInterval,
+            pathInterval = config.exitBacktestPathInterval,
+            feeBps = config.exitBacktestFeeBps,
+            slippageBps = config.exitBacktestSlippageBps,
+            summary = summary,
+            meanCi = meanCi,
+            totalCi = totalCi,
+            consideredDays = consideredDays.size,
+            rejectionActiveDays = rejectedRByDay.keys.size,
+            avgEntryDriftPct = if (driftN > 0) driftSumAbs / driftN else null,
+            rows = rows,
+        )
+    }
+
+    /**
+     * Simulate ONE arm at one entry through the shared ATR exit + cost model (SL_FIRST tie-break). Generic in
+     * [entryId] (decision_id for the horse race, non_action_id for restraint) so both run paths reuse it. ATR
+     * availability is probed by the CALLER, which SKIPS the entry when unavailable; the [fixedPlanFor] here is a
+     * never-reached safety net, never a silent fallback.
+     */
     private fun simulateArm(
         exit: ExitRuleBacktestRunner,
-        case: ReplayCase,
+        entryId: String,
         symbol: String,
         utcDay: Long,
         direction: SignalDirection,
@@ -269,7 +448,7 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
         val touch = exit.simulate(direction, entryPrice, plan, path)
         val rt = exit.perTrade(direction, entryPrice, plan, touch, ExitRuleBacktestRunner.TieBreak.SL_FIRST)
         return ReplayMetrics.ArmTrade(
-            decisionId = case.decisionId,
+            decisionId = entryId,
             symbol = symbol,
             utcDay = utcDay,
             direction = direction.name,
@@ -289,9 +468,12 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
 
     private data class HrEntry(val case: ReplayCase, val direction: SignalDirection)
 
+    private data class RestraintEntry(val na: ReplayNonAction, val direction: SignalDirection)
+
     private companion object {
         const val MS_PER_HOUR = 3_600_000L
         const val ATR_LOOKBACK_SLACK = 5 // extra ATR candles beyond period+1 to absorb gaps/unconfirmed edges
+        const val B2_ARM_NAME = "B2-always-trade"
     }
 
     /**
@@ -584,6 +766,142 @@ internal data class HorseRaceReport(
             appendLine(
                 "| ${shortId(c.decisionId)} | ${c.symbol} | ${c.aDir} | ${optR(c.aR)} | ${c.b0Dir} | ${optR(c.b0R)} | " +
                     "${c.b1Dir ?: "--"} | ${optR(c.b1R)} |",
+            )
+        }
+    }
+
+    private fun optR(v: Double?): String = v?.let { fmt(it) } ?: "--"
+    private fun fmt(v: Double): String = if (v.isFinite()) String.format("%.3f", v) else "inf"
+    private fun pf(v: Double): String = if (v.isInfinite()) "inf" else String.format("%.3f", v)
+    private fun shortId(id: String): String = if (id.length > 8) id.substring(0, 8) else id
+}
+
+/** One rejected decision re-simulated (audit table). [r]/[netPnlPct] null only if unscoreable; recorded = diagnostic. */
+internal data class RestraintCaseRow(
+    val nonActionId: String,
+    val symbol: String,
+    val utcDay: Long,
+    val direction: String,
+    val reasonClass: String,
+    val signalConfidence: Double,
+    val r: Double?,
+    val netPnlPct: Double?,
+    val recordedOutcomePct: Double?,
+)
+
+/** Rendered, auditable result of one EVAL-ONLY value-of-restraint run (Increment 2). */
+internal data class RestraintReport(
+    val prediction: String,
+    val scope: RestraintScope,
+    val schemaVersion: Int,
+    val generatedAtUtc: String,
+    val fixtureNonActions: Int,
+    val nonActionsTotal: Int?,
+    val excludedNeutralOrNoEntry: Int?,
+    val reasonClassCounts: Map<String, Int>,
+    val outOfScope: Int,
+    val inScopeN: Int,
+    val badDirection: Int,
+    val nonPositiveEntry: Int,
+    val skippedImmature: Int,
+    val skippedNoPath: Int,
+    val skippedNoAtr: Int,
+    val seed: Long,
+    val horizonHours: Int,
+    val atrInterval: String,
+    val pathInterval: String,
+    val feeBps: Double,
+    val slippageBps: Double,
+    val summary: ReplayMetrics.ArmSummary,
+    val meanCi: ReplayMetrics.TwoSidedCi,
+    val totalCi: ReplayMetrics.TwoSidedCi,
+    val consideredDays: Int,
+    val rejectionActiveDays: Int,
+    val avgEntryDriftPct: Double?,
+    val rows: List<RestraintCaseRow>,
+    // Eval-only: the restraint measure can NEVER authorize a live/gate change, regardless of the numbers.
+    val promotionEligible: Boolean = false,
+    val liveEligible: Boolean = false,
+) {
+    fun render(): String = buildString {
+        appendLine("# Offline Decision-Replay VALUE-OF-RESTRAINT (EVAL-ONLY) — B2 always-trade vs the gate")
+        appendLine()
+        appendLine("- prediction (pre-registered): $prediction")
+        appendLine("- fixture: schema v$schemaVersion, generated $generatedAtUtc")
+        appendLine("- scope: ${scope.cli} (gate-only = the AI conviction gate: consensus + average-confidence rejections)")
+        appendLine("- estimand: deltaR(P_all - P_gate) = sum of simulated net-R over the REJECTED set (taken trades cancel).")
+        appendLine("  NEGATIVE => the gate avoided losses (adds value); POSITIVE => it left money on the table.")
+        appendLine(
+            "- forward horizon: ${horizonHours}h (FIXED, candle-CLOSE capped); exit/cost: tieBreak=SL_FIRST, " +
+                "path=$pathInterval, atr=$atrInterval, fees=${feeBps}bps, slip=${slippageBps}bps; bootstrap seed=$seed",
+        )
+        appendLine()
+        appendLine("## Population & scope")
+        appendLine("| metric | value |")
+        appendLine("|---|---|")
+        appendLine("| non_actions in fixture (LONG/SHORT, entry>0) | $fixtureNonActions |")
+        appendLine("| non_actions_total (DB, pre-filter) | ${nonActionsTotal ?: "n/a"} |")
+        appendLine("| excluded by exporter (NEUTRAL / no entry) | ${excludedNeutralOrNoEntry ?: "n/a"} |")
+        appendLine("| out-of-scope (reason class) | $outOfScope |")
+        appendLine("| in-scope (entered sim) | $inScopeN |")
+        appendLine("| skipped: bad-direction | $badDirection |")
+        appendLine("| skipped: non-positive entry | $nonPositiveEntry |")
+        appendLine("| skipped: immature (horizon beyond klines) | $skippedImmature |")
+        appendLine("| skipped: no-path | $skippedNoPath |")
+        appendLine("| skipped: no-ATR | $skippedNoAtr |")
+        appendLine("| **scoreableN** | **${summary.scoreableN}** |")
+        appendLine()
+        appendLine(
+            "Sanity: in-scope = scoreableN + immature + no-path + no-ATR; " +
+                "fixture = out-of-scope + in-scope + bad-direction + non-positive-entry.",
+        )
+        appendLine()
+        appendLine("## Rejection-reason composition (whole non_actions set)")
+        appendLine("| class | count |")
+        appendLine("|---|---|")
+        for ((k, v) in reasonClassCounts) appendLine("| $k | $v |")
+        appendLine()
+        appendLine("## Rejected-set outcome (would-be trades the gate declined)")
+        appendLine("| metric | value |")
+        appendLine("|---|---|")
+        appendLine("| scoreableN | ${summary.scoreableN} |")
+        appendLine("| win% | ${fmt(summary.winRatePct)} |")
+        appendLine("| **netR (= deltaR policy delta)** | **${fmt(summary.netR)}** |")
+        appendLine("| avgR | ${fmt(summary.avgR)} |")
+        appendLine("| PF | ${pf(summary.pf)} |")
+        appendLine("| unresolved (marked-to-market at horizon) | ${summary.unresolvedN} |")
+        appendLine("| avg abs entry-drift vs hypothetical_entry_price % | ${avgEntryDriftPct?.let { fmt(it) } ?: "n/a"} |")
+        appendLine()
+        appendLine("## Confidence intervals (two-sided 95%, UTC-day block bootstrap, seed $seed)")
+        appendLine("| estimand | point | 2.5% | 97.5% | n |")
+        appendLine("|---|---|---|---|---|")
+        appendLine("| mean R / rejected trade | ${fmt(meanCi.point)} | ${fmt(meanCi.lower)} | ${fmt(meanCi.upper)} | ${meanCi.n} rows |")
+        appendLine(
+            "| **period total deltaR(P_all-P_gate)** | **${fmt(totalCi.point)}** | ${fmt(totalCi.lower)} | " +
+                "${fmt(totalCi.upper)} | ${totalCi.n} days |",
+        )
+        appendLine()
+        appendLine("- considered-day universe (taken + in-scope rejected): $consideredDays days; rejection-active: $rejectionActiveDays days.")
+        appendLine(
+            "- READ: total deltaR 97.5% < 0 => gate adds value (avoided losses); 2.5% > 0 => gate leaves money on " +
+                "the table; straddles 0 => no decisive signal (a SIGN at small N, not proof).",
+        )
+        appendLine()
+        appendLine("| promotionEligible | $promotionEligible |")
+        appendLine("| liveEligible | $liveEligible |")
+        appendLine(
+            "> EVAL-ONLY: re-simulated from public klines (the recorded hypothetical_outcome_percent is parity-only); " +
+                "an entry-direction sim on the DECLINED set with identical exits/costs — NOT a portfolio simulator, " +
+                "and underpowered at small N. It NEVER authorizes a live gate change.",
+        )
+        appendLine()
+        appendLine("## Per-case (rejected trades re-simulated)")
+        appendLine("| non_action | symbol | dir | reason class | sigConf | sim R | sim pnl% | recorded pnl%(diag) |")
+        appendLine("|---|---|---|---|---|---|---|---|")
+        for (c in rows.sortedWith(compareBy({ it.utcDay }, { it.nonActionId }))) {
+            appendLine(
+                "| ${shortId(c.nonActionId)} | ${c.symbol} | ${c.direction} | ${c.reasonClass} | ${fmt(c.signalConfidence)} | " +
+                    "${optR(c.r)} | ${optR(c.netPnlPct)} | ${optR(c.recordedOutcomePct)} |",
             )
         }
     }
