@@ -163,16 +163,19 @@ internal class SelfCalibrationWorker(
 
         for (outcome in outcomes) {
             val decision = decisionRepo.findById(outcome.decisionId) ?: continue
-            val cycleId = when (decision) {
-                is TradingDecision.OpenLong -> decision.sourceCycleId
-                is TradingDecision.OpenShort -> decision.sourceCycleId
-                else -> null
-            } ?: continue
+            // Position side drives the realized market direction (closedPnl is position-signed),
+            // so it must be threaded into classifyOutcomeDirection — see that function.
+            val (cycleId, side) = when (decision) {
+                is TradingDecision.OpenLong -> decision.sourceCycleId to SignalDirection.LONG
+                is TradingDecision.OpenShort -> decision.sourceCycleId to SignalDirection.SHORT
+                else -> null to null
+            }
+            if (cycleId == null || side == null) continue
 
             val analyses = analysisResultRepo.findByCycleId(cycleId)
             if (analyses.isEmpty()) continue
 
-            val outcomeDir = classifyOutcomeDirection(outcome)
+            val outcomeDir = classifyOutcomeDirection(side, outcome)
 
             for (analysis in analyses) {
                 val modelVote = ProviderVoteResolver.resolveVote(analysis, decision.symbol) ?: continue
@@ -292,9 +295,14 @@ internal class SelfCalibrationWorker(
     private fun sampleFactor(sampleCount: Int): Double =
         min(1.0, sampleCount.toDouble() / config.minOutcomesForSelfTeaching.coerceAtLeast(1))
 
-    private fun classifyOutcomeDirection(o: DecisionOutcome): SignalDirection? = when {
-        o.pnlPercent > HIT_RATE_FLAT_EPSILON_PCT -> SignalDirection.LONG
-        o.pnlPercent < -HIT_RATE_FLAT_EPSILON_PCT -> SignalDirection.SHORT
+    // Realized market direction implied by a closed trade. closedPnl is POSITION-signed
+    // (pnl>0 ⟺ the trade's side was right), so the market went the trade's way on a win and
+    // the opposite way on a loss. Deriving direction from the pnl SIGN alone (the old bug)
+    // inverted every SHORT — a short wins when price FALLS — corrupting the short-heavy
+    // hit-rate. Flats within ±epsilon stay unclassified (excluded from hit-rate).
+    private fun classifyOutcomeDirection(side: SignalDirection, o: DecisionOutcome): SignalDirection? = when {
+        o.pnlPercent > HIT_RATE_FLAT_EPSILON_PCT -> side
+        o.pnlPercent < -HIT_RATE_FLAT_EPSILON_PCT -> side.opposite()
         else -> null
     }
 

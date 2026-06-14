@@ -153,6 +153,21 @@ class SelfCalibrationWorkerTest {
         sourceCycleId = cycleId,
     )
 
+    private fun openShort(id: String, cycleId: String?, symbol: String = "BTCUSDT") = TradingDecision.OpenShort(
+        id = id,
+        timestamp = asOf - 2.days,
+        symbol = symbol,
+        rationale = "t",
+        consensusScore = 0.75,
+        riskScore = 0.1,
+        entryPrice = 100.0,
+        targetPrice = 97.0,
+        stopLossPrice = 101.0,
+        positionSizePercent = 5.0,
+        timeHorizon = TimeHorizon.MEDIUM,
+        sourceCycleId = cycleId,
+    )
+
     private fun analysis(
         cycleId: String,
         modelId: String,
@@ -474,5 +489,91 @@ class SelfCalibrationWorkerTest {
             "WRONG_ID_FROM_INSTANCE" !in touchedTypes,
             "DecisionOutcome.signalTypes must NOT drive calibration",
         )
+    }
+
+    // ---- SHORT-direction correctness (the inversion bug regression) ----
+
+    @Test
+    fun `winning SHORT with SHORT vote is a hit -- not inverted`() = runTest {
+        val (w, modelRepo, _) = worker(
+            outcomes = listOf(outcome("d1", pnlPct = 2.0)),
+            decisions = listOf(openShort("d1", "c1")),
+            analyses = listOf(analysis("c1", "m1", SignalDirection.SHORT)),
+        )
+        w.runCycleSafe(asOf)
+        assertEquals(
+            1.0, modelRepo.writes.single().hitRate, 1e-9,
+            "a profitable SHORT correctly called SHORT must be a HIT (was inverted before the fix)",
+        )
+    }
+
+    @Test
+    fun `losing SHORT with SHORT vote is a miss`() = runTest {
+        val (w, modelRepo, _) = worker(
+            outcomes = listOf(outcome("d1", pnlPct = -2.0)),
+            decisions = listOf(openShort("d1", "c1")),
+            analyses = listOf(analysis("c1", "m1", SignalDirection.SHORT)),
+        )
+        w.runCycleSafe(asOf)
+        assertEquals(
+            0.0, modelRepo.writes.single().hitRate, 1e-9,
+            "a losing SHORT means price rose — the SHORT call was wrong",
+        )
+    }
+
+    @Test
+    fun `losing SHORT with LONG vote is a hit`() = runTest {
+        val (w, modelRepo, _) = worker(
+            outcomes = listOf(outcome("d1", pnlPct = -2.0)),
+            decisions = listOf(openShort("d1", "c1")),
+            analyses = listOf(analysis("c1", "m1", SignalDirection.LONG)),
+        )
+        w.runCycleSafe(asOf)
+        assertEquals(
+            1.0, modelRepo.writes.single().hitRate, 1e-9,
+            "price rose, so the LONG call was right",
+        )
+    }
+
+    @Test
+    fun `winning LONG with LONG vote is a hit -- no regression`() = runTest {
+        val (w, modelRepo, _) = worker(
+            outcomes = listOf(outcome("d1", pnlPct = 2.0)),
+            decisions = listOf(openLong("d1", "c1")),
+            analyses = listOf(analysis("c1", "m1", SignalDirection.LONG)),
+        )
+        w.runCycleSafe(asOf)
+        assertEquals(1.0, modelRepo.writes.single().hitRate, 1e-9)
+    }
+
+    @Test
+    fun `signal calibration counts a winning SHORT signal as correct`() = runTest {
+        val prior = SignalCalibrationEntry(
+            signalType = "TEST_SIGNAL",
+            baseConfidence = 0.6,
+            adjustedConfidence = 0.6,
+            hitRate = 0.5,
+            sampleCount = 0,
+            lastUpdatedAt = asOf - 30.days,
+        )
+        val (w, _, sigRepo) = worker(
+            outcomes = listOf(outcome("d1", pnlPct = 3.0)),
+            decisions = listOf(openShort("d1", "c1")),
+            analyses = listOf(analysis("c1", "m1", SignalDirection.SHORT, signalType = "TEST_SIGNAL")),
+            priorSignalEntries = listOf(prior),
+        )
+        w.runCycleSafe(asOf)
+        val written = sigRepo.writes.single()
+        assertTrue(
+            written.adjustedConfidence > prior.baseConfidence,
+            "a correct SHORT signal must raise, not lower, its calibrated confidence",
+        )
+    }
+
+    @Test
+    fun `SignalDirection opposite flips long and short and fixes neutral`() {
+        assertEquals(SignalDirection.SHORT, SignalDirection.LONG.opposite())
+        assertEquals(SignalDirection.LONG, SignalDirection.SHORT.opposite())
+        assertEquals(SignalDirection.NEUTRAL, SignalDirection.NEUTRAL.opposite())
     }
 }

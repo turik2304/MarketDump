@@ -58,6 +58,14 @@ enum class SignalDirection {
     LONG,
     SHORT,
     NEUTRAL,
+    ;
+
+    /** Inverse market direction: LONG↔SHORT; NEUTRAL is its own inverse. */
+    fun opposite(): SignalDirection = when (this) {
+        LONG -> SHORT
+        SHORT -> LONG
+        NEUTRAL -> NEUTRAL
+    }
 }
 
 /**
