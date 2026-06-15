@@ -570,8 +570,8 @@ internal data class ReplayReport(
             appendLine()
         }
         appendLine("## Per-case features (entry-time; CI/ER reconstructed lookahead-safe)")
-        appendLine("| decision | symbol | dir | result | realized R | CI_1h | ER_1h | CI_4h | ER_4h | action |")
-        appendLine("|---|---|---|---|---|---|---|---|---|---|")
+        appendLine("| decision | symbol | dir | result | realized R | CI_1h | ER_1h | CI_4h | ER_4h | slope4h | action |")
+        appendLine("|---|---|---|---|---|---|---|---|---|---|---|")
         for (s in scored.sortedBy { it.case.entryTimeMs }) {
             val res = if (s.case.outcome.pnlPercent > 0.0) "WIN" else "LOSS"
             val act = when (s.action) {
@@ -582,7 +582,7 @@ internal data class ReplayReport(
             appendLine(
                 "| ${shortId(s.case.decisionId)} | ${s.case.symbol} | ${s.case.direction} | $res | ${fmt(s.realizedR)} | " +
                     "${feat(s, FeatureKey.CI_1H)} | ${feat(s, FeatureKey.ER_1H)} | " +
-                    "${feat(s, FeatureKey.CI_4H)} | ${feat(s, FeatureKey.ER_4H)} | $act |",
+                    "${feat(s, FeatureKey.CI_4H)} | ${feat(s, FeatureKey.ER_4H)} | ${feat(s, FeatureKey.TREND_SLOPE_PCT_4H)} | $act |",
             )
         }
     }
