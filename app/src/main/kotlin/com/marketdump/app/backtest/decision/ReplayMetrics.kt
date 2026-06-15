@@ -307,6 +307,33 @@ internal object ReplayMetrics {
         return DropAudit(droppedWinners = winners, droppedLosers = dropped.size - winners, total = dropped.size)
     }
 
+    /**
+     * Drop audit split by the trade's taken direction — for `trend-align` (Loop 34), where the probe showed the
+     * LONG side is a clean cut but the SHORT side is a near-wash. Makes the per-side winner-sacrifice visible. Pure.
+     */
+    data class DropAuditByDirection(
+        val longDroppedWinners: Int,
+        val longDroppedLosers: Int,
+        val shortDroppedWinners: Int,
+        val shortDroppedLosers: Int,
+    ) {
+        val longTotal: Int get() = longDroppedWinners + longDroppedLosers
+        val shortTotal: Int get() = shortDroppedWinners + shortDroppedLosers
+    }
+
+    fun dropAuditByDirection(scored: List<ScoredCase>): DropAuditByDirection {
+        val dropped = scored.filter { it.vetoed }
+        fun side(dir: String) = dropped.filter { it.case.direction.equals(dir, ignoreCase = true) }
+        val longs = side("LONG")
+        val shorts = side("SHORT")
+        return DropAuditByDirection(
+            longDroppedWinners = longs.count { it.realizedR > 0.0 },
+            longDroppedLosers = longs.count { it.realizedR <= 0.0 },
+            shortDroppedWinners = shorts.count { it.realizedR > 0.0 },
+            shortDroppedLosers = shorts.count { it.realizedR <= 0.0 },
+        )
+    }
+
     private fun sgn(v: Double): Int = when {
         v > 0.0 -> 1
         v < 0.0 -> -1

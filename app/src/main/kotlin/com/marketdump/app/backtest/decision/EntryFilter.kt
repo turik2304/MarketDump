@@ -56,8 +56,16 @@ enum class FeatureKey(val origin: FeatureOrigin) {
 /**
  * Entry-time feature vector for one [ReplayCase]. A value is null when un-reconstructable (e.g. too few
  * klines, or no agreeing providers). Filters MUST fail-open on null (never veto on missing data).
+ *
+ * [takenDirection] is the case's recorded LONG/SHORT — entry-time CONTEXT, deliberately NOT a [FeatureKey]
+ * (so it never enters the memory similarity space). [DecisionReplayRunner] always populates it from the parsed
+ * case direction; it defaults to null so existing `ReplayFeatureSet(map)` unit constructions keep compiling.
+ * A direction-aware policy (e.g. [TrendAlignFilter]) reads it; null/NEUTRAL means fail-open (keep).
  */
-data class ReplayFeatureSet(val values: Map<FeatureKey, Double?>) {
+data class ReplayFeatureSet(
+    val values: Map<FeatureKey, Double?>,
+    val takenDirection: SignalDirection? = null,
+) {
     operator fun get(key: FeatureKey): Double? = values[key]
 }
 
@@ -191,6 +199,46 @@ class MinAvgConfidenceFilter(val threshold: Double = 0.58) : ReplayPolicy {
     }
 }
 
+/**
+ * VETO a taken trade whose direction is COUNTER to the lookahead-safe 4h trend ([FeatureKey.TREND_SLOPE_PCT_4H]):
+ * a LONG while the 4h slope points down, or a SHORT while it points up. The sign convention is IDENTICAL to the
+ * horse-race B1 arm ([HorseRaceArms.trendDirection]): slope>0 is LONG-aligned, slope<0 is SHORT-aligned.
+ *
+ * [margin] (>= 0) is a symmetric deadband: a trade is vetoed only when the trend opposes it by MORE than [margin],
+ * so near-flat slopes (|slope| <= margin) and ALL with-trend trades are KEPT. margin=0 ⇒ veto any counter-trend.
+ * Strict inequalities ⇒ an exact-flat slope (0) and the exact ±[margin] boundary are KEPT (a veto filter fails
+ * safe on "no clear trend"; this intentionally differs from B1, which excludes a flat slope as unscoreable).
+ * Fails OPEN (keep) when the slope OR the taken direction is missing, or the direction is NEUTRAL.
+ *
+ * EVAL-ONLY (Loop 34): captures largely the SAME beta as B1 (naive 4h-trend); a strong in-sample fit on ONE
+ * regime is SIGN-not-proof. promotion/liveEligible stay false; advance only after a generalization check.
+ */
+class TrendAlignFilter(val margin: Double = PRIMARY_MARGIN) : ReplayPolicy {
+    override val name: String = "trend-align(margin=$margin)" +
+        if (margin == PRIMARY_MARGIN) " [PRIMARY]" else " [SENSITIVITY; primary margin=$PRIMARY_MARGIN]"
+
+    override fun decide(features: ReplayFeatureSet, votes: ProviderVotes): ReplayAction {
+        val slope = features[FeatureKey.TREND_SLOPE_PCT_4H] ?: return ReplayAction.TakeRecorded // fail-open: no trend
+        val counterTrend = when (features.takenDirection) {
+            SignalDirection.LONG -> slope < -margin
+            SignalDirection.SHORT -> slope > margin
+            else -> false // NEUTRAL or null direction → fail-open (keep)
+        }
+        return if (counterTrend) {
+            ReplayAction.Veto("trend-align: dir=${features.takenDirection} slope4h=$slope counter-trend (margin=$margin)")
+        } else {
+            ReplayAction.TakeRecorded
+        }
+    }
+
+    companion object {
+        const val PRIMARY_MARGIN: Double = 0.0
+
+        /** Pre-registered margins — an ad-hoc margin would be an unregistered tuning knob (mirrors discount-k). */
+        val MARGIN_REGISTER: Set<Double> = setOf(0.0, 0.05, 0.1)
+    }
+}
+
 /** Resolves a CLI `--filter=` spec to a [ReplayPolicy] (standard) or a [ReplayMemoryPolicy] (RAG memory). */
 object FilterRegistry {
     fun parse(spec: String): ReplayPolicy {
@@ -204,6 +252,8 @@ object FilterRegistry {
                 spec.substringAfter(":").toDoubleOrNull()
                     ?: throw IllegalArgumentException("minconf threshold must be a number, got '${spec.substringAfter(":")}'"),
             )
+            spec == "trend-align" -> TrendAlignFilter(TrendAlignFilter.PRIMARY_MARGIN)
+            spec.startsWith("trend-align:") -> TrendAlignFilter(parseTrendAlignMargin(spec.substringAfter(":")))
             else -> ThresholdFilter.parse(spec)
         }
     }
@@ -243,5 +293,17 @@ object FilterRegistry {
             "ragmemory-discount k must be one of ${RagMemoryDiscountPolicy.K_REGISTER.sorted()} (pre-registered), got $k"
         }
         return k
+    }
+
+    /** trend-align margin must be a finite, PRE-REGISTERED value — no ad-hoc tuning knob (mirrors [parseDiscountK]). */
+    private fun parseTrendAlignMargin(raw: String): Double {
+        val m = raw.toDoubleOrNull()
+            ?: throw IllegalArgumentException("trend-align margin must be a number, got '$raw'")
+        require(m.isFinite()) { "trend-align margin must be finite, got '$raw'" }
+        require(m >= 0.0) { "trend-align margin must be >= 0, got '$raw'" }
+        require(m in TrendAlignFilter.MARGIN_REGISTER) {
+            "trend-align margin must be one of ${TrendAlignFilter.MARGIN_REGISTER.sorted()} (pre-registered), got $m"
+        }
+        return m
     }
 }

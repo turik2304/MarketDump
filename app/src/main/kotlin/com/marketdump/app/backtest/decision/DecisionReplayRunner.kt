@@ -561,6 +561,7 @@ internal data class ReplayReport(
                 "excluded-by-exporter(no source_cycle_id)=${excludedMissingCycleId ?: "n/a (older fixture)"}",
         )
         appendLine()
+        renderTrendAlignCaveat()
         renderMemorySection()
         if (pairedGateApplicable) {
             renderPairedGate(r)
@@ -626,6 +627,12 @@ internal data class ReplayReport(
             "## Veto audit (${vetoed.size} removed: ${audit.droppedWinners} winners / ${audit.droppedLosers} losers; " +
                 "each was a TAKEN trade scored as 0R)",
         )
+        val byDir = ReplayMetrics.dropAuditByDirection(scored)
+        appendLine(
+            "- by direction: LONG dropped ${byDir.longDroppedWinners}W/${byDir.longDroppedLosers}L " +
+                "(${byDir.longTotal}) · SHORT dropped ${byDir.shortDroppedWinners}W/${byDir.shortDroppedLosers}L " +
+                "(${byDir.shortTotal})",
+        )
         if (vetoed.isEmpty()) {
             appendLine("_none_")
         } else {
@@ -639,6 +646,22 @@ internal data class ReplayReport(
                 )
             }
         }
+        appendLine()
+    }
+
+    /**
+     * PERSISTED caveat for `trend-align` runs (Loop 34) — written into report.md itself (the stdout echo in
+     * DecisionReplayMain is NOT persisted). Keyed narrowly on the policy name so other filters are unaffected.
+     */
+    private fun StringBuilder.renderTrendAlignCaveat() {
+        if (!policyName.startsWith("trend-align")) return
+        appendLine(
+            "> ⚠️ CAVEAT (trend-align, eval-only): this filter captures largely the SAME beta as the horse-race " +
+                "B1 arm (naive 4h-trend). The slope is entry-time / lookahead-safe (NOT leakage), but a strong " +
+                "in-sample fit on ONE regime is SIGN-not-proof. Do NOT advance to a live shadow on this result " +
+                "alone — it must first clear a GENERALIZATION check (chronological first-half/second-half split " +
+                "AND a fresh later/opposite-regime fixture, each with LB>0). promotion/liveEligible stay false.",
+        )
         appendLine()
     }
 

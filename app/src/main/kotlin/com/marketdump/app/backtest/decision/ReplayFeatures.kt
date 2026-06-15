@@ -45,7 +45,7 @@ internal class ReplayFeatures(private val klineProvider: KlineProvider) {
         values[FeatureKey.VOLATILITY_PCT_4H] = volatilityPercent(fourH, VOL_WINDOW)
         values[FeatureKey.TREND_SLOPE_PCT_4H] = trendSlopePercent(fourH, VOL_WINDOW)
         values[FeatureKey.RANGE_PCT_4H] = rangePercent(fourH, VOL_WINDOW)
-        return ReplayFeatureSet(values)
+        return ReplayFeatureSet(values, takenDirection = direction)
     }
 
     /** Fetch the candles ending at entry; keep CONFIRMED ones whose close is <= entry - 60s; OLDEST→NEWEST. */

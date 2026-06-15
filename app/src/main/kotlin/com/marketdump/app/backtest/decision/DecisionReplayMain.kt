@@ -31,6 +31,9 @@ import java.io.File
  *                        confidence-discount — deflate conf by k×overconfidence-gap then re-apply the live gate;
  *                        k∈{0.25,0.5,1.0}, default 0.5). Memory needs exit_time_ms +
  *                        outcome_created_at_ms in the fixture (re-export with the updated SQL) or it refuses.
+ *                        Or "trend-align[:margin]" — VETO a COUNTER-trend trade (LONG when 4h slope<−margin,
+ *                        SHORT when slope>+margin; B1 sign convention, fail-open on null); margin∈{0.0,0.05,0.1},
+ *                        default 0.0. EVAL-ONLY; ≈ B1 beta, one-regime SIGN-not-proof (see report.md caveat).
  *   --seed=<long>        (horse-race) B0 random-direction seed; (horse-race/restraint) bootstrap seed; default 42.
  *   --horizon-hours=<n>  (horse-race/restraint) fixed forward sim window, default 48 (NOT A's recorded exit).
  *   --restraint-scope=<gate-only|all-directional>  (restraint) default "gate-only" (consensus + avg-confidence
@@ -43,6 +46,7 @@ import java.io.File
  *
  *   ./gradlew :app:decisionReplay --args='--filter=ragmemory --prediction="thin coverage at N=31"'
  *   ./gradlew :app:decisionReplay --args='--filter=ragmemory-discount:0.5 --prediction="beats veto: ΔnetR>=+0.93R, winners-sacrificed<4"'
+ *   ./gradlew :app:decisionReplay --args='--filter=trend-align --prediction="beats do-nothing: ΔnetR>=+0.93R, winners-sacrificed<=3, LB>0"'
  *   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
  *   ./gradlew :app:decisionReplay --args='--mode=restraint --restraint-scope=gate-only --prediction="gate netR>=0" --horizon-hours=48'
  */
@@ -74,7 +78,9 @@ fun main(args: Array<String>) = runBlocking {
                 if (memoryPolicy is RagMemoryDiscountPolicy) echoDiscountBar(memoryPolicy)
                 runner.run(fixture, memoryPolicy, prediction).render()
             } else {
-                runner.run(fixture, FilterRegistry.parse(filterSpec), prediction).render()
+                val policy = FilterRegistry.parse(filterSpec)
+                if (policy is TrendAlignFilter) echoTrendAlignBar(policy)
+                runner.run(fixture, policy, prediction).render()
             }
             "horse-race" -> runner.runHorseRace(fixture, prediction, config, seed, horizonHours).render()
             "restraint" -> {
@@ -119,5 +125,32 @@ private fun echoDiscountBar(p: RagMemoryDiscountPolicy) {
     println(
         "   pre-registered bar: BEATS ragmemory-veto iff ΔnetR>=+0.93R AND winners-sacrificed<4 AND a tighter " +
             "ΔmeanR 95% LB. Eval-only; promotion/liveEligible=false.",
+    )
+}
+
+/**
+ * Operator-facing stdout echo of the pre-registered bar + the one-regime/beta caveat for a trend-align run
+ * (predict-before-measure). The persisted caveat lives in report.md (ReplayReport.renderTrendAlignCaveat); the
+ * policy NAME carries the margin + PRIMARY/SENSITIVITY there, so for margin≠PRIMARY this run can't read as a
+ * headline pass/fail.
+ */
+private fun echoTrendAlignBar(p: TrendAlignFilter) {
+    val role = if (p.margin == TrendAlignFilter.PRIMARY_MARGIN) {
+        "PRIMARY — the pre-registered headline margin"
+    } else {
+        "SENSITIVITY ONLY — the primary bar applies to margin=${TrendAlignFilter.PRIMARY_MARGIN}"
+    }
+    println("== trend-align margin=${p.margin} [$role] ==")
+    println(
+        "   rule: veto LONG if slope4h < -margin, veto SHORT if slope4h > +margin (B1 sign convention); " +
+            "fail-open on null slope/direction.",
+    )
+    println(
+        "   pre-registered bar: BEATS doing nothing iff ΔnetR>=+0.93R AND winners-sacrificed<=3 AND ΔmeanR 95% " +
+            "LB>0. Eval-only; promotion/liveEligible=false.",
+    )
+    println(
+        "   ⚠️ same beta as horse-race B1; one-regime in-sample fit is SIGN-not-proof — needs a generalization " +
+            "check before any live shadow.",
     )
 }

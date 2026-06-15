@@ -77,4 +77,21 @@ class EntryFilterTest {
         // a memory spec must route through parseMemory(), never parse()
         assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("ragmemory-discount:0.5") }
     }
+
+    @Test
+    fun `registry resolves trend-align with default and explicit registered margins`() {
+        assertEquals(TrendAlignFilter.PRIMARY_MARGIN, (FilterRegistry.parse("trend-align") as TrendAlignFilter).margin)
+        assertEquals(0.05, (FilterRegistry.parse("trend-align:0.05") as TrendAlignFilter).margin)
+        assertEquals(0.1, (FilterRegistry.parse("trend-align:0.1") as TrendAlignFilter).margin)
+    }
+
+    @Test
+    fun `trend-align rejects empty, non-numeric, non-finite, negative, and out-of-register margins`() {
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("trend-align:") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("trend-align:abc") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("trend-align:NaN") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("trend-align:Infinity") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("trend-align:-0.01") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("trend-align:0.02") }
+    }
 }

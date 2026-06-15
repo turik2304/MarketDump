@@ -298,4 +298,60 @@ class DecisionReplayRunnerTest {
         assertEquals(2, a.droppedLosers)
         assertEquals(3, a.total)
     }
+
+    // ---- trend-align (Loop 34) ----
+
+    private fun scDir(dir: String, pnl: Double, r: Double, action: ReplayAction, day: Long) = ReplayMetrics.ScoredCase(
+        ReplayCase(
+            decisionId = "d", cycleId = "c", symbol = "BTCUSDT", direction = dir,
+            entryTimeMs = 0, entryPrice = 100.0, stopLossPrice = 99.0, targetPrice = 103.0,
+            positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+            outcome = ReplayOutcome(exitReason = "X", pnlPercent = pnl),
+        ),
+        action, r, ReplayFeatureSet(emptyMap()), day,
+    )
+
+    @Test
+    fun `dropAuditByDirection splits vetoed winners and losers per side, ignoring kept trades`() {
+        val scored = listOf(
+            scDir("LONG", 2.0, 2.0, ReplayAction.Veto("lw"), 1), // LONG vetoed winner
+            scDir("LONG", -1.0, -1.0, ReplayAction.Veto("ll"), 2), // LONG vetoed loser
+            scDir("SHORT", -2.0, -2.0, ReplayAction.Veto("sl"), 3), // SHORT vetoed loser
+            scDir("SHORT", 1.5, 1.5, ReplayAction.TakeRecorded, 4), // kept ⇒ ignored
+        )
+        val a = ReplayMetrics.dropAuditByDirection(scored)
+        assertEquals(1, a.longDroppedWinners)
+        assertEquals(1, a.longDroppedLosers)
+        assertEquals(0, a.shortDroppedWinners)
+        assertEquals(1, a.shortDroppedLosers)
+        assertEquals(2, a.longTotal)
+        assertEquals(1, a.shortTotal)
+    }
+
+    @Test
+    fun `trend-align run vetoes the counter-trend side and renders the gate, per-side audit, and persisted caveat`() = runTest {
+        val entry = 100 * h1
+        // closes 140 (oldest) -> 101 (newest) in time order ⇒ a clean DOWNTREND ⇒ 4h slope < 0.
+        val klines = (1..40).map { candle(entry - it * h1, 100.0 + it) }
+        val runner = DecisionReplayRunner(FakeKlineProvider(klines))
+        fun case(id: String, dir: String, pnl: Double) = ReplayCase(
+            decisionId = id, cycleId = "c-$id", symbol = "BTCUSDT", direction = dir,
+            entryTimeMs = entry, entryPrice = 100.0, stopLossPrice = 98.0, targetPrice = 104.0,
+            positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+            outcome = ReplayOutcome(exitReason = "X", pnlPercent = pnl),
+        )
+        // LONG into a downtrend = counter-trend ⇒ vetoed; SHORT = with-trend ⇒ kept.
+        val fixture = ReplayFixture(
+            schemaVersion = 1,
+            cases = listOf(case("longCounter", "LONG", -1.0), case("shortWith", "SHORT", 2.0)),
+        )
+        val report = runner.run(fixture, TrendAlignFilter(0.0), "trend-align smoke")
+        assertTrue(report.pairedGateApplicable) // trend-align is a subtractive gate, not report-only
+        assertEquals(1, report.result.vetoedN) // only the counter-trend LONG
+        val md = report.render()
+        assertTrue(md.contains("deltaNetRTotal"), "trend-align keeps the paired Δnet-R gate")
+        assertTrue(md.contains("by direction:"), "per-side drop audit is rendered")
+        assertTrue(md.contains("CAVEAT (trend-align"), "the one-regime/beta caveat is PERSISTED in report.md")
+        assertTrue(md.contains("trend-align(margin=0.0"), "policy name carries the margin in the report")
+    }
 }
