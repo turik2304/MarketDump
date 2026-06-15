@@ -258,4 +258,44 @@ class DecisionReplayRunnerTest {
         assertTrue(vetoMode.pairedGateApplicable)
         assertTrue(vetoMode.render().contains("deltaNetRTotal"), "veto mode keeps the paired gate")
     }
+
+    @Test
+    fun `ragmemory-discount run renders the paired gate and the drop-audit winners-losers tally`() = runTest {
+        val entryA = 100 * h1
+        val entryB = 200 * h1
+        val klines = (1..40).map { candle(entryA - it * h1, 100.0 + it) }
+        val runner = DecisionReplayRunner(FakeKlineProvider(klines))
+        fun longCase(id: String, entryMs: Long, exitMs: Long, pnl: Double) = ReplayCase(
+            decisionId = id, cycleId = "c-$id", symbol = "BTCUSDT", direction = "LONG",
+            entryTimeMs = entryMs, entryPrice = 100.0, stopLossPrice = 98.0, targetPrice = 104.0,
+            positionSizePercent = 5.0, consensusScore = 1.0, riskScore = 0.0, providers = emptyList(),
+            outcome = ReplayOutcome(exitReason = "X", pnlPercent = pnl, exitTimeMs = exitMs, outcomeCreatedAtMs = exitMs + 60_000),
+        )
+        val fixture = ReplayFixture(
+            schemaVersion = 1,
+            cases = listOf(longCase("A", entryA, entryA + h1, 2.0), longCase("B", entryB, entryB + h1, -1.0)),
+        )
+        // empty providers ⇒ conf null ⇒ discount fails open (0 dropped); we assert the WIRING + RENDER, not a veto
+        // (the decide() logic is covered exhaustively by RagMemoryDiscountPolicyTest).
+        val report = runner.run(fixture, RagMemoryDiscountPolicy(0.5, 0.58, 0.667), "discount smoke")
+        assertTrue(report.pairedGateApplicable) // discount is NOT report-only
+        val md = report.render()
+        assertTrue(md.contains("deltaNetRTotal"), "discount keeps the paired Δnet-R gate")
+        assertTrue(md.contains("winners /") && md.contains("losers"), "drop-audit shows the winners/losers tally")
+        assertTrue(md.contains("ragmemory-discount(k=0.5"), "policy name carries k + thresholds in the report")
+    }
+
+    @Test
+    fun `dropAudit counts vetoed winners and losers, ignoring kept trades`() {
+        val scored = listOf(
+            sc(2.0, 2.0, ReplayAction.Veto("w"), 1), // vetoed winner
+            sc(-1.0, -1.0, ReplayAction.Veto("l1"), 2), // vetoed loser
+            sc(-3.0, -3.0, ReplayAction.Veto("l2"), 3), // vetoed loser
+            sc(1.5, 1.5, ReplayAction.TakeRecorded, 4), // kept ⇒ ignored
+        )
+        val a = ReplayMetrics.dropAudit(scored)
+        assertEquals(1, a.droppedWinners)
+        assertEquals(2, a.droppedLosers)
+        assertEquals(3, a.total)
+    }
 }

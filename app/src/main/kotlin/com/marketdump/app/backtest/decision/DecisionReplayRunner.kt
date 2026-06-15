@@ -621,7 +621,11 @@ internal data class ReplayReport(
         )
         appendLine()
         val vetoed = scored.filter { it.vetoed }
-        appendLine("## Veto audit (${vetoed.size} removed; each was a TAKEN trade scored as 0R)")
+        val audit = ReplayMetrics.dropAudit(scored)
+        appendLine(
+            "## Veto audit (${vetoed.size} removed: ${audit.droppedWinners} winners / ${audit.droppedLosers} losers; " +
+                "each was a TAKEN trade scored as 0R)",
+        )
         if (vetoed.isEmpty()) {
             appendLine("_none_")
         } else {

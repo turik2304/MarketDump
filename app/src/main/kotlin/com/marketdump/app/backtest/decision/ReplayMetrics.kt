@@ -295,6 +295,18 @@ internal object ReplayMetrics {
         )
     }
 
+    /**
+     * Win/loss split of the trades a subtractive policy DROPPED (vetoed) — the cost side of the gate. A discount
+     * that beats the binary veto should drop FEWER winners (the Loop-32 veto sacrificed 4 of 10). Pure; testable.
+     */
+    data class DropAudit(val droppedWinners: Int, val droppedLosers: Int, val total: Int)
+
+    fun dropAudit(scored: List<ScoredCase>): DropAudit {
+        val dropped = scored.filter { it.vetoed }
+        val winners = dropped.count { it.realizedR > 0.0 }
+        return DropAudit(droppedWinners = winners, droppedLosers = dropped.size - winners, total = dropped.size)
+    }
+
     private fun sgn(v: Double): Int = when {
         v > 0.0 -> 1
         v < 0.0 -> -1

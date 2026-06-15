@@ -50,4 +50,31 @@ class EntryFilterTest {
         assertTrue(f.decide(features(FeatureKey.AVG_CONFIDENCE to 0.70), noVotes) is ReplayAction.TakeRecorded)
         assertTrue(f.decide(features(FeatureKey.AVG_CONFIDENCE to null), noVotes) is ReplayAction.TakeRecorded)
     }
+
+    @Test
+    fun `registry resolves ragmemory-discount with default and explicit k plus threaded thresholds`() {
+        assertTrue(FilterRegistry.isMemory("ragmemory-discount"))
+        assertTrue(FilterRegistry.isMemory("ragmemory-discount:0.25"))
+        val d = FilterRegistry.parseMemory("ragmemory-discount") as RagMemoryDiscountPolicy
+        assertEquals(RagMemoryDiscountPolicy.PRIMARY_K, d.k)
+        assertEquals(0.58, d.confThreshold) // PROD gate default, not the harness 0.6
+        assertEquals(0.667, d.consensusThreshold)
+        assertEquals(0.25, (FilterRegistry.parseMemory("ragmemory-discount:0.25") as RagMemoryDiscountPolicy).k)
+        assertEquals(1.0, (FilterRegistry.parseMemory("ragmemory-discount:1.0") as RagMemoryDiscountPolicy).k)
+        val custom = FilterRegistry.parseMemory(
+            "ragmemory-discount:0.5", confThreshold = 0.60, consensusThreshold = 0.70,
+        ) as RagMemoryDiscountPolicy
+        assertEquals(0.60, custom.confThreshold)
+        assertEquals(0.70, custom.consensusThreshold)
+    }
+
+    @Test
+    fun `ragmemory-discount rejects an out-of-register or non-numeric k`() {
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parseMemory("ragmemory-discount:0.7") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parseMemory("ragmemory-discount:0.75") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parseMemory("ragmemory-discount:abc") }
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parseMemory("ragmemory-discount:") }
+        // a memory spec must route through parseMemory(), never parse()
+        assertThrows(IllegalArgumentException::class.java) { FilterRegistry.parse("ragmemory-discount:0.5") }
+    }
 }

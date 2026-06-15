@@ -26,8 +26,10 @@ import java.io.File
  *                        measure ΔR(P_all−P_gate) = the value of the gate. Eval-only (skill-vs-luck/beta).
  *   --filter=<spec>      (filter mode) default "erchop"; also "minconf[:thr]", a generic "KEY:OP:THRESHOLD"
  *                        (e.g. "ci_1h:gt:61.8"; unknown feature keys are rejected), or a RAG-memory policy:
- *                        "ragmemory" (REPORT-ONLY retrieval + calibration metrics) or "ragmemory-veto"
- *                        (conservative memory veto through the paired gate). Memory needs exit_time_ms +
+ *                        "ragmemory" (REPORT-ONLY retrieval + calibration metrics), "ragmemory-veto"
+ *                        (conservative memory veto through the paired gate), or "ragmemory-discount[:k]" (soft
+ *                        confidence-discount — deflate conf by k×overconfidence-gap then re-apply the live gate;
+ *                        k∈{0.25,0.5,1.0}, default 0.5). Memory needs exit_time_ms +
  *                        outcome_created_at_ms in the fixture (re-export with the updated SQL) or it refuses.
  *   --seed=<long>        (horse-race) B0 random-direction seed; (horse-race/restraint) bootstrap seed; default 42.
  *   --horizon-hours=<n>  (horse-race/restraint) fixed forward sim window, default 48 (NOT A's recorded exit).
@@ -35,8 +37,12 @@ import java.io.File
  *                        rejections — the AI conviction gate). "all-directional" = every rejection (diagnostic).
  *   --fixture=<path>     default build/decision-replay/fixture.json (export via
  *                        scripts/export-decision-replay-fixture.sh — read-only, never at compute time here)
+ *   --discount-conf-threshold=<n>  (ragmemory-discount) the min-avg-confidence the discount RE-APPLIES; default
+ *                        0.58 = the PROD gate the trades were taken under (Loop 22), NOT the harness AppConfig
+ *                        default 0.6. (Consensus threshold is read from config.minConsensusRatio = 0.667.)
  *
  *   ./gradlew :app:decisionReplay --args='--filter=ragmemory --prediction="thin coverage at N=31"'
+ *   ./gradlew :app:decisionReplay --args='--filter=ragmemory-discount:0.5 --prediction="beats veto: ΔnetR>=+0.93R, winners-sacrificed<4"'
  *   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
  *   ./gradlew :app:decisionReplay --args='--mode=restraint --restraint-scope=gate-only --prediction="gate netR>=0" --horizon-hours=48'
  */
@@ -49,6 +55,7 @@ fun main(args: Array<String>) = runBlocking {
     val horizonHours = argValue(args, "--horizon-hours")?.toIntOrNull() ?: 48
     val restraintScope = argValue(args, "--restraint-scope") ?: "gate-only"
     val fixturePath = argValue(args, "--fixture") ?: "build/decision-replay/fixture.json"
+    val discountConfThreshold = argValue(args, "--discount-conf-threshold")?.toDoubleOrNull() ?: 0.58
 
     val file = File(fixturePath)
     if (!file.exists()) {
@@ -63,7 +70,9 @@ fun main(args: Array<String>) = runBlocking {
         val runner = DecisionReplayRunner(klineProvider)
         val rendered = when (mode) {
             "filter" -> if (FilterRegistry.isMemory(filterSpec)) {
-                runner.run(fixture, FilterRegistry.parseMemory(filterSpec), prediction).render()
+                val memoryPolicy = FilterRegistry.parseMemory(filterSpec, discountConfThreshold, config.minConsensusRatio)
+                if (memoryPolicy is RagMemoryDiscountPolicy) echoDiscountBar(memoryPolicy)
+                runner.run(fixture, memoryPolicy, prediction).render()
             } else {
                 runner.run(fixture, FilterRegistry.parse(filterSpec), prediction).render()
             }
@@ -90,3 +99,25 @@ fun main(args: Array<String>) = runBlocking {
 /** Reads `--key=value` (value may be quoted). Returns null if absent. */
 private fun argValue(args: Array<String>, key: String): String? =
     args.firstOrNull { it.startsWith("$key=") }?.substringAfter("=")?.trim('"')
+
+/**
+ * Operator-facing stdout echo of the pre-registered bar + re-applied thresholds for a ragmemory-discount run
+ * (predict-before-measure). Not persisted to report.md — the policy NAME carries k + thresholds + PRIMARY/SENSITIVITY
+ * there; for k≠PRIMARY this loudly flags the run as sensitivity-only so it can't read as a headline pass/fail.
+ */
+private fun echoDiscountBar(p: RagMemoryDiscountPolicy) {
+    val role = if (p.k == RagMemoryDiscountPolicy.PRIMARY_K) {
+        "PRIMARY — the pre-registered headline k"
+    } else {
+        "SENSITIVITY ONLY — the primary bar applies to k=${RagMemoryDiscountPolicy.PRIMARY_K}"
+    }
+    println("== ragmemory-discount k=${p.k} [$role] ==")
+    println(
+        "   re-applied live gate: conf>=${p.confThreshold} (PROD gate the trades were taken under, Loop 22; " +
+            "NOT the harness 0.6 default), consensus>=${p.consensusThreshold}",
+    )
+    println(
+        "   pre-registered bar: BEATS ragmemory-veto iff ΔnetR>=+0.93R AND winners-sacrificed<4 AND a tighter " +
+            "ΔmeanR 95% LB. Eval-only; promotion/liveEligible=false.",
+    )
+}

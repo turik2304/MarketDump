@@ -209,12 +209,39 @@ object FilterRegistry {
     }
 
     /** True for the memory-aware policies, which run through the [ReplayMemoryPolicy] path, not [parse]. */
-    fun isMemory(spec: String): Boolean = spec == "ragmemory" || spec == "ragmemory-veto"
+    fun isMemory(spec: String): Boolean =
+        spec == "ragmemory" || spec == "ragmemory-veto" ||
+            spec == "ragmemory-discount" || spec.startsWith("ragmemory-discount:")
 
-    /** Resolve a memory-policy spec (caller checks [isMemory] first). */
-    fun parseMemory(spec: String): ReplayMemoryPolicy = when (spec) {
-        "ragmemory" -> RagMemoryPolicy(veto = false)
-        "ragmemory-veto" -> RagMemoryPolicy(veto = true)
-        else -> throw IllegalArgumentException("not a memory filter: '$spec' (expected ragmemory | ragmemory-veto)")
+    /**
+     * Resolve a memory-policy spec (caller checks [isMemory] first). [confThreshold]/[consensusThreshold] are the
+     * live gate the discount RE-APPLIES — passed IN (not read from the harness AppConfig) so the discount uses the
+     * PROD gate the trades were TAKEN under: conf 0.58 (Loop 22), NOT the harness AppConfig default 0.6; consensus
+     * 0.667 (matches prod). Inert for `ragmemory`/`ragmemory-veto` (they don't re-apply the gate).
+     */
+    fun parseMemory(
+        spec: String,
+        confThreshold: Double = 0.58,
+        consensusThreshold: Double = 0.667,
+    ): ReplayMemoryPolicy = when {
+        spec == "ragmemory" -> RagMemoryPolicy(veto = false)
+        spec == "ragmemory-veto" -> RagMemoryPolicy(veto = true)
+        spec == "ragmemory-discount" ->
+            RagMemoryDiscountPolicy(RagMemoryDiscountPolicy.PRIMARY_K, confThreshold, consensusThreshold)
+        spec.startsWith("ragmemory-discount:") ->
+            RagMemoryDiscountPolicy(parseDiscountK(spec.substringAfter(":")), confThreshold, consensusThreshold)
+        else -> throw IllegalArgumentException(
+            "not a memory filter: '$spec' (expected ragmemory | ragmemory-veto | ragmemory-discount[:k])",
+        )
+    }
+
+    /** Discount k must be a PRE-REGISTERED value — an ad-hoc k would be an unregistered tuning knob (Codex). */
+    private fun parseDiscountK(raw: String): Double {
+        val k = raw.toDoubleOrNull()
+            ?: throw IllegalArgumentException("ragmemory-discount k must be a number, got '$raw'")
+        require(k in RagMemoryDiscountPolicy.K_REGISTER) {
+            "ragmemory-discount k must be one of ${RagMemoryDiscountPolicy.K_REGISTER.sorted()} (pre-registered), got $k"
+        }
+        return k
     }
 }
