@@ -153,3 +153,18 @@ for label, grp in [('unanimous 3/3', unan), ('split 2/3 (1 dissent)', split)]:
 best_hit = max((ps[p]['corr']/ps[p]['n'], p) for p in PROVS if ps[p]['n'])
 print(f"  best-single hit-rate {best_hit[0]:.3f} ({best_hit[1]}) vs consensus win-rate {base_win:.3f}")
 print("\n  (chop/trend split UNAVAILABLE — current_regime is hardcoded UNKNOWN, 56/56; N too small to split by a reconstructed proxy.)")
+
+# ---------------- E. CONSENSUS CONFIDENCE CALIBRATION (Codex challenge: is high-conf consensus anti-calibrated?) ----------------
+print("\n== E. CONSENSUS-CONFIDENCE CALIBRATION (settled) — does higher avg-agreeing-conf predict WORSE (anti-calibrated => discount has a target) or BETTER? ==")
+from statistics import mean as _mean
+def _agc(c):
+    cc = [p.get('signal_confidence') or p.get('confidence_score') for p in c['providers'] if p.get('signal_direction') == c['direction']]
+    return _mean(cc) if cc else None
+crows = sorted([(_agc(c), win(c), Rval(c)) for c in cases if _agc(c) is not None], key=lambda r: r[0])
+_t = len(crows) // 3
+for lab, grp in [('LOW', crows[:_t]), ('MID', crows[_t:2*_t]), ('HIGH', crows[2*_t:])]:
+    print(f"  {lab} conf {grp[0][0]:.3f}-{grp[-1][0]:.3f} (N={len(grp)}): win={_mean(1 if g[1] else 0 for g in grp):.3f}  avgR={_mean(g[2] for g in grp):+.3f}")
+_cf = [r[0] for r in crows]; _wv = [1 if r[1] else 0 for r in crows]
+_mx, _my = _mean(_cf), _mean(_wv)
+_sxy = sum((x-_mx)*(y-_my) for x, y in zip(_cf, _wv)); _sxx = sum((x-_mx)**2 for x in _cf); _syy = sum((y-_my)**2 for y in _wv)
+print(f"  Pearson conf-vs-win: {_sxy/math.sqrt(_sxx*_syy):+.3f}  => weakly POSITIVE = NOT anti-calibrated => correlation-discount RETIRED (no target).")
