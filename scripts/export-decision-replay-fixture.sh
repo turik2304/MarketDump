@@ -26,4 +26,6 @@ bash "$HERE/db-query.sh" < "$SQL_FILE" | grep '^{' > "$OUT"
 # that simply has no cases or no directional non_actions yet.
 CASES=$( { grep -o '"decision_id"' "$OUT" || true; } | wc -l | tr -d ' ')
 NONACT=$( { grep -o '"non_action_id"' "$OUT" || true; } | wc -l | tr -d ' ')
-echo "wrote $OUT ($CASES cases, $NONACT non_actions)"
+# candidate_points (schema v3): each carries exactly one "decision_ts_ms" key (unique to that section).
+CANDPTS=$( { grep -o '"decision_ts_ms"' "$OUT" || true; } | wc -l | tr -d ' ')
+echo "wrote $OUT ($CASES cases, $NONACT non_actions, $CANDPTS candidate_points)"

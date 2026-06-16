@@ -4,7 +4,11 @@
 -- (app/src/main/kotlin/com/marketdump/app/backtest/decision/DecisionReplayFixture.kt). One `cases` entry per
 -- OPEN_LONG / OPEN_SHORT decision that HAS a realized outcome and a non-null source_cycle_id, PLUS a
 -- `non_actions` array of REJECTED directional decisions (committee leaned LONG/SHORT but the gate said
--- NoAction) for the eval-only `--mode=restraint` value-of-restraint measure (Increment 2).
+-- NoAction) for the eval-only `--mode=restraint` value-of-restraint measure (Increment 2), PLUS (schema v3) a
+-- `candidate_points` array — the FULL considered (cycle, symbol) decision space with each provider's RAW signals
+-- for the symbol, for the eval-only `--mode=candidate-set` backtest (Loop 36). The harness resolves votes + the
+-- consensus gate with EXACT ProviderVoteResolver semantics from those raw signals (the `cases.providers`
+-- projection is only an approximation — see its note). Votes are entry-time metadata, NOT outcomes (oracle-safe).
 --
 -- Run via scripts/export-decision-replay-fixture.sh, which pipes this through scripts/db-query.sh
 -- (forces `default_transaction_read_only = on`). This file NEVER writes; the replay harness reads only the
@@ -16,7 +20,7 @@
 \pset tuples_only on
 
 SELECT jsonb_build_object(
-  'schema_version', 2,
+  'schema_version', 3,
   'generated_at_utc', to_char((now() AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   'source_query', 'docs/ops/loop/sql/decision_replay_fixture.sql',
   -- Honesty diagnostic: OPEN trades with a realized outcome but NO source_cycle_id are excluded below
@@ -51,6 +55,71 @@ SELECT jsonb_build_object(
     ) ORDER BY n.timestamp)
     FROM non_actions n
     WHERE n.considered_direction IN ('LONG', 'SHORT') AND n.hypothetical_entry_price > 0
+  ), '[]'::jsonb),
+  -- candidate_points (schema v3): the FULL considered decision space for the eval-only `--mode=candidate-set`
+  -- backtest. One entry per (cycle, primary_symbol) unit, with each provider's RAW signals for that symbol so the
+  -- harness resolves votes + the consensus gate with EXACT ProviderVoteResolver semantics (count LONG/SHORT,
+  -- NEUTRAL on tie, avg matching-direction confidence) — the `cases.providers` projection above is only a
+  -- strongest-signal approximation. `has_taken` EXACT-matches the taken set via decisions.source_cycle_id;
+  -- population gating (>=2 resolved providers + non-tied majority) is applied IN the harness, not here. A provider
+  -- with no directional/NEUTRAL signal for the symbol is omitted (mirrors resolveVote returning null). Standalone
+  -- scalar subquery (no dependency on the taken-cases FROM clause).
+  'candidate_points', COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'cycle_id', u.cycle_id,
+      'symbol', u.symbol,
+      'decision_ts_ms', u.ts_ms,
+      'has_taken', u.has_taken,
+      'providers', u.providers
+    ) ORDER BY u.ts_ms, u.symbol)
+    FROM (
+      SELECT
+        a.cycle_id,
+        a.primary_symbol AS symbol,
+        -- decision_ts = max analysis ts over ALL of this (cycle, symbol)'s providers INCLUDING no-signal ones:
+        -- the live committee waits for EVERY provider before deciding, so dropping no-signal rows here would
+        -- anchor the entry earlier than the real decision and fill from a not-yet-tradable candle. Filter
+        -- no-signal providers OUT of the `providers` array (below), NOT out of the timestamp aggregate.
+        (extract(epoch FROM (max(a.ts) AT TIME ZONE 'UTC')) * 1000)::bigint AS ts_ms,
+        EXISTS (
+          SELECT 1 FROM decisions d
+          WHERE d.source_cycle_id = a.cycle_id AND d.symbol = a.primary_symbol
+            AND d.decision_type IN ('OPEN_LONG', 'OPEN_SHORT')
+        ) AS has_taken,
+        COALESCE(
+          jsonb_agg(jsonb_build_object(
+            'provider', a.provider,
+            'model_id', a.model_id,
+            'signals', a.signals
+          ) ORDER BY a.model_id) FILTER (WHERE jsonb_array_length(a.signals) > 0),
+          '[]'::jsonb
+        ) AS providers
+      FROM (
+        -- Latest analysis row per (cycle, primary_symbol, model) — mirrors DecisionEngineImpl's per-model dedup —
+        -- carrying that row's signals for its primary_symbol (LONG/SHORT/NEUTRAL only; '[]' if it abstained).
+        SELECT DISTINCT ON (ar.cycle_id, ar.primary_symbol, ar.model_id)
+          ar.cycle_id,
+          ar.primary_symbol,
+          ar.model_id,
+          ar.provider,
+          ar.timestamp AS ts,
+          COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+              'direction', s->>'direction',
+              'confidence', COALESCE((s->>'confidence')::float8, 0.0)
+            ))
+            FROM jsonb_array_elements(COALESCE(ar.payload->'signals', '[]'::jsonb)) s
+            WHERE s->>'symbol' = ar.primary_symbol AND s->>'direction' IN ('LONG', 'SHORT', 'NEUTRAL')
+          ), '[]'::jsonb) AS signals
+        FROM analysis_results ar
+        WHERE ar.primary_symbol IS NOT NULL
+        ORDER BY ar.cycle_id, ar.primary_symbol, ar.model_id, ar.timestamp DESC
+      ) a
+      GROUP BY a.cycle_id, a.primary_symbol
+      -- Emit the unit only if at least one provider signaled for the symbol (a unit where every provider
+      -- abstained is not actionable). The harness's >=2-resolved-provider gate filters the rest.
+      HAVING count(*) FILTER (WHERE jsonb_array_length(a.signals) > 0) > 0
+    ) u
   ), '[]'::jsonb),
   'cases', COALESCE(jsonb_agg(c ORDER BY (c->>'entry_time_ms')::bigint), '[]'::jsonb)
 )

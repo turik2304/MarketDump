@@ -38,9 +38,18 @@ data class ReplayFixture(
     /** Honesty diagnostics from the non_actions export: total rows seen, and those excluded (NEUTRAL / no entry). */
     @SerialName("non_actions_total") val nonActionsTotal: Int? = null,
     @SerialName("excluded_non_actions_neutral_or_no_entry") val excludedNonActionsNeutralOrNoEntry: Int? = null,
+    /**
+     * The FULL considered decision space (schema v3) — one entry per (cycle, symbol) unit reconstructed from
+     * `analysis_results`, carrying each provider's RAW directional/NEUTRAL signals for the symbol so the harness
+     * can resolve votes + the consensus gate with EXACT [com.marketdump.strategy.ProviderVoteResolver] semantics
+     * (the `cases.providers` projection is only an approximation — see the SQL). Population gating (≥2 resolved
+     * providers + non-tied majority) is applied IN the harness, not the export. Optional + defaulted so a legacy
+     * v1/v2 fixture still parses; `--mode=candidate-set` errors loudly when it is empty.
+     */
+    @SerialName("candidate_points") val candidatePoints: List<ReplayCandidatePoint> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 2
+        const val SCHEMA_VERSION = 3
 
         // ignoreUnknownKeys: the exporter may add diagnostic columns over time; the harness must not
         // break on a superset. isLenient stays false — malformed JSON should fail loudly.
@@ -109,6 +118,46 @@ data class ProviderRow(
     /** The provider's directional signal for this symbol: "LONG"/"SHORT"/"NEUTRAL", or null if it abstained. */
     @SerialName("signal_direction") val signalDirection: String? = null,
     @SerialName("signal_confidence") val signalConfidence: Double? = null,
+)
+
+/**
+ * One (cycle, symbol) decision point in the FULL considered space (schema v3) — the candidate-set backtest unit.
+ * Carries each provider's RAW signals for the symbol (NOT a pre-resolved vote) so the harness applies EXACT
+ * [com.marketdump.strategy.ProviderVoteResolver] + consensus-gate semantics ([CandidateGate]). Entry-time only:
+ * the forward outcomes are simulated from PUBLIC klines at the [decisionTsMs] anchor (never a recorded outcome).
+ */
+@Serializable
+data class ReplayCandidatePoint(
+    @SerialName("cycle_id") val cycleId: String,
+    @SerialName("symbol") val symbol: String,
+    /** Epoch-millis of the analysis cycle (UTC) — the lookahead anchor + UTC-day block key for this point. */
+    @SerialName("decision_ts_ms") val decisionTsMs: Long,
+    /**
+     * EXACT taken-reconciliation flag: a taken OPEN_LONG/OPEN_SHORT decision exists for this (cycle, symbol) via
+     * `decisions.source_cycle_id`. The rejected reconciliation (vs `non_actions`) is HEURISTIC (no cycle_id there).
+     */
+    @SerialName("has_taken") val hasTaken: Boolean = false,
+    @SerialName("providers") val providers: List<ReplayCandidateProvider>,
+) {
+    /** Stable per-point id for the random arm + paired-delta keying. */
+    val pointId: String get() = "$cycleId:$symbol"
+}
+
+/** One provider's RAW signals for the unit's symbol (resolved to a vote in [CandidateGate], not at export). */
+@Serializable
+data class ReplayCandidateProvider(
+    @SerialName("provider") val provider: String,
+    @SerialName("model_id") val modelId: String,
+    @SerialName("signals") val signals: List<ReplayCandidateSignal> = emptyList(),
+)
+
+/** One raw directional/NEUTRAL signal a provider emitted for the unit's symbol. */
+@Serializable
+data class ReplayCandidateSignal(
+    /** "LONG" | "SHORT" | "NEUTRAL". */
+    @SerialName("direction") val direction: String,
+    /** Always emitted by the exporter (COALESCE 0.0 in SQL) ⇒ required, no default (strict-DTO: fail loud if absent). */
+    @SerialName("confidence") val confidence: Double,
 )
 
 /**

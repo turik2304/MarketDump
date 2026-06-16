@@ -48,6 +48,16 @@ internal class ReplayFeatures(private val klineProvider: KlineProvider) {
         return ReplayFeatureSet(values, takenDirection = direction)
     }
 
+    /**
+     * The lookahead-safe 4h least-squares slope ([FeatureKey.TREND_SLOPE_PCT_4H]) for one (symbol, entryTime),
+     * reusing the IDENTICAL usable-kline window + slope math as [reconstruct]. The candidate-set TREND-ONLY arm
+     * needs only this (no taken-direction / vote-set), so this avoids building the full vote-dependent feature
+     * set — and guarantees the slope is computed exactly ONE way (never recomputed differently). Null when too
+     * few 4h klines.
+     */
+    suspend fun trendSlope4h(symbol: String, entryTimeMs: Long): Double? =
+        trendSlopePercent(usableKlines(symbol, "240", entryTimeMs), VOL_WINDOW)
+
     /** Fetch the candles ending at entry; keep CONFIRMED ones whose close is <= entry - 60s; OLDEST→NEWEST. */
     private suspend fun usableKlines(symbol: String, interval: String, entryTimeMs: Long): List<MarketEvent.CandleUpdate> {
         val intervalMs = intervalMinutes(interval) * 60_000L

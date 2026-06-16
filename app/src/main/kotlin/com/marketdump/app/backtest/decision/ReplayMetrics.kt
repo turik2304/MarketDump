@@ -461,4 +461,108 @@ internal object ReplayMetrics {
             ciLowerBound = ci.lowerBound,
         )
     }
+
+    // --- Candidate-set (full-decision-space strategy comparison, eval-only Loop 36) ---
+    // Each strategy maps every SHARED scoreable point to a direction-or-NoAction; NoAction is a SCORED 0R point
+    // (counts in the denominator). The two LONG/SHORT outcomes per point are pre-simulated ONCE, so a strategy is
+    // a pure selection over {rLong, rShort, 0}. Distinct from ArmSummary: a NoAction point is scored 0R, NOT
+    // "skipped", so pointsN >= tradeN and avgR is reported BOTH per-point and per-trade.
+
+    /** One strategy's decision at one candidate point. NoAction ⇒ [direction] null, [r]/[netPnlPct] 0 (a scored 0R point). */
+    data class StrategyPick(
+        val pointId: String,
+        val symbol: String,
+        val utcDay: Long,
+        val direction: String?,
+        val r: Double,
+        val netPnlPct: Double,
+        val unresolved: Boolean,
+    ) {
+        val traded: Boolean get() = direction != null
+    }
+
+    data class StrategySummary(
+        val name: String,
+        val pointsN: Int,
+        val tradeN: Int,
+        val noActionN: Int,
+        val actionRatePct: Double,
+        val executedWinRatePct: Double,
+        val netR: Double,
+        val avgRPerPoint: Double,
+        val avgRPerTrade: Double,
+        val pfExecuted: Double,
+        val unresolvedN: Int,
+    )
+
+    /** Aggregate one strategy over the shared point set. netR sums ALL points (NoAction = 0); PF/win over executed only. */
+    fun summarizeStrategy(name: String, picks: List<StrategyPick>): StrategySummary {
+        val traded = picks.filter { it.traded }
+        val wins = traded.count { it.netPnlPct > 0.0 }
+        val grossWin = traded.map { it.netPnlPct }.filter { it > 0.0 }.sum()
+        val grossLoss = traded.map { it.netPnlPct }.filter { it <= 0.0 }.sum() // <= 0
+        val pf = when {
+            grossLoss < 0.0 -> grossWin / -grossLoss
+            grossWin > 0.0 -> Double.POSITIVE_INFINITY
+            else -> 0.0
+        }
+        val netR = picks.sumOf { it.r }
+        return StrategySummary(
+            name = name,
+            pointsN = picks.size,
+            tradeN = traded.size,
+            noActionN = picks.size - traded.size,
+            actionRatePct = if (picks.isNotEmpty()) traded.size.toDouble() / picks.size * 100.0 else 0.0,
+            executedWinRatePct = if (traded.isNotEmpty()) wins.toDouble() / traded.size * 100.0 else 0.0,
+            netR = netR,
+            avgRPerPoint = if (picks.isNotEmpty()) netR / picks.size else 0.0,
+            avgRPerTrade = if (traded.isNotEmpty()) netR / traded.size else 0.0,
+            pfExecuted = pf,
+            unresolvedN = traded.count { it.unresolved },
+        )
+    }
+
+    /** A paired strategy contrast over the SHARED point set: BOTH the total economic ΔnetR and the mean ΔR + bootstrap LB. */
+    data class StrategyPairedDelta(
+        val name: String,
+        val vsName: String,
+        val pointsN: Int,
+        val uniqueUtcDays: Int,
+        val lowBlockN: Boolean,
+        val totalDeltaNetR: Double,
+        val meanDeltaR: Double,
+        val ciLowerBound: Double,
+    )
+
+    /**
+     * Paired Δ([name] − [vsName]) per-point R over the shared scoreable points (matched by pointId; both strategies
+     * score every point, NoAction = 0R, so the set is complete). Reports the TOTAL ΔnetR (the economic headline,
+     * like Loop-30's restraint total) AND the mean ΔR + UTC-day block-bootstrap lower bound (reuses
+     * [blockBootstrapLowerBound], so it is byte-identical to the horse-race / subtractive bootstrap).
+     */
+    fun strategyPairedDelta(
+        name: String,
+        vsName: String,
+        picks: List<StrategyPick>,
+        vsPicks: List<StrategyPick>,
+    ): StrategyPairedDelta {
+        val vsById = vsPicks.associateBy { it.pointId }
+        val dayDeltas = picks.mapNotNull { p ->
+            val v = vsById[p.pointId] ?: return@mapNotNull null
+            p.utcDay to (p.r - v.r)
+        }
+        val total = dayDeltas.sumOf { it.second }
+        val ci = blockBootstrapLowerBound(dayDeltas)
+        val uniqueDays = dayDeltas.map { it.first }.toSet().size
+        return StrategyPairedDelta(
+            name = name,
+            vsName = vsName,
+            pointsN = dayDeltas.size,
+            uniqueUtcDays = uniqueDays,
+            lowBlockN = uniqueDays < MIN_UNIQUE_DAYS,
+            totalDeltaNetR = total,
+            meanDeltaR = ci.meanDelta,
+            ciLowerBound = ci.lowerBound,
+        )
+    }
 }

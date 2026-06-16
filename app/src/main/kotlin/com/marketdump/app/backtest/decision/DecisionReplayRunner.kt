@@ -427,6 +427,225 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
     }
 
     /**
+     * EVAL-ONLY CANDIDATE-SET backtest (Loop 36). Over the FULL actionable committee decision space (taken ∪
+     * rejected ∪ would-be cycles), simulates BOTH LONG and SHORT outcomes ONCE per point through the SAME ATR
+     * exit + cost model the horse race uses, then scores several decision strategies (consensus-gate, always-
+     * trade, trend-only, per-provider, random, no-action) over the shared scoreable set and reports the two
+     * decision-relevant paired contrasts: RESTRAINT (consensus − always-trade) and SELECTION (consensus − trend).
+     *
+     * Population = candidate_points that pass the LIVE pre-direction gates ([CandidateGate.majorityDirection]:
+     * ≥2 resolved providers + non-tied majority). The consensus-ratio + agreeing-confidence thresholds are
+     * STRATEGY gates ([CandidateGate.consensusVote]), not population gates. A point is scoreable iff a valid
+     * entry exists AND ATR is available for BOTH directions AND the forward horizon is fully matured — otherwise
+     * it is dropped from ALL strategies (single shared denominator ⇒ honest paired bootstrap). ReversalGuard /
+     * open-position state is OUT OF SCOPE (a conviction-gate reconstruction, not a full live-trading replay).
+     */
+    suspend fun runCandidateSet(
+        fixture: ReplayFixture,
+        prediction: String,
+        config: AppConfig,
+        seed: Long,
+        horizonHours: Int,
+        consensusRatioThreshold: Double,
+        confThreshold: Double,
+    ): CandidateSetReport {
+        require(fixture.candidatePoints.isNotEmpty()) {
+            "candidate-set mode needs a candidate_points section in the fixture, but it is empty. Re-export with " +
+                "the updated docs/ops/loop/sql/decision_replay_fixture.sql (scripts/export-decision-replay-fixture.sh)."
+        }
+        val exit = ExitRuleBacktestRunner(config, klineProvider)
+        val horizonMs = horizonHours.toLong() * MS_PER_HOUR
+        val atrIntervalMs = (exit.intervalToMinutes(config.exitAtrInterval) ?: 60).toLong() * 60_000L
+        val pathIntervalMs = (exit.intervalToMinutes(config.exitBacktestPathInterval) ?: 5).toLong() * 60_000L
+        val atrLookbackMs = atrIntervalMs * (config.exitAtrPeriod + ATR_LOOKBACK_SLACK)
+
+        // --- Resolve votes + apply the LIVE population gates (>=2 resolved providers + non-tied majority). ---
+        var excludedInsufficientProviders = 0
+        var excludedNeutralOrTied = 0
+        var actionableMatchedTaken = 0
+        val bySymbol = LinkedHashMap<String, MutableList<CandEntry>>()
+        for (cp in fixture.candidatePoints) {
+            val votes = CandidateGate.resolveAll(cp)
+            val majority = CandidateGate.majorityDirection(votes)
+            if (majority == null) {
+                if (votes.count { it.direction != null } < CandidateGate.MIN_PROVIDERS) {
+                    excludedInsufficientProviders++
+                } else {
+                    excludedNeutralOrTied++
+                }
+                continue
+            }
+            if (cp.hasTaken) actionableMatchedTaken++
+            bySymbol.getOrPut(cp.symbol) { ArrayList() }.add(CandEntry(cp, votes, majority))
+        }
+        val actionableN = bySymbol.values.sumOf { it.size }
+
+        // --- HEURISTIC rejected reconciliation (Codex P0): non_actions carry NO cycle_id, so match each rejected
+        // directional non_action to the nearest actionable-NOT-taken candidate point by (symbol, |Δt| <= window).
+        // Reports matched / ambiguous / unmatched / maxLag so fixture drift is DETECTABLE, not merely disclosed. ---
+        val notTakenTsBySymbol: Map<String, List<Long>> = bySymbol.mapValues { (_, entries) ->
+            entries.filter { !it.point.hasTaken }.map { it.point.decisionTsMs }.sorted()
+        }
+        var rejectedHeuristicMatched = 0
+        var rejectedAmbiguous = 0
+        var rejectedUnmatched = 0
+        var rejectedMaxLagMs = 0L
+        val directionalNonActions = fixture.nonActions.filter { parseDirection(it.consideredDirection) != null }
+        for (na in directionalNonActions) {
+            val within = notTakenTsBySymbol[na.symbol].orEmpty().filter { abs(it - na.entryTimeMs) <= REJECTED_MATCH_WINDOW_MS }
+            when {
+                within.isEmpty() -> rejectedUnmatched++
+                within.size > 1 -> rejectedAmbiguous++
+                else -> {
+                    rejectedHeuristicMatched++
+                    rejectedMaxLagMs = maxOf(rejectedMaxLagMs, abs(within.single() - na.entryTimeMs))
+                }
+            }
+        }
+
+        // --- Simulate BOTH directions ONCE per actionable point; uniform scoreable-set (drop from ALL strategies). ---
+        val points = ArrayList<CandScoredPoint>()
+        var skippedNoPath = 0
+        var skippedNoAtr = 0
+        var skippedImmature = 0
+        var skippedZeroStop = 0
+        for ((symbol, entries) in bySymbol) {
+            if (entries.isEmpty()) continue
+            val minEntry = entries.minOf { it.point.decisionTsMs }
+            val maxEntry = entries.maxOf { it.point.decisionTsMs }
+            val atrCandles = exit.fetchRange(symbol, config.exitAtrInterval, minEntry - atrLookbackMs, maxEntry)
+            val pathCandles = exit.fetchRange(symbol, config.exitBacktestPathInterval, minEntry, maxEntry + horizonMs)
+            val dataFrontierMs = pathCandles.lastOrNull()?.let { it.timestamp.toEpochMilliseconds() + pathIntervalMs }
+
+            for (e in entries) {
+                val ts = e.point.decisionTsMs
+                val utcDay = ts / ReplayMetrics.MS_PER_DAY
+                val horizonEnd = ts + horizonMs
+                // Maturity: the full [entry, entry+horizon] window must be covered by available klines.
+                if (dataFrontierMs == null || dataFrontierMs < horizonEnd) {
+                    skippedImmature++
+                    continue
+                }
+                val entryIdx = pathCandles.indexOfFirst { it.timestamp.toEpochMilliseconds() >= ts }
+                if (entryIdx < 0) {
+                    skippedNoPath++
+                    continue
+                }
+                val entryPrice = pathCandles[entryIdx].open
+                if (entryPrice <= 0.0) {
+                    skippedNoPath++
+                    continue
+                }
+                val path = pathCandles.subList(entryIdx, pathCandles.size)
+                    .takeWhile { it.timestamp.toEpochMilliseconds() + pathIntervalMs <= horizonEnd }
+                if (path.isEmpty()) {
+                    skippedNoPath++
+                    continue
+                }
+                val preEntry = atrCandles.filter { it.timestamp.toEpochMilliseconds() + atrIntervalMs <= ts }
+                // ATR probe for BOTH directions (Codex P0): a point unscoreable for EITHER side is dropped for ALL
+                // strategies — never reach simulateArm's fixedPlanFor fallback (it would manufacture a non-null R).
+                if (exit.atrPlanFor(SignalDirection.LONG, entryPrice, preEntry) == null ||
+                    exit.atrPlanFor(SignalDirection.SHORT, entryPrice, preEntry) == null
+                ) {
+                    skippedNoAtr++
+                    continue
+                }
+                val longT = simulateArm(exit, e.point.pointId, symbol, utcDay, SignalDirection.LONG, entryPrice, preEntry, path)
+                val shortT = simulateArm(exit, e.point.pointId, symbol, utcDay, SignalDirection.SHORT, entryPrice, preEntry, path)
+                // Zero/invalid stop ⇒ null R ⇒ unscoreable; drop the point UNIFORMLY (both sides, all strategies).
+                val rLong = longT.r
+                val rShort = shortT.r
+                if (rLong == null || rShort == null) {
+                    skippedZeroStop++
+                    continue
+                }
+                points += CandScoredPoint(
+                    pointId = e.point.pointId,
+                    symbol = symbol,
+                    utcDay = utcDay,
+                    decisionTsMs = ts,
+                    votes = e.votes,
+                    majority = e.majority,
+                    rLong = rLong,
+                    rShort = rShort,
+                    netLong = longT.netPnlPct ?: 0.0,
+                    netShort = shortT.netPnlPct ?: 0.0,
+                    unresolvedLong = longT.unresolved,
+                    unresolvedShort = shortT.unresolved,
+                    slope4h = featureSvc.trendSlope4h(symbol, ts),
+                )
+            }
+        }
+
+        // --- Build strategy picks over the shared scoreable set (NoAction / NEUTRAL ⇒ 0R scored point). ---
+        fun pick(p: CandScoredPoint, dir: SignalDirection?): ReplayMetrics.StrategyPick = when (dir) {
+            SignalDirection.LONG ->
+                ReplayMetrics.StrategyPick(p.pointId, p.symbol, p.utcDay, "LONG", p.rLong, p.netLong, p.unresolvedLong)
+            SignalDirection.SHORT ->
+                ReplayMetrics.StrategyPick(p.pointId, p.symbol, p.utcDay, "SHORT", p.rShort, p.netShort, p.unresolvedShort)
+            else -> ReplayMetrics.StrategyPick(p.pointId, p.symbol, p.utcDay, null, 0.0, 0.0, unresolved = false)
+        }
+
+        val consensusPicks = points.map { pick(it, CandidateGate.consensusVote(it.votes, consensusRatioThreshold, confThreshold)) }
+        val alwaysPicks = points.map { pick(it, it.majority) }
+        val trendPicks = points.map { pick(it, HorseRaceArms.trendDirection(it.slope4h)) }
+        val randomPicks = points.map { pick(it, HorseRaceArms.randomDirection(seed, it.pointId, it.symbol, it.decisionTsMs)) }
+        val noActionPicks = points.map { pick(it, null) }
+        val providerNames = points.flatMap { p -> p.votes.map { it.provider } }.distinct().sorted()
+        val perProviderPicks = providerNames.associateWith { name ->
+            points.map { p -> pick(p, p.votes.firstOrNull { it.provider == name }?.direction) }
+        }
+
+        val summaries = buildList {
+            add(ReplayMetrics.summarizeStrategy(CONSENSUS_GATE, consensusPicks))
+            add(ReplayMetrics.summarizeStrategy(ALWAYS_TRADE, alwaysPicks))
+            add(ReplayMetrics.summarizeStrategy(TREND_ONLY, trendPicks))
+            for (name in providerNames) add(ReplayMetrics.summarizeStrategy("provider:$name", perProviderPicks.getValue(name)))
+            add(ReplayMetrics.summarizeStrategy(RANDOM, randomPicks))
+            add(ReplayMetrics.summarizeStrategy(NOACTION_FLOOR, noActionPicks))
+        }
+        // RESTRAINT = consensus − always-trade (does abstaining help?). SELECTION = consensus − trend-only.
+        val restraintDelta = ReplayMetrics.strategyPairedDelta(CONSENSUS_GATE, ALWAYS_TRADE, consensusPicks, alwaysPicks)
+        val selectionDelta = ReplayMetrics.strategyPairedDelta(CONSENSUS_GATE, TREND_ONLY, consensusPicks, trendPicks)
+
+        return CandidateSetReport(
+            prediction = prediction,
+            schemaVersion = fixture.schemaVersion,
+            generatedAtUtc = fixture.generatedAtUtc,
+            candidatePointsTotal = fixture.candidatePoints.size,
+            actionableN = actionableN,
+            excludedInsufficientProviders = excludedInsufficientProviders,
+            excludedNeutralOrTied = excludedNeutralOrTied,
+            actionableMatchedTaken = actionableMatchedTaken,
+            fixtureTakenCases = fixture.cases.size,
+            fixtureRejectedNonActions = fixture.nonActions.size,
+            directionalNonActionsN = directionalNonActions.size,
+            rejectedHeuristicMatched = rejectedHeuristicMatched,
+            rejectedAmbiguous = rejectedAmbiguous,
+            rejectedUnmatched = rejectedUnmatched,
+            rejectedMaxLagMs = rejectedMaxLagMs,
+            scoreableN = points.size,
+            skippedImmature = skippedImmature,
+            skippedNoPath = skippedNoPath,
+            skippedNoAtr = skippedNoAtr,
+            skippedZeroStop = skippedZeroStop,
+            seed = seed,
+            horizonHours = horizonHours,
+            consensusRatioThreshold = consensusRatioThreshold,
+            confThreshold = confThreshold,
+            configMinAvgConfidence = config.minAverageConfidence,
+            atrInterval = config.exitAtrInterval,
+            pathInterval = config.exitBacktestPathInterval,
+            feeBps = config.exitBacktestFeeBps,
+            slippageBps = config.exitBacktestSlippageBps,
+            summaries = summaries,
+            restraintDelta = restraintDelta,
+            selectionDelta = selectionDelta,
+        )
+    }
+
+    /**
      * Simulate ONE arm at one entry through the shared ATR exit + cost model (SL_FIRST tie-break). Generic in
      * [entryId] (decision_id for the horse race, non_action_id for restraint) so both run paths reuse it. ATR
      * availability is probed by the CALLER, which SKIPS the entry when unavailable; the [fixedPlanFor] here is a
@@ -470,10 +689,44 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
 
     private data class RestraintEntry(val na: ReplayNonAction, val direction: SignalDirection)
 
+    /** An actionable candidate point + its resolved provider votes + the (non-null) population-majority direction. */
+    private data class CandEntry(
+        val point: ReplayCandidatePoint,
+        val votes: List<CandidateGate.ProviderVote>,
+        val majority: SignalDirection,
+    )
+
+    /** A candidate point with BOTH directions pre-simulated once (the shared input every strategy selects over). */
+    private data class CandScoredPoint(
+        val pointId: String,
+        val symbol: String,
+        val utcDay: Long,
+        val decisionTsMs: Long,
+        val votes: List<CandidateGate.ProviderVote>,
+        val majority: SignalDirection,
+        val rLong: Double,
+        val rShort: Double,
+        val netLong: Double,
+        val netShort: Double,
+        val unresolvedLong: Boolean,
+        val unresolvedShort: Boolean,
+        val slope4h: Double?,
+    )
+
     private companion object {
         const val MS_PER_HOUR = 3_600_000L
         const val ATR_LOOKBACK_SLACK = 5 // extra ATR candles beyond period+1 to absorb gaps/unconfirmed edges
         const val B2_ARM_NAME = "B2-always-trade"
+
+        // Candidate-set strategy names (Loop 36).
+        const val CONSENSUS_GATE = "consensus-gate"
+        const val ALWAYS_TRADE = "always-trade"
+        const val TREND_ONLY = "trend-only"
+        const val RANDOM = "random"
+        const val NOACTION_FLOOR = "noaction-floor"
+
+        // Heuristic window for matching a rejected non_action (no cycle_id) to an actionable-not-taken point.
+        const val REJECTED_MATCH_WINDOW_MS = 600_000L // 10 min — non_action ts ≈ the cycle decision ts
     }
 
     /**
@@ -937,4 +1190,144 @@ internal data class RestraintReport(
     private fun fmt(v: Double): String = if (v.isFinite()) String.format("%.3f", v) else "inf"
     private fun pf(v: Double): String = if (v.isInfinite()) "inf" else String.format("%.3f", v)
     private fun shortId(id: String): String = if (id.length > 8) id.substring(0, 8) else id
+}
+
+/** Rendered, auditable result of one EVAL-ONLY candidate-set backtest (Loop 36). */
+internal data class CandidateSetReport(
+    val prediction: String,
+    val schemaVersion: Int,
+    val generatedAtUtc: String,
+    val candidatePointsTotal: Int,
+    val actionableN: Int,
+    val excludedInsufficientProviders: Int,
+    val excludedNeutralOrTied: Int,
+    val actionableMatchedTaken: Int,
+    val fixtureTakenCases: Int,
+    val fixtureRejectedNonActions: Int,
+    val directionalNonActionsN: Int,
+    val rejectedHeuristicMatched: Int,
+    val rejectedAmbiguous: Int,
+    val rejectedUnmatched: Int,
+    val rejectedMaxLagMs: Long,
+    val scoreableN: Int,
+    val skippedImmature: Int,
+    val skippedNoPath: Int,
+    val skippedNoAtr: Int,
+    val skippedZeroStop: Int,
+    val seed: Long,
+    val horizonHours: Int,
+    val consensusRatioThreshold: Double,
+    val confThreshold: Double,
+    val configMinAvgConfidence: Double,
+    val atrInterval: String,
+    val pathInterval: String,
+    val feeBps: Double,
+    val slippageBps: Double,
+    val summaries: List<ReplayMetrics.StrategySummary>,
+    val restraintDelta: ReplayMetrics.StrategyPairedDelta,
+    val selectionDelta: ReplayMetrics.StrategyPairedDelta,
+    // Eval-only: the candidate-set backtest can NEVER authorize a live/promotion change, regardless of numbers.
+    val promotionEligible: Boolean = false,
+    val liveEligible: Boolean = false,
+) {
+    fun render(): String = buildString {
+        appendLine("# Offline Decision-Replay CANDIDATE-SET (EVAL-ONLY) — committee SELECTION vs just-trade-the-trend")
+        appendLine()
+        appendLine("- prediction (pre-registered): $prediction")
+        appendLine("- fixture: schema v$schemaVersion, generated $generatedAtUtc")
+        appendLine(
+            "- decision space: the FULL actionable committee space; BOTH LONG and SHORT simulated ONCE per point " +
+                "through the IDENTICAL ATR exit + cost model; NoAction = 0R.",
+        )
+        appendLine(
+            "- forward horizon: ${horizonHours}h (FIXED, candle-CLOSE capped); exit/cost: tieBreak=SL_FIRST, " +
+                "path=$pathInterval, atr=$atrInterval, fees=${feeBps}bps, slip=${slippageBps}bps; seed=$seed",
+        )
+        appendLine(
+            "- consensus reconstruction (mirrors DecisionEngineImpl, trust=1.0): ratio>=${fmt(consensusRatioThreshold)}, " +
+                "agreeing-conf>=${fmt(confThreshold)}.",
+        )
+        appendLine()
+        appendLine("## Population & reconciliation")
+        appendLine("| metric | value |")
+        appendLine("|---|---|")
+        appendLine("| candidate_points (all cycle×symbol units) | $candidatePointsTotal |")
+        appendLine("| excluded: < ${CandidateGate.MIN_PROVIDERS} resolved providers | $excludedInsufficientProviders |")
+        appendLine("| excluded: neutral / tied majority | $excludedNeutralOrTied |")
+        appendLine("| **actionable** (>=${CandidateGate.MIN_PROVIDERS} providers + non-tied majority) | **$actionableN** |")
+        appendLine("| actionable ∩ taken (EXACT, via source_cycle_id) | $actionableMatchedTaken |")
+        appendLine("| actionable − taken (reconstructed rejected space) | ${actionableN - actionableMatchedTaken} |")
+        appendLine("| fixture taken cases (cross-ref) | $fixtureTakenCases |")
+        appendLine("| fixture rejected non_actions (directional / total) | $directionalNonActionsN / $fixtureRejectedNonActions |")
+        appendLine("| └ HEURISTIC-matched to a rejected point (±10m) | $rejectedHeuristicMatched |")
+        appendLine("| └ ambiguous (>1 point in window) | $rejectedAmbiguous |")
+        appendLine("| └ UNMATCHED (drift signal) | $rejectedUnmatched |")
+        appendLine("| └ max match lag (s) | ${rejectedMaxLagMs / 1000} |")
+        appendLine("| **scoreable points** (both dirs sim, matured) | **$scoreableN** |")
+        appendLine("| skipped: immature horizon | $skippedImmature |")
+        appendLine("| skipped: no-path | $skippedNoPath |")
+        appendLine("| skipped: no-ATR (either direction) | $skippedNoAtr |")
+        appendLine("| skipped: zero/invalid stop | $skippedZeroStop |")
+        appendLine()
+        appendLine(
+            "> RECONCILIATION (read honestly): `actionable ∩ taken` is EXACT (cycle_id+symbol → decisions). The " +
+                "rejected side is HEURISTIC — non_actions carry NO cycle_id, so each directional non_action is matched " +
+                "to the nearest actionable-not-taken point by (symbol, ±10m); UNMATCHED ($rejectedUnmatched) + " +
+                "ambiguous ($rejectedAmbiguous) are the DRIFT signals (a large count ⇒ the fixture/reconstruction " +
+                "diverged — treat the rejected-side results with suspicion). A residual gap is still EXPECTED: the " +
+                "live avg-confidence gate MIGRATED 0.58→0.6 within the window (rejection strings show both), so NO " +
+                "single threshold recovers the partition exactly. The reconstructed CONSENSUS-GATE is an " +
+                "APPROXIMATION + a faithfulness anchor, NOT ground truth.",
+        )
+        appendLine()
+        appendLine("## Per-strategy (full shared scoreable space, N=$scoreableN points)")
+        appendLine("| strategy | trades | noAction | action% | exec win% | netR | avgR/pt | avgR/trade | PF |")
+        appendLine("|---|---|---|---|---|---|---|---|---|")
+        for (s in summaries) {
+            appendLine(
+                "| ${s.name} | ${s.tradeN} | ${s.noActionN} | ${fmt(s.actionRatePct)} | ${fmt(s.executedWinRatePct)} | " +
+                    "${fmt(s.netR)} | ${fmt(s.avgRPerPoint)} | ${fmt(s.avgRPerTrade)} | ${pf(s.pfExecuted)} |",
+            )
+        }
+        appendLine()
+        appendLine(
+            "## Decision-relevant contrasts (paired ΔR over the shared space; UTC-day block bootstrap, seed " +
+                "${ReplayMetrics.BOOTSTRAP_SEED})",
+        )
+        appendLine("| contrast | meaning | pointsN | uniqueDays | lowBlockN | **total ΔnetR** | mean ΔR | ΔR 95% LB |")
+        appendLine("|---|---|---|---|---|---|---|---|")
+        appendLine(deltaRow("RESTRAINT", "${restraintDelta.name}−${restraintDelta.vsName}: does abstaining help?", restraintDelta))
+        appendLine(deltaRow("SELECTION", "${selectionDelta.name}−${selectionDelta.vsName}: beat just-trade-trend?", selectionDelta))
+        appendLine()
+        appendLine(
+            "- READ: RESTRAINT total ΔnetR > 0 ⇒ abstaining ADDED value (rejected points would've lost); < 0 ⇒ the " +
+                "gate left money on the table. SELECTION > 0 ⇒ committee direction beats just-trade-the-4h-trend. " +
+                "ΔR 95% LB > 0 = a (weak, small-N) lower-bound signal; straddling 0 = SIGN, not proof.",
+        )
+        appendLine()
+        appendLine(
+            "> ⚠️ CAVEATS (eval-only): (1) the reconstructed CONSENSUS-GATE is NEAR-DEGENERATE on this space — by " +
+                "construction it ≈ trades the taken + abstains the rejected (that IS the prod partition) ⇒ a " +
+                "faithfulness anchor + the LHS of the contrasts; the NEW info is ALWAYS-TRADE / TREND-ONLY / per-" +
+                "provider. (2) avg-conf threshold MIGRATED 0.58→0.6 mid-window (primary uses config=" +
+                "${fmt(configMinAvgConfidence)}; re-run --candidate-conf-threshold=0.58 as a registered sensitivity). " +
+                "(3) ReversalGuard / open-position / cooldown / risk gates are OUT OF SCOPE — a CONVICTION-gate " +
+                "reconstruction, NOT a full live-trading replay. (4) N≈$scoreableN points / ONE down→up regime / few " +
+                "UTC-days ⇒ SIGN, not proof.",
+        )
+        appendLine()
+        appendLine("| promotionEligible | $promotionEligible |")
+        appendLine("| liveEligible | $liveEligible |")
+        appendLine(
+            "> EVAL-ONLY: re-simulated from PUBLIC klines (no prod-recorded outcome at compute), identical " +
+                "exits/costs across strategies; underpowered at small N. It NEVER authorizes a live change.",
+        )
+    }
+
+    private fun deltaRow(label: String, meaning: String, d: ReplayMetrics.StrategyPairedDelta): String =
+        "| $label | $meaning | ${d.pointsN} | ${d.uniqueUtcDays} | ${d.lowBlockN} | **${fmt(d.totalDeltaNetR)}** | " +
+            "${fmt(d.meanDeltaR)} | ${fmt(d.ciLowerBound)} |"
+
+    private fun fmt(v: Double): String = if (v.isFinite()) String.format("%.3f", v) else "inf"
+    private fun pf(v: Double): String = if (v.isInfinite()) "inf" else String.format("%.3f", v)
 }

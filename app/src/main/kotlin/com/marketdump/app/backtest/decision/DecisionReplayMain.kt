@@ -18,12 +18,16 @@ import java.io.File
  * Required:
  *   --prediction="..."   pre-registered expectation (predict-before-measure; refuses to run without it)
  * Optional:
- *   --mode=<filter|horse-race|restraint>  default "filter" (subtractive entry-filter replay). "horse-race" runs
- *                        the null-baseline arms A(ai) vs B0(random) vs B1(4h-trend): each arm takes its own
- *                        direction at the SAME entry, simulated through the IDENTICAL ATR exit + cost model,
- *                        reported per-arm + paired ΔR(A−B0)/ΔR(A−B1). "restraint" (Increment 2) re-simulates the
- *                        REJECTED decisions (non_actions) the gate declined, through the same exit/cost model, to
- *                        measure ΔR(P_all−P_gate) = the value of the gate. Eval-only (skill-vs-luck/beta).
+ *   --mode=<filter|horse-race|restraint|candidate-set>  default "filter" (subtractive entry-filter replay).
+ *                        "horse-race" runs the null-baseline arms A(ai) vs B0(random) vs B1(4h-trend): each arm
+ *                        takes its own direction at the SAME entry, simulated through the IDENTICAL ATR exit + cost
+ *                        model, reported per-arm + paired ΔR(A−B0)/ΔR(A−B1). "restraint" (Increment 2) re-simulates
+ *                        the REJECTED decisions (non_actions) the gate declined, through the same exit/cost model,
+ *                        to measure ΔR(P_all−P_gate) = the value of the gate. "candidate-set" (Loop 36) scores the
+ *                        FULL actionable committee space (candidate_points): it simulates BOTH LONG and SHORT once
+ *                        per point and compares strategies (consensus-gate, always-trade, trend-only, per-provider,
+ *                        random, no-action), reporting RESTRAINT (consensus−always-trade) + SELECTION
+ *                        (consensus−trend) paired ΔnetR. Eval-only (skill-vs-luck/beta).
  *   --filter=<spec>      (filter mode) default "erchop"; also "minconf[:thr]", a generic "KEY:OP:THRESHOLD"
  *                        (e.g. "ci_1h:gt:61.8"; unknown feature keys are rejected), or a RAG-memory policy:
  *                        "ragmemory" (REPORT-ONLY retrieval + calibration metrics), "ragmemory-veto"
@@ -43,12 +47,17 @@ import java.io.File
  *   --discount-conf-threshold=<n>  (ragmemory-discount) the min-avg-confidence the discount RE-APPLIES; default
  *                        0.58 = the PROD gate the trades were taken under (Loop 22), NOT the harness AppConfig
  *                        default 0.6. (Consensus threshold is read from config.minConsensusRatio = 0.667.)
+ *   --candidate-consensus-threshold=<n> / --candidate-conf-threshold=<n>  (candidate-set) override the consensus
+ *                        reconstruction thresholds; default to the live config (ratio 0.667, conf 0.6). A conf
+ *                        ≠ the config default is a registered SENSITIVITY — the avg-conf gate migrated 0.58→0.6
+ *                        mid-window, so re-running at 0.58 brackets the earlier era. Primary = config.
  *
  *   ./gradlew :app:decisionReplay --args='--filter=ragmemory --prediction="thin coverage at N=31"'
  *   ./gradlew :app:decisionReplay --args='--filter=ragmemory-discount:0.5 --prediction="beats veto: ΔnetR>=+0.93R, winners-sacrificed<4"'
  *   ./gradlew :app:decisionReplay --args='--filter=trend-align --prediction="beats do-nothing: ΔnetR>=+0.93R, winners-sacrificed<=3, LB>0"'
  *   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
  *   ./gradlew :app:decisionReplay --args='--mode=restraint --restraint-scope=gate-only --prediction="gate netR>=0" --horizon-hours=48'
+ *   ./gradlew :app:decisionReplay --args='--mode=candidate-set --prediction="consensus≈trend; restraint≈wash" --seed=42 --horizon-hours=48'
  */
 fun main(args: Array<String>) = runBlocking {
     val prediction = argValue(args, "--prediction")
@@ -60,6 +69,9 @@ fun main(args: Array<String>) = runBlocking {
     val restraintScope = argValue(args, "--restraint-scope") ?: "gate-only"
     val fixturePath = argValue(args, "--fixture") ?: "build/decision-replay/fixture.json"
     val discountConfThreshold = argValue(args, "--discount-conf-threshold")?.toDoubleOrNull() ?: 0.58
+    // (candidate-set) consensus-gate reconstruction thresholds; default to the live AppConfig gate, resolved below.
+    val candidateConsensusThreshold = argValue(args, "--candidate-consensus-threshold")?.toDoubleOrNull()
+    val candidateConfThreshold = argValue(args, "--candidate-conf-threshold")?.toDoubleOrNull()
 
     val file = File(fixturePath)
     if (!file.exists()) {
@@ -88,7 +100,13 @@ fun main(args: Array<String>) = runBlocking {
                     ?: error("unknown --restraint-scope '$restraintScope' (expected: gate-only | all-directional)")
                 runner.runRestraint(fixture, prediction, config, seed, horizonHours, scope).render()
             }
-            else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint)")
+            "candidate-set" -> {
+                val ratioThr = candidateConsensusThreshold ?: config.minConsensusRatio
+                val confThr = candidateConfThreshold ?: config.minAverageConfidence
+                echoCandidateSetBar(ratioThr, confThr, config.minConsensusRatio, config.minAverageConfidence, seed, horizonHours)
+                runner.runCandidateSet(fixture, prediction, config, seed, horizonHours, ratioThr, confThr).render()
+            }
+            else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint | candidate-set)")
         }
         println(rendered)
         runCatching {
@@ -152,5 +170,39 @@ private fun echoTrendAlignBar(p: TrendAlignFilter) {
     println(
         "   ⚠️ same beta as horse-race B1; one-regime in-sample fit is SIGN-not-proof — needs a generalization " +
             "check before any live shadow.",
+    )
+}
+
+/**
+ * Operator-facing stdout echo of the candidate-set reconstruction thresholds + the pre-registered framing
+ * (predict-before-measure). The persisted caveats (degeneracy, threshold migration, ReversalGuard-out-of-scope,
+ * one-regime) live in report.md (CandidateSetReport.render). A conf threshold ≠ the live config default is loudly
+ * flagged as a registered SENSITIVITY so it can't read as the headline primary.
+ */
+private fun echoCandidateSetBar(
+    ratioThreshold: Double,
+    confThreshold: Double,
+    configMinConsensusRatio: Double,
+    configMinAvgConfidence: Double,
+    seed: Long,
+    horizonHours: Int,
+) {
+    // PRIMARY only when BOTH thresholds equal the live config — overriding EITHER is a registered sensitivity.
+    val role = if (ratioThreshold == configMinConsensusRatio && confThreshold == configMinAvgConfidence) {
+        "PRIMARY — the live AppConfig gate"
+    } else {
+        "SENSITIVITY ONLY — the primary bar uses config (ratio=$configMinConsensusRatio, conf=$configMinAvgConfidence)"
+    }
+    println("== candidate-set: consensus ratio>=$ratioThreshold, agreeing-conf>=$confThreshold [$role] ==")
+    println("   seed=$seed, horizon=${horizonHours}h; BOTH LONG+SHORT simulated once per point; NoAction=0R.")
+    println(
+        "   pre-registered prior: CONSENSUS-GATE ≈ TREND-ONLY netR AND RESTRAINT ≈ wash ⇒ likely CONFIRMATORY " +
+            "(committee redundant with trend-following). REAL finding = consensus netR materially > trend-only OR " +
+            "restraint materially positive.",
+    )
+    println(
+        "   ⚠️ avg-conf gate MIGRATED 0.58→0.6 mid-window ⇒ partition recovery is approximate; consensus-gate is " +
+            "near-degenerate on this space (faithfulness anchor). Eval-only; promotion/liveEligible=false; " +
+            "N≈322/one-regime = SIGN, not proof.",
     )
 }

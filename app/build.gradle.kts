@@ -81,13 +81,17 @@ tasks.register<JavaExec>("exitRatchetBacktest") {
 //   --mode=restraint:        re-simulate the REJECTED decisions (non_actions) the gate declined through the same
 //                            exit/cost model — measures ΔR(P_all−P_gate), the value of the gate (Increment 2).
 //                            --restraint-scope=gate-only (default) | all-directional. Re-export the fixture first.
+//   --mode=candidate-set:    score the FULL actionable committee space (candidate_points) — simulate BOTH LONG and
+//                            SHORT once per point and compare strategies (consensus-gate, always-trade, trend-only,
+//                            per-provider, random, no-action); reports RESTRAINT + SELECTION paired ΔnetR (Loop 36).
 //   scripts/export-decision-replay-fixture.sh                                  # export the fixture first (read-only)
 //   ./gradlew :app:decisionReplay --args='--filter=erchop --prediction="no discrimination expected"'
 //   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
 //   ./gradlew :app:decisionReplay --args='--mode=restraint --restraint-scope=gate-only --prediction="gate netR>=0"'
+//   ./gradlew :app:decisionReplay --args='--mode=candidate-set --prediction="consensus≈trend; restraint≈wash" --horizon-hours=48'
 tasks.register<JavaExec>("decisionReplay") {
     group = "verification"
-    description = "EVAL-ONLY offline decision-replay: --mode=filter (paired entry-filter eval), --mode=horse-race (A/B0/B1 null-baseline arms), or --mode=restraint (value-of-gate over rejected non_actions) over a local fixture + public klines."
+    description = "EVAL-ONLY offline decision-replay: --mode=filter (paired entry-filter eval), --mode=horse-race (A/B0/B1 null-baseline arms), --mode=restraint (value-of-gate over rejected non_actions), or --mode=candidate-set (full-space strategy comparison) over a local fixture + public klines."
     mainClass.set("com.marketdump.app.backtest.decision.DecisionReplayMainKt")
     classpath = sourceSets["main"].runtimeClasspath
 }
