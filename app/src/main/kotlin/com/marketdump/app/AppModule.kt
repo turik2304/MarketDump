@@ -94,15 +94,23 @@ val appModule = module {
     }
 
     single {
-        val collectors = listOf(
-            get<DataCollector>(named("santiment")),
-            get<DataCollector>(named("bybit")),
-        )
-        val httpClients = listOf(
-            get<HttpClient>(),
-            get<HttpClient>(named("bybitRestHttp")),
-            get<HttpClient>(named("bybitWsHttp")),
-        )
+        val config = get<AppConfig>()
+        // santimentEnabled=false = the CLEAN polling gate: the collector is never registered, so no
+        // poller coroutines start and no Santiment request is ever made. Bybit remains mandatory.
+        // The shared HttpClient stays in the close list either way (idle when unused — closing an
+        // unstarted client is harmless; excluding it would leak on shutdown for any other consumer).
+        val collectors = buildList {
+            if (config.santimentEnabled) add(get<DataCollector>(named("santiment")))
+            add(get<DataCollector>(named("bybit")))
+        }
+        // Santiment's (unqualified) HttpClient is only RESOLVED — i.e. constructed — when the
+        // integration is enabled; the clean gate registers neither the collector nor its client
+        // (an eagerly-built idle client would contradict "never registered when disabled").
+        val httpClients = buildList {
+            if (config.santimentEnabled) add(get<HttpClient>())
+            add(get<HttpClient>(named("bybitRestHttp")))
+            add(get<HttpClient>(named("bybitWsHttp")))
+        }
         PipelineCoordinator(collectors, get(), httpClients)
     }
 

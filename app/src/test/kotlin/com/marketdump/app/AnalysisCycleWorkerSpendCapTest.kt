@@ -270,6 +270,65 @@ class AnalysisCycleWorkerSpendCapTest {
         )
     }
 
+    private class RecordingDirectionEvalRepo : com.marketdump.core.api.DirectionEvaluationRepository {
+        val saved = mutableListOf<com.marketdump.core.model.DirectionEvaluationRecord>()
+        override suspend fun save(record: com.marketdump.core.model.DirectionEvaluationRecord) {
+            saved.add(record)
+        }
+        override suspend fun findRecent(limit: Int): List<com.marketdump.core.model.DirectionEvaluationRecord> = saved
+    }
+
+    private class StubTrendSource : com.marketdump.core.api.DirectionSource {
+        override val kind = com.marketdump.core.model.DirectionSourceKind.TREND
+        override val requiresProviderAnalysis = false
+        override suspend fun resolve(
+            context: com.marketdump.core.model.DecisionContext,
+        ): com.marketdump.core.api.DirectionResolution =
+            com.marketdump.core.api.DirectionResolution.NoDirection(
+                source = kind,
+                reason = "insufficient_kline_history",
+            )
+    }
+
+    @Test
+    fun `capped cycle keeps the v1 telemetry footprint - EXACTLY ONE activation, no false recovery, dark lane still journals`() = runTest {
+        val provider = CountingProvider()
+        val risk = RecordingRiskManager()
+        val darkRepo = RecordingDirectionEvalRepo()
+        val cfg = AppConfig(
+            analysisCycleIntervalMinutes = 1,
+            aiDailySpendCapUsd = 10.0,
+        )
+        AnalysisCycleWorker(
+            config = cfg,
+            tradingUniverse = testUniverse,
+            providers = listOf(provider),
+            decisionEngine = NoActionDecisionEngine(),
+            tradeExecutor = FakeTradeExecutor(),
+            riskManager = risk,
+            analysisContextBuilder = AnalysisContextBuilder(StaticEventsRepo(listOf(priceEvent())), FakeKlineProvider(), cfg),
+            analysisResultRepo = CountingAnalysisRepo(),
+            decisionRepo = noopDecisionRepo,
+            nonActionRepo = noopNonActionRepo,
+            aiCallAuditRepo = FakeAuditRepo(totalCost = 10.0),
+            trendEvaluationSource = StubTrendSource(),
+            directionEvaluationRepo = darkRepo,
+        ).runCycle()
+
+        assertEquals(0, provider.invocations.get(), "providers must not run on a capped cycle")
+        // The pre-push review P2: the recovery branch used to re-activate (duplicate FALLBACK_ACTIVATED)
+        // and log a FALSE "All providers failed" ERROR every capped cycle. Restored v1 footprint =
+        // exactly ONE activation, from the cap-detection path only.
+        assertEquals(
+            1,
+            risk.activated.count { it == FallbackTrigger.AI_PROVIDERS_UNAVAILABLE },
+            "capped cycle must activate the fallback EXACTLY ONCE (no recovery-branch duplicate)",
+        )
+        // The dark Gate-B lane must still journal on capped cycles (spend gates the PROVIDER path only).
+        assertEquals(1, darkRepo.saved.size, "dark lane must journal on a capped cycle")
+        assertTrue(darkRepo.saved.single().dark, "the journaled row must be the dark lane")
+    }
+
     @Test
     fun `empty providers list at startup — start() activates AI_PROVIDERS_UNAVAILABLE`() = runTest {
         val risk = RecordingRiskManager()

@@ -269,6 +269,14 @@ internal class ExitRuleBacktestRunner(
         class Unresolved(mae: Double, val markPrice: Double) : Touch(mae)
     }
 
+    /**
+     * [Touch] plus WHEN the outcome became knowable: the CLOSE time (epoch ms) of the resolving candle —
+     * conservative (an intra-candle touch is only "known" once the candle closes; the chronological
+     * simulator must never react to an exit before that). For Unresolved, [knownAtMs] is the last path
+     * candle's close time (the window-end mark instant), or null on an empty path.
+     */
+    internal data class TimedTouch(val touch: Touch, val knownAtMs: Long?)
+
     /** Deterministic long/short grid: both directions at each ATR candle from `period`, stepped by cadence. */
     internal fun gridEntries(atrCandles: List<MarketEvent.CandleUpdate>): List<EntryPoint> =
         gridEntries(atrCandles, config)
@@ -396,7 +404,22 @@ internal class ExitRuleBacktestRunner(
     }
 
     /** First-touch walk over the post-entry path; tracks max adverse excursion until resolution. */
-    internal fun simulate(direction: SignalDirection, entryPrice: Double, plan: ExitPlan, path: List<MarketEvent.CandleUpdate>): Touch {
+    internal fun simulate(direction: SignalDirection, entryPrice: Double, plan: ExitPlan, path: List<MarketEvent.CandleUpdate>): Touch =
+        simulateTimed(direction, entryPrice, plan, path).touch
+
+    /**
+     * [simulate] + outcome-known timestamps (additive — [simulate] delegates here; identical walk,
+     * byte-identical Touch results). [pathIntervalMs] converts the resolving candle's START to its
+     * CLOSE (start + interval); the chronological simulator needs that instant to settle exits
+     * causally before later signals.
+     */
+    internal fun simulateTimed(
+        direction: SignalDirection,
+        entryPrice: Double,
+        plan: ExitPlan,
+        path: List<MarketEvent.CandleUpdate>,
+        pathIntervalMs: Long = (intervalToMinutes(config.exitBacktestPathInterval) ?: 5).toLong() * MS_PER_MINUTE,
+    ): TimedTouch {
         var worstAdverse = 0.0
         for (c in path) {
             val adverse = if (direction == SignalDirection.SHORT) {
@@ -415,12 +438,16 @@ internal class ExitRuleBacktestRunner(
                 tpHit = c.high >= plan.targetPrice
                 slHit = c.low <= plan.stopLossPrice
             }
-            if (tpHit && slHit) return Touch.Both(worstAdverse)
-            if (tpHit) return Touch.Tp(worstAdverse)
-            if (slHit) return Touch.Sl(worstAdverse)
+            val knownAt = c.timestamp.toEpochMilliseconds() + pathIntervalMs
+            if (tpHit && slHit) return TimedTouch(Touch.Both(worstAdverse), knownAt)
+            if (tpHit) return TimedTouch(Touch.Tp(worstAdverse), knownAt)
+            if (slHit) return TimedTouch(Touch.Sl(worstAdverse), knownAt)
         }
         // Never resolved: mark to the window-end price (last path candle's close; entry if the path is empty).
-        return Touch.Unresolved(worstAdverse, path.lastOrNull()?.close ?: entryPrice)
+        return TimedTouch(
+            Touch.Unresolved(worstAdverse, path.lastOrNull()?.close ?: entryPrice),
+            path.lastOrNull()?.let { it.timestamp.toEpochMilliseconds() + pathIntervalMs },
+        )
     }
 
     /**
@@ -437,26 +464,64 @@ internal class ExitRuleBacktestRunner(
         entryPrice: Double,
         exitPrice: Double,
         exitKind: ExitKind = ExitKind.UNRESOLVED,
+        friction: PerLegFriction? = null,
     ): Double {
-        val slip = config.exitBacktestSlippageBps / BPS_PER_UNIT
-        // Null split-fee = follow the legacy single fee (keeps copy(exitBacktestFeeBps = x) moving
-        // all legs — the byte-identical v1 contract).
-        val entryFeeBps = config.exitBacktestEntryFeeBps ?: config.exitBacktestFeeBps
-        val exitFeeBps = when (exitKind) {
-            ExitKind.TP -> config.exitBacktestTpFeeBps ?: config.exitBacktestFeeBps
-            ExitKind.SL, ExitKind.UNRESOLVED, ExitKind.REVERSAL -> config.exitBacktestSlFeeBps ?: config.exitBacktestFeeBps
+        // Per-leg friction override (maker-fill replay): a maker fill executes AT its own quote ⇒ zero
+        // entry slippage; a resting-limit TP exits at its own price ⇒ zero exit slippage; the market SL
+        // keeps taker fee + slippage. null (the default everywhere else) = the legacy body, byte-identical.
+        val entrySlip: Double
+        val exitSlip: Double
+        val entryFeeBps: Double
+        val exitFeeBps: Double
+        if (friction != null) {
+            entrySlip = friction.entrySlippageBps / BPS_PER_UNIT
+            entryFeeBps = friction.entryFeeBps
+            when (exitKind) {
+                ExitKind.TP -> {
+                    exitFeeBps = friction.tpFeeBps
+                    exitSlip = friction.tpSlippageBps / BPS_PER_UNIT
+                }
+                ExitKind.SL, ExitKind.UNRESOLVED, ExitKind.REVERSAL -> {
+                    exitFeeBps = friction.slFeeBps
+                    exitSlip = friction.slSlippageBps / BPS_PER_UNIT
+                }
+            }
+        } else {
+            val slip = config.exitBacktestSlippageBps / BPS_PER_UNIT
+            entrySlip = slip
+            exitSlip = slip
+            // Null split-fee = follow the legacy single fee (keeps copy(exitBacktestFeeBps = x) moving
+            // all legs — the byte-identical v1 contract).
+            entryFeeBps = config.exitBacktestEntryFeeBps ?: config.exitBacktestFeeBps
+            exitFeeBps = when (exitKind) {
+                ExitKind.TP -> config.exitBacktestTpFeeBps ?: config.exitBacktestFeeBps
+                ExitKind.SL, ExitKind.UNRESOLVED, ExitKind.REVERSAL -> config.exitBacktestSlFeeBps ?: config.exitBacktestFeeBps
+            }
         }
         val roundTripFeePct = (entryFeeBps + exitFeeBps) / BPS_PER_UNIT * 100.0
         return if (direction == SignalDirection.SHORT) {
-            val fillEntry = entryPrice * (1.0 - slip) // sell lower
-            val fillExit = exitPrice * (1.0 + slip)   // buy back higher
+            val fillEntry = entryPrice * (1.0 - entrySlip) // sell lower
+            val fillExit = exitPrice * (1.0 + exitSlip)    // buy back higher
             (fillEntry - fillExit) / fillEntry * 100.0 - roundTripFeePct
         } else {
-            val fillEntry = entryPrice * (1.0 + slip) // buy higher
-            val fillExit = exitPrice * (1.0 - slip)   // sell lower
+            val fillEntry = entryPrice * (1.0 + entrySlip) // buy higher
+            val fillExit = exitPrice * (1.0 - exitSlip)    // sell lower
             (fillExit - fillEntry) / fillEntry * 100.0 - roundTripFeePct
         }
     }
+
+    /**
+     * Per-leg fee/slippage override for [netPnlPercent]/[perTrade] — used ONLY by the maker-fill replay
+     * (Gate A). Everything else passes null and gets the legacy config-driven model unchanged.
+     */
+    internal data class PerLegFriction(
+        val entryFeeBps: Double,
+        val tpFeeBps: Double,
+        val slFeeBps: Double,
+        val entrySlippageBps: Double,
+        val tpSlippageBps: Double,
+        val slSlippageBps: Double,
+    )
 
     internal data class RealizedTrade(
         val netPnlPct: Double,
@@ -475,7 +540,14 @@ internal class ExitRuleBacktestRunner(
      * [aggregate] and the ADR-006 sweep. Exit price: TP→target, SL→stop, Both→tie-break, Unresolved→
      * window-end mark. Caller buckets win/loss by `netPnlPct > 0` (unresolved is a diagnostic flag).
      */
-    internal fun perTrade(direction: SignalDirection, entryPrice: Double, plan: ExitPlan, touch: Touch, tieBreak: TieBreak): RealizedTrade {
+    internal fun perTrade(
+        direction: SignalDirection,
+        entryPrice: Double,
+        plan: ExitPlan,
+        touch: Touch,
+        tieBreak: TieBreak,
+        friction: PerLegFriction? = null,
+    ): RealizedTrade {
         val riskPct = abs(entryPrice - plan.stopLossPrice) / entryPrice * 100.0
         var unresolved = false
         val exitKind: ExitKind
@@ -494,7 +566,7 @@ internal class ExitRuleBacktestRunner(
                 (touch as Touch.Unresolved).markPrice
             }
         }
-        val pnl = netPnlPercent(direction, entryPrice, exitPrice, exitKind)
+        val pnl = netPnlPercent(direction, entryPrice, exitPrice, exitKind, friction)
         return RealizedTrade(
             netPnlPct = pnl,
             rMultiple = if (riskPct > 0.0) pnl / riskPct else null,

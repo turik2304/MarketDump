@@ -184,6 +184,10 @@ internal class AnalysisCycleWorker(
             attrs = mapOf("intervalMinutes" to config.analysisCycleIntervalMinutes.toString()),
         )
         var totalProviderSuccesses = 0
+        // Dark-lane heartbeat: successful dark journal saves this cycle. Surfaced on CYCLE_COMPLETED so
+        // a telemetry-only sweep can finally SEE a dead dark lane (pre-push review P2: every dark-lane
+        // failure was container-log-only; healthy = 1 per analyzed symbol, 0 = the accrual is stalled).
+        var darkEvaluationsWritten = 0
         val cycleDuration = measureTime {
             val balance = tradeExecutor.getBalance()
             runtimeSnapshot?.updatePortfolio(balance, Clock.System.now())
@@ -299,7 +303,9 @@ internal class AnalysisCycleWorker(
                     } else {
                         null
                     }
-                    journalDarkTrendEvaluation(decisionContext, symbol, cycleId, contextBuiltAt, preResolvedTrend)
+                    if (journalDarkTrendEvaluation(decisionContext, symbol, cycleId, contextBuiltAt, preResolvedTrend)) {
+                        darkEvaluationsWritten++
+                    }
 
                     // Cooldown is an execution gate, not an analysis gate: symbols with
                     // an open position still get analyzed so reversal evidence is captured
@@ -345,8 +351,12 @@ internal class AnalysisCycleWorker(
 
             // Fallback recovery: provider-success accounting is meaningless on a provider-free
             // path — totalProviderSuccesses is 0 BY DESIGN in trend mode and must not trip
-            // AI_PROVIDERS_UNAVAILABLE (Codex plan review).
-            if (providerAnalysisRequired) {
+            // AI_PROVIDERS_UNAVAILABLE (Codex plan review). Same on a SPEND-CAPPED cycle: providers
+            // were never attempted (successes=0 by construction), so the recovery branch would log a
+            // FALSE "All providers failed" ERROR and re-activate the fallback a second time every
+            // capped cycle (duplicate FALLBACK_ACTIVATED telemetry — pre-push review P2). The cap
+            // path already activated the fallback once at detection; restore the v1 footprint.
+            if (providerAnalysisRequired && !spendCapBlocked) {
                 if (totalProviderSuccesses >= 2) {
                     riskManager.deactivateFallback(FallbackTrigger.AI_PROVIDERS_UNAVAILABLE)
                 } else if (totalProviderSuccesses == 0) {
@@ -363,6 +373,7 @@ internal class AnalysisCycleWorker(
             attrs = mapOf(
                 "durationMs" to cycleDuration.inWholeMilliseconds.toString(),
                 "providerSuccesses" to totalProviderSuccesses.toString(),
+                "darkEvaluations" to darkEvaluationsWritten.toString(),
             ),
         )
     }
@@ -709,6 +720,10 @@ internal class AnalysisCycleWorker(
      * reuses [preResolved] (the trading source's own single resolve — journal == trade);
      * in committee mode it resolves the separate trend-evaluation source itself.
      * Disabled only by [AppConfig.darkTrendEvaluationEnabled].
+     *
+     * Returns true iff a row was SUCCESSFULLY persisted — consumed only by the CYCLE_COMPLETED
+     * `darkEvaluations` heartbeat attr (record shape, ordering, pre-gate position and exception
+     * swallowing are UNCHANGED; the return value is purely observability).
      */
     @OptIn(ExperimentalUuidApi::class)
     private suspend fun journalDarkTrendEvaluation(
@@ -717,17 +732,17 @@ internal class AnalysisCycleWorker(
         cycleId: String,
         contextBuiltAt: Instant,
         preResolved: DirectionResolution? = null,
-    ) {
-        if (!config.darkTrendEvaluationEnabled) return
-        val src = trendEvaluationSource ?: return
-        val repo = directionEvaluationRepo ?: return
+    ): Boolean {
+        if (!config.darkTrendEvaluationEnabled) return false
+        val src = trendEvaluationSource ?: return false
+        val repo = directionEvaluationRepo ?: return false
         // Runs in BOTH trading modes: the dark lane is the GATE-FREE population, while the
         // trading-lane row only exists for symbols that survive cooldown/data gates. In TREND
         // mode [preResolved] is the trading source's own single resolve (journal == trade —
         // measurement never changes what it measures); committee mode resolves the trend
         // evaluation source here (a different source — cannot affect the committee trade).
 
-        runSuspendCatching {
+        return runSuspendCatching {
             val latestTick = context.latestEvents
                 .filterIsInstance<MarketEvent.PriceUpdate>()
                 .filter { it.symbol == symbol }
@@ -778,5 +793,6 @@ internal class AnalysisCycleWorker(
             }
             repo.save(record)
         }.onFailure { e -> logger.warn(e) { "Dark trend evaluation failed for $symbol (journal-only, cycle unaffected)" } }
+            .isSuccess
     }
 }

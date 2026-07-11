@@ -28,4 +28,7 @@ CASES=$( { grep -o '"decision_id"' "$OUT" || true; } | wc -l | tr -d ' ')
 NONACT=$( { grep -o '"non_action_id"' "$OUT" || true; } | wc -l | tr -d ' ')
 # candidate_points (schema v3): each carries exactly one "decision_ts_ms" key (unique to that section).
 CANDPTS=$( { grep -o '"decision_ts_ms"' "$OUT" || true; } | wc -l | tr -d ' ')
-echo "wrote $OUT ($CASES cases, $NONACT non_actions, $CANDPTS candidate_points)"
+# direction_evaluations (schema v4): each row carries exactly one "evaluated_at_ms" key (unique to that section).
+DIREVALS=$( { grep -o '"evaluated_at_ms"' "$OUT" || true; } | wc -l | tr -d ' ')
+DARKEVALS=$( { grep -o '"dark": *true' "$OUT" || true; } | wc -l | tr -d ' ')
+echo "wrote $OUT ($CASES cases, $NONACT non_actions, $CANDPTS candidate_points, $DIREVALS direction_evaluations of which $DARKEVALS dark)"

@@ -393,6 +393,10 @@ object AppConfigLoader {
             ?: base.telemetryAggregationFlushEvery
 
         // --- Santiment quota & soft-degrade ---
+        val santimentEnabled = parsed("MARKETDUMP_SANTIMENT_ENABLED", "marketdump.santimentEnabled")
+            ?.let { parseBoolean("santimentEnabled", it, base.santimentEnabled) }
+            ?: base.santimentEnabled
+
         val santimentSoftDegradeEnabled = parsed("MARKETDUMP_SANTIMENT_SOFT_DEGRADE_ENABLED", "marketdump.santimentSoftDegradeEnabled")
             ?.let { parseBoolean("santimentSoftDegradeEnabled", it, base.santimentSoftDegradeEnabled) }
             ?: base.santimentSoftDegradeEnabled
@@ -521,6 +525,7 @@ object AppConfigLoader {
             telemetryRetentionInfoDays = telemetryRetentionInfoDays,
             telemetryRetentionWarnErrorDays = telemetryRetentionWarnErrorDays,
             telemetryAggregationFlushEvery = telemetryAggregationFlushEvery,
+            santimentEnabled = santimentEnabled,
             santimentSoftDegradeEnabled = santimentSoftDegradeEnabled,
             santimentMonthlyQuotaLimit = santimentMonthlyQuotaLimit,
             santimentSoftDegradeThreshold = santimentSoftDegradeThreshold,
@@ -559,6 +564,7 @@ object AppConfigLoader {
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
                 "telemetryRetentionDays=info:${resolved.telemetryRetentionInfoDays}/warnError:${resolved.telemetryRetentionWarnErrorDays}, " +
                 "telemetryAggregationFlushEvery=${resolved.telemetryAggregationFlushEvery}, " +
+                "santiment=enabled:${resolved.santimentEnabled}, " +
                 "santimentSoftDegrade=enabled:${resolved.santimentSoftDegradeEnabled}/" +
                 "monthlyLimit:${resolved.santimentMonthlyQuotaLimit}/" +
                 "threshold:${resolved.santimentSoftDegradeThreshold}/" +

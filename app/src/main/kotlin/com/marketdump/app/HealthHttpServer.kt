@@ -236,14 +236,19 @@ class HealthHttpServer(
             }
 
         // Read from in-memory quota snapshot — NEVER from DB. Mirrors the
-        // recentTelemetryEvents pattern: health surfaces must do no I/O.
-        val santimentQuotaJson = santimentQuotaState?.snapshot()?.let { q ->
-            """{"remainingMonth":${q.remainingMonth ?: "null"},""" +
-                """"remainingHour":${q.remainingHour ?: "null"},""" +
-                """"remainingMinute":${q.remainingMinute ?: "null"},""" +
-                """"softDegradeActive":${q.softDegradeActive},""" +
-                """"updatedAt":${jsonNullable(q.updatedAt?.toString())}}"""
-        } ?: "null"
+        // recentTelemetryEvents pattern: health surfaces must do no I/O. When the santiment master
+        // gate is OFF the quota renders null unconditionally (a stale snapshot must not look live).
+        val santimentQuotaJson = if (!config.santimentEnabled) {
+            "null"
+        } else {
+            santimentQuotaState?.snapshot()?.let { q ->
+                """{"remainingMonth":${q.remainingMonth ?: "null"},""" +
+                    """"remainingHour":${q.remainingHour ?: "null"},""" +
+                    """"remainingMinute":${q.remainingMinute ?: "null"},""" +
+                    """"softDegradeActive":${q.softDegradeActive},""" +
+                    """"updatedAt":${jsonNullable(q.updatedAt?.toString())}}"""
+            } ?: "null"
+        }
 
         // Snapshot once so the JSON stays consistent if a future engine-backed
         // universe updates between iterations.
@@ -260,6 +265,7 @@ class HealthHttpServer(
             """"config":$configJson,""" +
             """"portfolio":$portfolioJson,""" +
             """"recentTelemetryEvents":[$recentTelemetryJson],""" +
+            """"santimentEnabled":${config.santimentEnabled},""" +
             """"santimentQuota":$santimentQuotaJson,""" +
             """"tradingUniverse":$tradingUniverseJson}"""
     }

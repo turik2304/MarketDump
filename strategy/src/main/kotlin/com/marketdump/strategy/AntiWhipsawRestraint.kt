@@ -115,22 +115,26 @@ class AntiWhipsawRestraint(
         val now = Clock.System.now()
         // Query back (lookback + cooldown) so restart recovery still finds a cluster whose latest stop is
         // within closedAt + cooldown even when cooldownCycles > lookbackCycles.
-        val stops = stopLossesSince(now - (lookback + cooldown)).sortedByDescending { it.closedAt }
-        // Find the NEWEST stop that is the tail of a still-active qualifying cluster. Scanning candidates
-        // (not just the single latest stop) restores an earlier still-cooling cluster when a later
-        // isolated stop sits outside its lookback window (cooldownCycles > lookbackCycles).
-        val clusterTail = stops.firstOrNull { candidate ->
-            candidate.closedAt + cooldown > now && clusterCountEndingAt(stops, candidate.closedAt) >= config.antiWhipsawStopCountThreshold
-        } ?: return@withLock
-        val expiresAt = clusterTail.closedAt + cooldown
+        val stops = stopLossesSince(now - (lookback + cooldown))
+        val stopTimes = stops.map { it.closedAt }
+        // The cluster scan is the PURE policy (shared verbatim with the offline chronological replay —
+        // AntiWhipsawPolicy is the single source of the cluster/cooldown rule).
+        val clusterAnchor = AntiWhipsawPolicy.activeClusterTail(
+            stopCloseTimes = stopTimes,
+            now = now,
+            lookback = lookback,
+            cooldown = cooldown,
+            stopCountThreshold = config.antiWhipsawStopCountThreshold,
+        ) ?: return@withLock
+        val expiresAt = clusterAnchor + cooldown
         // Idempotent re-arm: if the halt is still active AND we already armed for this exact cluster
         // anchor, no-op. Compare the anchor, not expiry — activate()'s `now + durationMs` round-trip
         // truncates to whole ms, so an expiry check would always look "newer" and re-arm forever.
         val alreadyActive = fallbackRegistry.activeStates().any { it.trigger == FallbackTrigger.LOSS_CLUSTERING }
-        if (alreadyActive && lastArmedAnchor == clusterTail.closedAt) return@withLock
-        lastArmedAnchor = clusterTail.closedAt
+        if (alreadyActive && lastArmedAnchor == clusterAnchor) return@withLock
+        lastArmedAnchor = clusterAnchor
         fallbackRegistry.activate(FallbackTrigger.LOSS_CLUSTERING, (expiresAt - now).inWholeMilliseconds)
-        val clusterCount = clusterCountEndingAt(stops, clusterTail.closedAt)
+        val clusterCount = AntiWhipsawPolicy.clusterCountEndingAt(stopTimes, clusterAnchor, lookback)
         logger.warn {
             "Anti-whipsaw global breaker armed: $clusterCount STOP_LOSS within ${config.antiWhipsawLookbackCycles} " +
                 "cycles → OPENs halted until $expiresAt"
@@ -146,12 +150,6 @@ class AntiWhipsawRestraint(
                 "expiresAt" to expiresAt.toString(),
             ),
         )
-    }
-
-    /** Count of [stops] inside the lookback window ending at [tail] (inclusive of both bounds). */
-    private fun clusterCountEndingAt(stops: List<DecisionOutcome>, tail: Instant): Int {
-        val windowStart = tail - lookback
-        return stops.count { it.closedAt >= windowStart && it.closedAt <= tail }
     }
 
     private suspend fun stopLossesSince(since: Instant): List<DecisionOutcome> =

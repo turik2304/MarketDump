@@ -184,6 +184,14 @@ data class AppConfig(
     val telemetryAggregationFlushEvery: Int = 100,
 
     // --- Santiment quota & soft-degrade ---
+    /**
+     * Master gate for the Santiment integration (v2 hygiene, ships dark = true). false = the CLEAN
+     * polling gate (ledger §"Santiment / AI-consensus challenge"): the collector is never registered,
+     * the context builder issues NO on-chain query (stored history stays but becomes invisible — no
+     * zombie stale rows feeding prompts), and on-chain data cannot satisfy hasMarketData. Flip only
+     * per the recorded sequencing (Flip-1 + 1wk decision point).
+     */
+    val santimentEnabled: Boolean = true,
     // Defaults match Sanbase Max ($249/mo). Bump santimentMonthlyQuotaLimit to
     // 1_200_000 (and thresholds proportionally) when upgrading to Business Max.
     val santimentSoftDegradeEnabled: Boolean = true,

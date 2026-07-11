@@ -8,8 +8,18 @@
 3. **Slope sign/magnitude validation (week-1)** — a units/ordering bug would poison the whole accrual undetectably otherwise.
 
 **Known benign artifacts (pre-identified, do NOT treat as incidents):**
-- If the daily AI spend cap trips: capped cycles now also emit a duplicate `FALLBACK_ACTIVATED`, a false `"All providers failed for all symbols"` ERROR log (no provider was attempted), and `CYCLE_COMPLETED` with providerSuccesses=0 (v1 suppressed all three by aborting the cycle). Trading/fallback END-STATE identical to v1. Fix queued for the Gate A/B increment.
 - `CYCLE_SKIPPED_SPEND_CAP` message text now ends `"(dark evaluation lane still runs)"`.
+- ~~Spend-cap duplicate FALLBACK_ACTIVATED + false "All providers failed" ERROR~~ — FIXED by the
+  Gate A/B increment (recovery branch guarded by `!spendCapBlocked`; capped cycles restored to the
+  v1 telemetry footprint). Applies from that increment's deploy onward.
+
+**Dark-lane heartbeat (from the Gate A/B increment's deploy):** `CYCLE_COMPLETED` carries a
+`darkEvaluations` attr = successful dark journal saves that cycle (healthy = one per analyzed
+symbol; 0 = the accrual is stalled). The telemetry-only sweep can now catch a dead lane:
+```
+bash scripts/db-query.sh "SELECT date_trunc('day', timestamp) AS d, count(*) AS cycles, sum((attrs->>'darkEvaluations')::int) AS dark_saves, count(*) FILTER (WHERE (attrs->>'darkEvaluations')::int = 0) AS zero_cycles FROM telemetry_events WHERE event_type='CYCLE_COMPLETED' AND attrs ? 'darkEvaluations' GROUP BY 1 ORDER BY 1;"
+```
+Expected: dark_saves ≈ 2 × cycles, zero_cycles = 0. (Pre-increment rows lack the attr — filtered by `attrs ? 'darkEvaluations'`.)
 
 **ROLLBACK RAIL (from the review — record-keeping until it enters current.md at flip time):** Exposed 1.0.0 `createMissingTablesAndColumns` DOES emit `SET NOT NULL` for nullable-in-DB/non-null-in-code columns (the DatabaseFactory comment saying otherwise is wrong). Consequence: **after Flip 1 writes even ONE null-confidence non_actions row, redeploying any pre-`4ba4e80` image crash-loops at boot** (`column "signal_confidence" contains null values`). Pre-flip image rollbacks are safe (committee rows are never null; the old image silently re-tightens and the next v2 deploy re-drops). **Revert lever = env vars, never an image rollback across the v2 migration boundary.**
 

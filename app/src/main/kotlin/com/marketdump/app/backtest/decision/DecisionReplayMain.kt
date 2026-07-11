@@ -1,6 +1,7 @@
 package com.marketdump.app.backtest.decision
 
 import com.marketdump.app.AppConfigLoader
+import com.marketdump.app.backtest.ExitRuleBacktestRunner
 import com.marketdump.bybit.market.bybitPublicKlineProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
@@ -58,6 +59,8 @@ import java.io.File
  *   ./gradlew :app:decisionReplay --args='--mode=horse-race --prediction="A≈B0, A<B1" --seed=42 --horizon-hours=48'
  *   ./gradlew :app:decisionReplay --args='--mode=restraint --restraint-scope=gate-only --prediction="gate netR>=0" --horizon-hours=48'
  *   ./gradlew :app:decisionReplay --args='--mode=candidate-set --prediction="consensus≈trend; restraint≈wash" --seed=42 --horizon-hours=48'
+ *   ./gradlew :app:decisionReplay --args='--mode=trend-sweep --prediction="..." --profile=/path/prod.profile --cohort-from=<ms> --cohort-through=<ms>'  (primary floor grid is PINNED; --floors-sensitivity adds labeled arms)
+ *   ./gradlew :app:decisionReplay --args='--mode=maker-fill --prediction="..." --profile=/path/prod.profile --cohort-from=<ms> --cohort-through=<ms> --trend-variant=FOUR_HOUR --trend-floor=0.05 --tick-sizes=BTCUSDT:0.1,ETHUSDT:0.01 --quote-timeout-seconds=180 --max-requotes=3 --max-chase-bps=25 --max-signal-age-seconds=900'
  */
 fun main(args: Array<String>) = runBlocking {
     val prediction = argValue(args, "--prediction")
@@ -73,25 +76,46 @@ fun main(args: Array<String>) = runBlocking {
     val candidateConsensusThreshold = argValue(args, "--candidate-consensus-threshold")?.toDoubleOrNull()
     val candidateConfThreshold = argValue(args, "--candidate-conf-threshold")?.toDoubleOrNull()
 
+    // v4 mode args (trend-sweep / maker-fill). The PRIMARY floor grid is PINNED in TrendSweepRunner
+    // (Loop-37 registration) — there is deliberately NO --floors flag; CLI can only ADD sensitivity
+    // arms, and a malformed entry ERRORS instead of being silently dropped (Codex review P0).
+    val profilePath = argValue(args, "--profile")
+    // Both cohort bounds are REQUIRED + strictly parsed for the v4 modes (a silent epoch-zero start
+    // would score an unregistered historical population — Codex round-2 P0). Nullable here; the mode
+    // branches enforce presence.
+    val cohortFromMs = argValue(args, "--cohort-from")?.let {
+        it.toLongOrNull() ?: error("--cohort-from is not a valid epoch-ms value: '$it'")
+    }
+    val cohortThroughMs = argValue(args, "--cohort-through")?.let {
+        it.toLongOrNull() ?: error("--cohort-through is not a valid epoch-ms value: '$it'")
+    }
+    val cutoffMsArg = argValue(args, "--cutoff")?.toLongOrNull()
+    val sensitivityFloors = (argValue(args, "--floors-sensitivity") ?: "").split(',')
+        .map { it.trim() }.filter { it.isNotEmpty() }
+        .map { it.toDoubleOrNull() ?: error("--floors-sensitivity contains a non-numeric entry: '$it'") }
+
     val file = File(fixturePath)
     if (!file.exists()) {
         error("fixture not found at '$fixturePath' — export it first: scripts/export-decision-replay-fixture.sh")
     }
-    val rawFixture = ReplayFixture.parse(file.readText())
+    val fixtureText = file.readText()
+    val rawFixture = ReplayFixture.parse(fixtureText)
 
-    // COHORT GUARD (v2): every current replay mode measures the COMMITTEE cohort. Once the
-    // trend flip lands, trend-sourced rows would silently contaminate committee-labelled
-    // reports (horse-race per-provider stats, restraint scopes, candidate reconciliation) —
-    // filter them here at the single load site and say so LOUDLY. Historical rows carry no
-    // stamp (null = committee). Source-segmented modes arrive with the Gate A/B increment.
+    val legacyMode = mode in LEGACY_MODES
+
+    // COHORT GUARD (legacy modes only): every LEGACY replay mode measures the COMMITTEE cohort. Once
+    // the trend flip lands, trend-sourced rows would silently contaminate committee-labelled reports
+    // (horse-race per-provider stats, restraint scopes, candidate reconciliation) — filter them in the
+    // legacy dispatch and say so LOUDLY. Historical rows carry no stamp (null = committee). The v4
+    // modes (trend-sweep / maker-fill) see the RAW fixture: they cohort by journal lane DELIBERATELY.
     val excludedTrendCases = rawFixture.cases.count { it.directionSource != null && it.directionSource != "COMMITTEE" }
     val excludedTrendNonActions = rawFixture.nonActions.count { it.directionSource != null && it.directionSource != "COMMITTEE" }
     // Persisted into report.md too (not stdout-only): the durable artifact must disclose the
     // reduced population (Codex round-4 P1).
-    val cohortNote = if (excludedTrendCases + excludedTrendNonActions > 0) {
+    val cohortNote = if (legacyMode && excludedTrendCases + excludedTrendNonActions > 0) {
         "> COHORT FILTER: excluded $excludedTrendCases non-committee cases + $excludedTrendNonActions " +
             "non-committee non_actions of ${rawFixture.cases.size}/${rawFixture.nonActions.size} total " +
-            "(current modes are committee-cohort only; NOT a full-population measure).\n\n"
+            "(legacy modes are committee-cohort only; NOT a full-population measure).\n\n"
     } else {
         ""
     }
@@ -109,6 +133,8 @@ fun main(args: Array<String>) = runBlocking {
     try {
         val klineProvider = bybitPublicKlineProvider(httpClient, config.bybitMode)
         val runner = DecisionReplayRunner(klineProvider)
+        // The sim config the v4 modes actually scored under (profile-driven); legacy modes = loaded config.
+        var simConfigUsed: com.marketdump.core.config.AppConfig = config
         val renderedBody = when (mode) {
             "filter" -> if (FilterRegistry.isMemory(filterSpec)) {
                 val memoryPolicy = FilterRegistry.parseMemory(filterSpec, discountConfThreshold, config.minConsensusRatio)
@@ -131,19 +157,208 @@ fun main(args: Array<String>) = runBlocking {
                 echoCandidateSetBar(ratioThr, confThr, config.minConsensusRatio, config.minAverageConfidence, seed, horizonHours)
                 runner.runCandidateSet(fixture, prediction, config, seed, horizonHours, ratioThr, confThr).render()
             }
-            else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint | candidate-set)")
+            "trend-sweep" -> {
+                requireNotNull(profilePath) {
+                    "--profile=<file> is REQUIRED for trend-sweep: the chronological simulation is meaningless " +
+                        "under repo defaults (prod runs different cadence/whipsaw/risk values). Supply the " +
+                        "deployment profile explicitly — it is echoed + hashed into the report."
+                }
+                requireNotNull(cohortFromMs) { "--cohort-from=<epoch-ms UTC> is REQUIRED (the registered cohort START — no silent epoch-zero population)" }
+                requireNotNull(cohortThroughMs) { "--cohort-through=<epoch-ms UTC> is REQUIRED (pre-registered cohort cutoff)" }
+                val dp = loadChronoProfile(profilePath, config)
+                simConfigUsed = dp.simConfig
+                val cutoff = cutoffMsArg ?: (cohortThroughMs + 2L * horizonHours * 3_600_000L)
+                val exit = ExitRuleBacktestRunner(dp.simConfig, klineProvider)
+                TrendSweepRunner(exit, dp.simConfig).run(
+                    rawFixture,
+                    TrendSweepRunner.Args(
+                        prediction = prediction,
+                        horizonHours = horizonHours,
+                        cohortFromMs = cohortFromMs,
+                        cohortThroughMs = cohortThroughMs,
+                        cutoffMs = cutoff,
+                        sensitivityFloors = sensitivityFloors,
+                        profile = dp.chrono,
+                        profileEcho = dp.echo,
+                    ),
+                )
+            }
+            "maker-fill" -> {
+                requireNotNull(profilePath) { "--profile=<file> is REQUIRED for maker-fill (chronological primary)" }
+                requireNotNull(cohortFromMs) { "--cohort-from=<epoch-ms UTC> is REQUIRED (the registered cohort START — no silent epoch-zero population)" }
+                requireNotNull(cohortThroughMs) { "--cohort-through=<epoch-ms UTC> is REQUIRED (pre-registered cohort cutoff)" }
+                val dp = loadChronoProfile(profilePath, config)
+                simConfigUsed = dp.simConfig
+                val cutoff = cutoffMsArg ?: (cohortThroughMs + 2L * horizonHours * 3_600_000L)
+                val variant = com.marketdump.core.model.TrendVariant.valueOf(
+                    (argValue(args, "--trend-variant") ?: error("--trend-variant is REQUIRED (the frozen Gate-B arm)")).uppercase(),
+                )
+                val floor = argValue(args, "--trend-floor")?.toDoubleOrNull()
+                    ?: error("--trend-floor is REQUIRED (the frozen Gate-B floor)")
+                val tickSizes = (argValue(args, "--tick-sizes") ?: error("--tick-sizes=SYMBOL:v,... is REQUIRED"))
+                    .split(',').associate { spec ->
+                        val (sym, v) = spec.trim().split(':', limit = 2)
+                        sym to java.math.BigDecimal(v)
+                    }
+                // Every maker policy parameter is EXPLICITLY pre-registered — no hidden defaults, and an
+                // unparseable value ERRORS instead of silently falling back (Codex review P0).
+                fun requiredArg(name: String): String =
+                    argValue(args, name) ?: error("$name is REQUIRED (pre-registered maker parameter — no hidden defaults)")
+                fun requiredLong(name: String): Long =
+                    requiredArg(name).toLongOrNull() ?: error("$name is not a valid integer: '${argValue(args, name)}'")
+                val exit = ExitRuleBacktestRunner(dp.simConfig, klineProvider)
+                MakerFillReplayRunner(exit, dp.simConfig).run(
+                    rawFixture,
+                    MakerFillReplayRunner.Args(
+                        prediction = prediction,
+                        horizonHours = horizonHours,
+                        cohortFromMs = cohortFromMs,
+                        cohortThroughMs = cohortThroughMs,
+                        cutoffMs = cutoff,
+                        trendVariant = variant,
+                        trendFloor = floor,
+                        tickSizes = tickSizes,
+                        quoteTimeoutSeconds = requiredLong("--quote-timeout-seconds"),
+                        maxRequotes = requiredLong("--max-requotes").let {
+                            // Domain-validate BEFORE narrowing: Long.toInt() overflow or a negative
+                            // would silently corrupt the chase loop (Codex round-3 P1).
+                            require(it in 0..MAX_REQUOTES_CEILING) { "--max-requotes must be in 0..$MAX_REQUOTES_CEILING, got $it" }
+                            it.toInt()
+                        },
+                        maxChaseBps = (requiredArg("--max-chase-bps").toDoubleOrNull()
+                            ?: error("--max-chase-bps is not a valid number")).also {
+                            // NaN makes every chase comparison false — the guard would silently vanish.
+                            require(it.isFinite() && it > 0.0) { "--max-chase-bps must be a finite positive number, got $it" }
+                        },
+                        maxSignalAgeSeconds = requiredLong("--max-signal-age-seconds"),
+                        profile = dp.chrono,
+                        profileEcho = dp.echo,
+                    ),
+                )
+            }
+            else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint | candidate-set | trend-sweep | maker-fill)")
         }
-        val rendered = cohortNote + renderedBody
+        // Cost provenance (persisted, every mode): legacy filter/memory modes score RECORDED outcomes —
+        // the replay cost model does NOT apply there and must not be presented as effective. maker-fill
+        // trades are costed under the explicit PER-LEG maker override, NOT the config taker fees.
+        val costNote = when (mode) {
+            "filter" -> ReplayCostProvenance.notApplied()
+            "maker-fill" -> ReplayCostProvenance.fromPerLeg(
+                ExitRuleBacktestRunner.PerLegFriction(
+                    entryFeeBps = MakerFillReplayRunner.MAKER_FEE_BPS,
+                    tpFeeBps = MakerFillReplayRunner.MAKER_FEE_BPS,
+                    slFeeBps = MakerFillReplayRunner.TAKER_FEE_BPS,
+                    entrySlippageBps = 0.0,
+                    tpSlippageBps = 0.0,
+                    slSlippageBps = simConfigUsed.exitBacktestSlippageBps,
+                ),
+            ) + " (maker cohort; the TP-taker sensitivity row is costed separately; the taker baseline uses the profile sim config)"
+            else -> ReplayCostProvenance.fromConfig(simConfigUsed)
+        }
+        val provenance = buildString {
+            appendLine("> **Run provenance:** fixture sha256=${sha256(fixtureText)} (schema v${rawFixture.schemaVersion}, " +
+                "generated ${rawFixture.generatedAtUtc.ifEmpty { "?" }}); git=${gitRevision()}; args=`${args.joinToString(" ")}`")
+            appendLine(">")
+            appendLine("> $costNote")
+            appendLine()
+        }
+        val rendered = provenance + cohortNote + renderedBody
         println(rendered)
         runCatching {
             val dir = File("build/decision-replay").apply { mkdirs() }
+            // Mode/cohort-specific artifact first (reports were previously overwritten across runs —
+            // Codex plan review), then the legacy report.md for existing tooling/compat.
+            val suffix = cohortThroughMs?.let { "-$it" } ?: ""
+            val perMode = File(dir, "report-$mode$suffix.md")
+            perMode.writeText(rendered)
             File(dir, "report.md").writeText(rendered)
-            println("\n(report written to build/decision-replay/report.md)")
+            println("\n(report written to ${perMode.path} and build/decision-replay/report.md)")
         }
         Unit // main must return Unit for JavaExec's void main; runCatching above is Result<Unit>
     } finally {
         httpClient.close()
     }
+}
+
+private val LEGACY_MODES = setOf("filter", "horse-race", "restraint", "candidate-set")
+
+/** Sanity ceiling for --max-requotes (domain guard before Long→Int narrowing). */
+private const val MAX_REQUOTES_CEILING = 1000L
+
+/** SHA-256 hex of [text] — the fixture identity in every report's provenance block. */
+private fun sha256(text: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+        .take(16)
+
+/** Best-effort git revision for provenance (a report artifact without code identity is unattributable). */
+private fun gitRevision(): String = runCatching {
+    val p = ProcessBuilder("git", "rev-parse", "--short", "HEAD").redirectErrorStream(true).start()
+    p.inputStream.bufferedReader().readText().trim().ifEmpty { "unknown" }.also { p.waitFor() }
+}.getOrDefault("unknown")
+
+/** The parsed deployment profile: chrono gates + the SIM config (ATR/exit/fee geometry) + report echo. */
+private data class DeploymentProfile(
+    val chrono: ChronologicalReplaySimulator.ChronoProfile,
+    val simConfig: com.marketdump.core.config.AppConfig,
+    val echo: String,
+)
+
+/**
+ * Parse the deployment-profile file (KEY=VALUE; EVERY decision-affecting field REQUIRED — a missing
+ * key fails loudly rather than silently inheriting a repo/env default). The profile drives BOTH the
+ * chronological gate chain AND the exit-simulation geometry ([DeploymentProfile.simConfig] — ATR
+ * interval/period/multiplier/RR, stop clamps, path interval, fee/slippage): hashing one deployment
+ * while scoring another was the Codex round-1 P0.
+ */
+private fun loadChronoProfile(path: String, base: com.marketdump.core.config.AppConfig): DeploymentProfile {
+    val f = File(path)
+    require(f.exists()) { "profile file not found: $path" }
+    val text = f.readText()
+    val props = java.util.Properties().apply { load(text.reader()) }
+    fun req(key: String): String = props.getProperty(key)
+        ?: error("profile missing REQUIRED key '$key' (implicit repo defaults are refused for primary runs)")
+    val chrono = ChronologicalReplaySimulator.ChronoProfile(
+        cycleMinutes = req("cycleMinutes").toInt(),
+        cooldownMinutes = req("cooldownMinutes").toInt(),
+        antiWhipsawEnabled = req("antiWhipsawEnabled").toBooleanStrict(),
+        antiWhipsawStopCountThreshold = req("antiWhipsawStopCountThreshold").toInt(),
+        antiWhipsawLookbackCycles = req("antiWhipsawLookbackCycles").toInt(),
+        antiWhipsawCooldownCycles = req("antiWhipsawCooldownCycles").toInt(),
+        maxDailyLossPercent = req("maxDailyLossPercent").toDouble(),
+        maxWeeklyLossPercent = req("maxWeeklyLossPercent").toDouble(),
+        maxRiskPerTradePercent = req("maxRiskPerTradePercent").toDouble(),
+        reversalShadowMode = req("reversalShadowMode").toBooleanStrict(),
+    )
+    val simConfig = base.copy(
+        analysisCycleIntervalMinutes = chrono.cycleMinutes.toLong(),
+        cooldownMinutes = chrono.cooldownMinutes.toLong(),
+        maxDailyLossPercent = chrono.maxDailyLossPercent,
+        maxWeeklyLossPercent = chrono.maxWeeklyLossPercent,
+        maxRiskPerTradePercent = chrono.maxRiskPerTradePercent,
+        exitAtrEnabled = true,
+        exitAtrInterval = req("exitAtrInterval"),
+        exitAtrPeriod = req("exitAtrPeriod").toInt(),
+        exitAtrStopMultiplier = req("exitAtrStopMultiplier").toDouble(),
+        exitRewardRiskRatio = req("exitRewardRiskRatio").toDouble(),
+        exitMinStopPercent = req("exitMinStopPercent").toDouble(),
+        exitMaxStopPercent = req("exitMaxStopPercent").toDouble(),
+        exitBacktestPathInterval = req("exitBacktestPathInterval"),
+        exitBacktestFeeBps = req("exitBacktestFeeBps").toDouble(),
+        exitBacktestSlippageBps = req("exitBacktestSlippageBps").toDouble(),
+        // Split-fee knobs are CLEARED: netPnlPercent gives them precedence over the single fee, so a
+        // non-null value inherited from the PROCESS ENVIRONMENT would silently out-vote the profile
+        // (Codex round-2 P0). The profile's single fee governs; maker per-leg costs are explicit.
+        exitBacktestEntryFeeBps = null,
+        exitBacktestTpFeeBps = null,
+        exitBacktestSlFeeBps = null,
+    )
+    val echo = "**Deployment profile** (`$path`, sha256=${sha256(text)}): $chrono | " +
+        "sim: atr=${simConfig.exitAtrInterval}/${simConfig.exitAtrPeriod}×${simConfig.exitAtrStopMultiplier} " +
+        "rr=${simConfig.exitRewardRiskRatio} clamps=[${simConfig.exitMinStopPercent},${simConfig.exitMaxStopPercent}] " +
+        "path=${simConfig.exitBacktestPathInterval} fee=${simConfig.exitBacktestFeeBps}bps slip=${simConfig.exitBacktestSlippageBps}bps"
+    return DeploymentProfile(chrono, simConfig, echo)
 }
 
 /** Reads `--key=value` (value may be quoted). Returns null if absent. */

@@ -20,7 +20,7 @@
 \pset tuples_only on
 
 SELECT jsonb_build_object(
-  'schema_version', 3,
+  'schema_version', 4,
   'generated_at_utc', to_char((now() AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   'source_query', 'docs/ops/loop/sql/decision_replay_fixture.sql',
   -- Honesty diagnostic: OPEN trades with a realized outcome but NO source_cycle_id are excluded below
@@ -126,6 +126,36 @@ SELECT jsonb_build_object(
       -- abstained is not actionable). The harness's >=2-resolved-provider gate filters the rest.
       HAVING count(*) FILTER (WHERE jsonb_array_length(a.signals) > 0) > 0
     ) u
+  ), '[]'::jsonb),
+  -- direction_evaluations (schema v4): the gate-free direction-evaluation journal — BOTH lanes.
+  -- dark=true = the DARK trend lane journaled BEFORE every live gate (the Gate-B population);
+  -- dark=false = the trading lane (the observed committee/trend comparator). Every epoch is absolute
+  -- UTC ms via AT TIME ZONE 'UTC' (session-tz-independent — parity with every section above; a bare
+  -- extract(epoch ...) would depend on the DB session timezone). evidence passes through as a jsonb
+  -- object of numeric fields, COALESCE'd to {} so the parser's REQUIRED key can never go missing.
+  'direction_evaluations_total', (SELECT count(*) FROM direction_evaluations),
+  'direction_evaluations', COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', e.id,
+      'cycle_id', e.cycle_id,
+      'symbol', e.symbol,
+      'evaluated_at_ms', (extract(epoch FROM (e.evaluated_at AT TIME ZONE 'UTC')) * 1000)::bigint,
+      'direction_source', e.direction_source,
+      'execution_mode', e.execution_mode,
+      'resolved_direction', e.resolved_direction,
+      'considered_direction', e.considered_direction,
+      'score', e.score,
+      'signal_price', e.signal_price,
+      'signal_price_observed_at_ms', CASE WHEN e.signal_price_observed_at IS NULL THEN NULL
+        ELSE (extract(epoch FROM (e.signal_price_observed_at AT TIME ZONE 'UTC')) * 1000)::bigint END,
+      'variant', e.variant,
+      'reason', e.reason,
+      'evidence', COALESCE(e.evidence, '{}'::jsonb),
+      'feature_as_of_ms', CASE WHEN e.feature_as_of IS NULL THEN NULL
+        ELSE (extract(epoch FROM (e.feature_as_of AT TIME ZONE 'UTC')) * 1000)::bigint END,
+      'dark', e.dark
+    ) ORDER BY e.evaluated_at, e.symbol, e.dark)
+    FROM direction_evaluations e
   ), '[]'::jsonb),
   'cases', COALESCE(jsonb_agg(c ORDER BY (c->>'entry_time_ms')::bigint), '[]'::jsonb)
 )

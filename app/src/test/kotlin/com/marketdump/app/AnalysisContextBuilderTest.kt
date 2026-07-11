@@ -112,4 +112,44 @@ class AnalysisContextBuilderTest {
         assertFalse(inputs.hasMarketData)
         assertTrue(inputs.decisionEvents.isEmpty())
     }
+
+    /** Records which event types were queried — the santiment gate must prevent the QUERY, not just empty the result. */
+    private class QueryRecordingRepo(private val byType: Map<MarketEventType, List<MarketEvent>>) : MarketEventRepository {
+        val queriedTypes = mutableListOf<MarketEventType>()
+        override suspend fun save(event: MarketEvent) = Unit
+        override suspend fun saveAll(events: List<MarketEvent>) = Unit
+        override suspend fun findRecent(symbol: String?, limit: Int): List<MarketEvent> = emptyList()
+        override suspend fun findRecentByType(symbol: String, eventType: MarketEventType, limit: Int): List<MarketEvent> {
+            queriedTypes.add(eventType)
+            return byType[eventType].orEmpty().take(limit)
+        }
+        override suspend fun findBetween(symbol: String, from: Instant, to: Instant, limit: Int): List<MarketEvent> = emptyList()
+    }
+
+    @Test
+    fun `santimentEnabled=false - the ON_CHAIN query is NEVER issued and on-chain cannot satisfy hasMarketData`() = runTest {
+        val onChain = MarketEvent.OnChainMetric(
+            id = "oc-1", timestamp = t0, source = DataSource.SANTIMENT, symbol = symbol,
+            metricName = "mvrv", value = 1.2, metadata = emptyMap(),
+        )
+        val repo = QueryRecordingRepo(mapOf(MarketEventType.ON_CHAIN_METRIC to listOf(onChain)))
+        val cfg = AppConfig.DEFAULT.copy(santimentEnabled = false)
+        val inputs = AnalysisContextBuilder(repo, MapKlineProvider(emptyMap()), cfg, clock = { t0 })
+            .build(symbol, emptyList(), null, emptyList(), "cyc")
+
+        assertFalse(MarketEventType.ON_CHAIN_METRIC in repo.queriedTypes) {
+            "disabled santiment must never QUERY on-chain history (zombie stale rows): ${repo.queriedTypes}"
+        }
+        assertTrue(inputs.context.marketSnapshot?.onChainRecent.orEmpty().isEmpty())
+        // With no other data, on-chain rows (present in the DB!) must not keep hasMarketData alive.
+        assertFalse(inputs.hasMarketData)
+    }
+
+    @Test
+    fun `santimentEnabled=true still queries on-chain (dark default unchanged)`() = runTest {
+        val repo = QueryRecordingRepo(emptyMap())
+        AnalysisContextBuilder(repo, MapKlineProvider(emptyMap()), AppConfig.DEFAULT, clock = { t0 })
+            .build(symbol, emptyList(), null, emptyList(), "cyc")
+        assertTrue(MarketEventType.ON_CHAIN_METRIC in repo.queriedTypes)
+    }
 }

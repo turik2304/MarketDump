@@ -47,9 +47,22 @@ data class ReplayFixture(
      * v1/v2 fixture still parses; `--mode=candidate-set` errors loudly when it is empty.
      */
     @SerialName("candidate_points") val candidatePoints: List<ReplayCandidatePoint> = emptyList(),
+    /**
+     * The gate-free direction-evaluation journal (schema v4) — one row per (cycle, symbol, lane) from
+     * `direction_evaluations`: the DARK trend lane (`dark=true`, journaled BEFORE every live gate — the
+     * Gate-B population) and the TRADING lane (`dark=false` — the observed committee/trend comparator).
+     * Optional + defaulted so v1–v3 fixtures still parse; `--mode=trend-sweep` / `--mode=maker-fill`
+     * REQUIRE schema 4 and a non-empty section, erroring loudly otherwise.
+     */
+    @SerialName("direction_evaluations") val directionEvaluations: List<ReplayDirectionEvaluation> = emptyList(),
+    /** Honesty diagnostic from the v4 export: total journal rows seen (before any export-side exclusion). */
+    @SerialName("direction_evaluations_total") val directionEvaluationsTotal: Int? = null,
 ) {
     companion object {
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
+
+        /** Oldest schema this parser still accepts (all newer sections are optional-defaulted). */
+        const val MIN_SCHEMA_VERSION = 1
 
         // ignoreUnknownKeys: the exporter may add diagnostic columns over time; the harness must not
         // break on a superset. isLenient stays false — malformed JSON should fail loudly.
@@ -58,9 +71,58 @@ data class ReplayFixture(
             isLenient = false
         }
 
-        fun parse(text: String): ReplayFixture = JSON.decodeFromString(serializer(), text)
+        /**
+         * Parse + VERSION-GATE: schemas [MIN_SCHEMA_VERSION]..[SCHEMA_VERSION] parse (newer sections are
+         * optional-defaulted, unknown additive keys ignored); anything outside fails loudly — a future v5
+         * fixture must never be silently half-read by an old harness (Codex plan review).
+         */
+        fun parse(text: String): ReplayFixture {
+            val fixture = JSON.decodeFromString(serializer(), text)
+            require(fixture.schemaVersion in MIN_SCHEMA_VERSION..SCHEMA_VERSION) {
+                "Unsupported fixture schema_version=${fixture.schemaVersion} — this harness supports " +
+                    "$MIN_SCHEMA_VERSION..$SCHEMA_VERSION. Re-export with the matching " +
+                    "docs/ops/loop/sql/decision_replay_fixture.sql or upgrade the harness."
+            }
+            return fixture
+        }
     }
 }
+
+/**
+ * One `direction_evaluations` journal row (schema v4). CRITICAL keys are REQUIRED (no silent defaults):
+ * a fixture missing them fails loudly (strict-DTO — exporter-drift detector). Nullable-but-required keys
+ * mirror the table's nullable columns: the KEY must be present, the value may be null.
+ */
+@Serializable
+data class ReplayDirectionEvaluation(
+    @SerialName("id") val id: String,
+    @SerialName("cycle_id") val cycleId: String,
+    @SerialName("symbol") val symbol: String,
+    /** Epoch-millis (UTC) when the lane resolved — the row's signal time + UTC-day block key. */
+    @SerialName("evaluated_at_ms") val evaluatedAtMs: Long,
+    /** "COMMITTEE" | "TREND". */
+    @SerialName("direction_source") val directionSource: String,
+    /** "MARKET" | "MAKER_FIRST". */
+    @SerialName("execution_mode") val executionMode: String,
+    /** "LONG"/"SHORT" when directional; null on NoDirection rows (then [reason]/[consideredDirection] apply). */
+    @SerialName("resolved_direction") val resolvedDirection: String?,
+    /** Pre-veto direction on veto rows (floor / daily disagreement); null otherwise. */
+    @SerialName("considered_direction") val consideredDirection: String?,
+    /** Source-native score: |slope| (trend) or avg confidence (committee). Nullable. */
+    @SerialName("score") val score: Double?,
+    @SerialName("signal_price") val signalPrice: Double?,
+    @SerialName("signal_price_observed_at_ms") val signalPriceObservedAtMs: Long?,
+    /** Trend variant ("FOUR_HOUR"/...) on TREND rows; null on committee rows. */
+    @SerialName("variant") val variant: String?,
+    /** NoDirection/rejection reason wire string; null on clean directional rows. */
+    @SerialName("reason") val reason: String?,
+    /** Evidence map (e.g. slope4hPct/slopeFloorPct). The exporter COALESCEs to {} — required key. */
+    @SerialName("evidence") val evidence: Map<String, Double>,
+    /** Epoch-millis feature cutoff (resolution-stamped as-of); null on committee rows. */
+    @SerialName("feature_as_of_ms") val featureAsOfMs: Long?,
+    /** true = the gate-free dark trend lane; false = the trading lane. REQUIRED — lane mixing corrupts Gate B. */
+    @SerialName("dark") val dark: Boolean,
+)
 
 /** One historical TAKEN trade: entry-time facts, per-provider votes, and the realized outcome. */
 @Serializable

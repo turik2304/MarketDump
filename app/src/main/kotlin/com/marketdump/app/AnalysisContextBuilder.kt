@@ -85,7 +85,12 @@ internal class AnalysisContextBuilder(
         val priceJob = async { findByType(symbol, MarketEventType.PRICE_UPDATE, PRICE_WINDOW) }
         val derivJob = async { findByType(symbol, MarketEventType.DERIVATIVE_METRIC, EVENT_WINDOW) }
         val liqJob = async { findByType(symbol, MarketEventType.LIQUIDATION_EVENT, EVENT_WINDOW) }
-        val onChainJob = async { findByType(symbol, MarketEventType.ON_CHAIN_METRIC, EVENT_WINDOW) }
+        // santimentEnabled=false ⇒ NO on-chain query at all (the repository is never invoked): stored
+        // history must not become a zombie input to prompts/hasMarketData after a subscription cancel
+        // (ledger §"Santiment / AI-consensus challenge" — findRecentByType has no age cutoff).
+        val onChainJob = async {
+            if (config.santimentEnabled) findByType(symbol, MarketEventType.ON_CHAIN_METRIC, EVENT_WINDOW) else emptyList()
+        }
         val newsJob = async { findByType(symbol, MarketEventType.NEWS_SIGNAL, SIGNAL_WINDOW) }
         val socialJob = async { findByType(symbol, MarketEventType.SOCIAL_METRIC, SIGNAL_WINDOW) }
 
