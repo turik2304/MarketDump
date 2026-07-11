@@ -2,8 +2,11 @@ package com.marketdump.app
 
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.BybitMode
+import com.marketdump.core.model.DirectionSourceKind
+import com.marketdump.core.model.ExecutionMode
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
+import com.marketdump.core.model.TrendVariant
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlin.time.Instant
 
@@ -251,6 +254,29 @@ object AppConfigLoader {
             ?.takeIf { it > 0 }
             ?: base.antiWhipsawCooldownCycles
 
+        // --- v2 direction source + execution mode (defaults preserve v1 behavior; non-default
+        // modes are PAPER+DEMO-only, enforced by the boot-fail validators below). ---
+        val directionSource = parsed("MARKETDUMP_DIRECTION_SOURCE", "marketdump.directionSource")
+            ?.let { parseEnum("directionSource", it, DirectionSourceKind.entries.toTypedArray(), base.directionSource) }
+            ?: base.directionSource
+
+        val trendVariant = parsed("MARKETDUMP_TREND_VARIANT", "marketdump.trendVariant")
+            ?.let { parseEnum("trendVariant", it, TrendVariant.entries.toTypedArray(), base.trendVariant) }
+            ?: base.trendVariant
+
+        val trendMinAbsSlopePct = parsed("MARKETDUMP_TREND_MIN_ABS_SLOPE_PERCENT", "marketdump.trendMinAbsSlopePct")
+            ?.let { parseDouble("trendMinAbsSlopePct", it, base.trendMinAbsSlopePct) }
+            ?.takeIf { it >= 0.0 }
+            ?: base.trendMinAbsSlopePct
+
+        val darkTrendEvaluationEnabled = parsed("MARKETDUMP_DARK_TREND_EVALUATION_ENABLED", "marketdump.darkTrendEvaluationEnabled")
+            ?.let { parseBoolean("darkTrendEvaluationEnabled", it, base.darkTrendEvaluationEnabled) }
+            ?: base.darkTrendEvaluationEnabled
+
+        val executionMode = parsed("MARKETDUMP_EXECUTION_MODE", "marketdump.executionMode")
+            ?.let { parseEnum("executionMode", it, ExecutionMode.entries.toTypedArray(), base.executionMode) }
+            ?: base.executionMode
+
         // --- Adaptive (ATR) exits (C.P0, flag-gated; OFF by default) ---
         val exitAtrEnabled = parsed("MARKETDUMP_EXIT_ATR_ENABLED", "marketdump.exitAtrEnabled")
             ?.let { parseBoolean("exitAtrEnabled", it, base.exitAtrEnabled) }
@@ -297,6 +323,24 @@ object AppConfigLoader {
         val exitBacktestSlippageBps = parsed("MARKETDUMP_EXIT_BACKTEST_SLIPPAGE_BPS", "marketdump.exitBacktestSlippageBps")
             ?.let { parseDouble("exitBacktestSlippageBps", it, base.exitBacktestSlippageBps) }
             ?: base.exitBacktestSlippageBps
+
+        // v2 ExitKind fee split. Null (unset) = FOLLOW exitBacktestFeeBps, resolved at use time
+        // in the cost model — so a lone MARKETDUMP_EXIT_BACKTEST_FEE_BPS override still moves all
+        // three legs; individually-set fields win for maker-vs-taker sweeps.
+        val exitBacktestEntryFeeBps = parsed("MARKETDUMP_EXIT_BACKTEST_ENTRY_FEE_BPS", "marketdump.exitBacktestEntryFeeBps")
+            ?.let { parseDouble("exitBacktestEntryFeeBps", it, exitBacktestFeeBps) }
+            ?.takeIf { it >= 0.0 }
+            ?: base.exitBacktestEntryFeeBps
+
+        val exitBacktestTpFeeBps = parsed("MARKETDUMP_EXIT_BACKTEST_TP_FEE_BPS", "marketdump.exitBacktestTpFeeBps")
+            ?.let { parseDouble("exitBacktestTpFeeBps", it, exitBacktestFeeBps) }
+            ?.takeIf { it >= 0.0 }
+            ?: base.exitBacktestTpFeeBps
+
+        val exitBacktestSlFeeBps = parsed("MARKETDUMP_EXIT_BACKTEST_SL_FEE_BPS", "marketdump.exitBacktestSlFeeBps")
+            ?.let { parseDouble("exitBacktestSlFeeBps", it, exitBacktestFeeBps) }
+            ?.takeIf { it >= 0.0 }
+            ?: base.exitBacktestSlFeeBps
 
         // --- NonAction counterfactual scoring (B.P0′, eval-only). Out-of-range values fall back to the
         // default rather than crash boot; AppConfig's init require() is the belt-and-suspenders. ---
@@ -410,6 +454,8 @@ object AppConfigLoader {
 
         validateTradingModeConsistency(tradingMode, bybitMode)
         validateAntiWhipsawConfig(antiWhipsawEnabled, tradingMode, bybitMode)
+        validateDirectionSourceConfig(directionSource, tradingMode, bybitMode)
+        validateExecutionModeConfig(executionMode, tradingMode, bybitMode)
 
         val resolved = base.copy(
             aiDailySpendCapUsd = aiDailySpend,
@@ -444,6 +490,14 @@ object AppConfigLoader {
             antiWhipsawStopCountThreshold = antiWhipsawStopCountThreshold,
             antiWhipsawLookbackCycles = antiWhipsawLookbackCycles,
             antiWhipsawCooldownCycles = antiWhipsawCooldownCycles,
+            directionSource = directionSource,
+            trendVariant = trendVariant,
+            trendMinAbsSlopePct = trendMinAbsSlopePct,
+            darkTrendEvaluationEnabled = darkTrendEvaluationEnabled,
+            executionMode = executionMode,
+            exitBacktestEntryFeeBps = exitBacktestEntryFeeBps,
+            exitBacktestTpFeeBps = exitBacktestTpFeeBps,
+            exitBacktestSlFeeBps = exitBacktestSlFeeBps,
             exitAtrEnabled = exitAtrEnabled,
             exitAtrInterval = exitAtrInterval,
             exitAtrPeriod = exitAtrPeriod,
@@ -498,6 +552,8 @@ object AppConfigLoader {
                 "weeklyLoss:${resolved.maxWeeklyLossPercent}/reversalConf:${resolved.reversalConfidenceThreshold}, " +
                 "exitAtr=${resolved.exitAtrEnabled}(int:${resolved.exitAtrInterval}/stopMult:${resolved.exitAtrStopMultiplier}/rr:${resolved.exitRewardRiskRatio}/fallbackFixed:${resolved.exitAtrFallbackToFixed}), " +
                 "antiWhipsaw=${resolved.antiWhipsawEnabled}(stops:${resolved.antiWhipsawStopCountThreshold}/lookback:${resolved.antiWhipsawLookbackCycles}c/cooldown:${resolved.antiWhipsawCooldownCycles}c), " +
+                "directionSource=${resolved.directionSource}(variant:${resolved.trendVariant}/floor:${resolved.trendMinAbsSlopePct}/darkEval:${resolved.darkTrendEvaluationEnabled}), " +
+                "executionMode=${resolved.executionMode}, " +
                 "orphan=${resolved.outcomeOrphanHours}h/flatGrace=${resolved.outcomeOrphanFlatGraceMinutes}m, " +
                 "calibrationDecisionsAfter=${resolved.calibrationDecisionsAfter}, " +
                 "telemetryDbEnabled=${resolved.telemetryDbEnabled}, " +
@@ -534,6 +590,29 @@ object AppConfigLoader {
             "Invalid config: MARKETDUMP_ANTI_WHIPSAW_ENABLED=true requires tradingMode=PAPER and " +
                 "bybitMode=DEMO (the Loop 25 anti-whipsaw experiment is paper-only). Was " +
                 "tradingMode=$tradingMode, bybitMode=$bybitMode. Set MARKETDUMP_ANTI_WHIPSAW_ENABLED=false " +
+                "to run outside paper DEMO."
+        }
+    }
+
+    // v2: a non-COMMITTEE direction source must never run outside paper DEMO (mirrors the
+    // anti-whipsaw invariant). Boot-fails with a clear message rather than silently pointing an
+    // unproven mechanical rule at a LIVE/PRODUCTION profile.
+    private fun validateDirectionSourceConfig(source: DirectionSourceKind, tradingMode: TradingMode, bybitMode: BybitMode) {
+        require(source == DirectionSourceKind.COMMITTEE || (tradingMode == TradingMode.PAPER && bybitMode == BybitMode.DEMO)) {
+            "Invalid config: MARKETDUMP_DIRECTION_SOURCE=$source requires tradingMode=PAPER and " +
+                "bybitMode=DEMO (the v2 trend direction source is paper-only until promoted). Was " +
+                "tradingMode=$tradingMode, bybitMode=$bybitMode. Set MARKETDUMP_DIRECTION_SOURCE=COMMITTEE " +
+                "to run outside paper DEMO."
+        }
+    }
+
+    // v2: same invariant for a non-MARKET execution mode (the maker-first machinery is Increment 2;
+    // until it ships the flag only stamps decisions, but the rail is enforced from day one).
+    private fun validateExecutionModeConfig(mode: ExecutionMode, tradingMode: TradingMode, bybitMode: BybitMode) {
+        require(mode == ExecutionMode.MARKET || (tradingMode == TradingMode.PAPER && bybitMode == BybitMode.DEMO)) {
+            "Invalid config: MARKETDUMP_EXECUTION_MODE=$mode requires tradingMode=PAPER and " +
+                "bybitMode=DEMO (maker-first execution is paper-only until promoted). Was " +
+                "tradingMode=$tradingMode, bybitMode=$bybitMode. Set MARKETDUMP_EXECUTION_MODE=MARKET " +
                 "to run outside paper DEMO."
         }
     }

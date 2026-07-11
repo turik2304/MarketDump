@@ -45,7 +45,13 @@ SELECT jsonb_build_object(
       'symbol', n.symbol,
       'considered_direction', n.considered_direction,
       'rejection_reason', n.rejection_reason,
+      -- Nullable since v2: trend-sourced rejections carry no AI confidence.
       'signal_confidence', n.signal_confidence,
+      -- Exact cycle link (v2) — kills the ±10m heuristic for new rows; NULL on historical rows.
+      'cycle_id', n.cycle_id,
+      'direction_source', n.direction_source,
+      'execution_mode', n.execution_mode,
+      'direction_strength', n.direction_strength,
       'entry_time_utc', to_char((n.timestamp AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
       'entry_time_ms', (extract(epoch FROM (n.timestamp AT TIME ZONE 'UTC')) * 1000)::bigint,
       'hypothetical_entry_price', n.hypothetical_entry_price,
@@ -137,7 +143,12 @@ FROM (
     'stop_loss_price', (d.payload->>'stopLossPrice')::float8,
     'target_price', (d.payload->>'targetPrice')::float8,
     'position_size_percent', (d.payload->>'positionSizePercent')::float8,
+    -- Nullable since v2: non-committee decisions stamp no consensus (key stays present).
     'consensus_score', (d.payload->>'consensusScore')::float8,
+    -- v2 cohort stamps; NULL = committee/market (all historical rows). Lets replay modes
+    -- segment committee vs trend AND market vs maker cohorts instead of silently mixing them.
+    'direction_source', d.payload->>'directionSource',
+    'execution_mode', d.payload->>'executionMode',
     'risk_score', (d.payload->>'riskScore')::float8,
     'providers', COALESCE((
       SELECT jsonb_agg(jsonb_build_object(

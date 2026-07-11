@@ -7,6 +7,7 @@ import com.marketdump.core.api.KlineProvider
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.AnalysisMarketSnapshot
 import com.marketdump.core.model.AnalysisResult
+import com.marketdump.core.model.ExitKind
 import com.marketdump.core.model.MarketEvent
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.storage.di.storageModule
@@ -422,10 +423,30 @@ internal class ExitRuleBacktestRunner(
         return Touch.Unresolved(worstAdverse, path.lastOrNull()?.close ?: entryPrice)
     }
 
-    /** Net % return on notional after round-trip fees and per-leg slippage. */
-    internal fun netPnlPercent(direction: SignalDirection, entryPrice: Double, exitPrice: Double): Double {
+    /**
+     * Net % return on notional after per-leg fees and slippage — the ONE execution-cost model
+     * every simulation path (sweep arms, ratchet, NonActionScoringWorker, replay modes) routes
+     * through. v2: [exitKind] selects the EXIT-leg fee, so a resting-limit TP can be
+     * maker-priced while the market SL stays taker; UNRESOLVED (mark-to-window) and REVERSAL
+     * closes are costed taker, conservatively. Defaults are byte-identical to the legacy model:
+     * all three fee knobs default to `exitBacktestFeeBps`, so entry+exit still sum to the old
+     * `2 × feeBps` for every kind until an operator splits them.
+     */
+    internal fun netPnlPercent(
+        direction: SignalDirection,
+        entryPrice: Double,
+        exitPrice: Double,
+        exitKind: ExitKind = ExitKind.UNRESOLVED,
+    ): Double {
         val slip = config.exitBacktestSlippageBps / BPS_PER_UNIT
-        val roundTripFeePct = 2.0 * config.exitBacktestFeeBps / BPS_PER_UNIT * 100.0
+        // Null split-fee = follow the legacy single fee (keeps copy(exitBacktestFeeBps = x) moving
+        // all legs — the byte-identical v1 contract).
+        val entryFeeBps = config.exitBacktestEntryFeeBps ?: config.exitBacktestFeeBps
+        val exitFeeBps = when (exitKind) {
+            ExitKind.TP -> config.exitBacktestTpFeeBps ?: config.exitBacktestFeeBps
+            ExitKind.SL, ExitKind.UNRESOLVED, ExitKind.REVERSAL -> config.exitBacktestSlFeeBps ?: config.exitBacktestFeeBps
+        }
+        val roundTripFeePct = (entryFeeBps + exitFeeBps) / BPS_PER_UNIT * 100.0
         return if (direction == SignalDirection.SHORT) {
             val fillEntry = entryPrice * (1.0 - slip) // sell lower
             val fillExit = exitPrice * (1.0 + slip)   // buy back higher
@@ -457,15 +478,23 @@ internal class ExitRuleBacktestRunner(
     internal fun perTrade(direction: SignalDirection, entryPrice: Double, plan: ExitPlan, touch: Touch, tieBreak: TieBreak): RealizedTrade {
         val riskPct = abs(entryPrice - plan.stopLossPrice) / entryPrice * 100.0
         var unresolved = false
+        val exitKind: ExitKind
         val exitPrice = when (resolve(touch, tieBreak)) {
-            Outcome.WIN -> plan.targetPrice
-            Outcome.LOSS -> plan.stopLossPrice
+            Outcome.WIN -> {
+                exitKind = ExitKind.TP
+                plan.targetPrice
+            }
+            Outcome.LOSS -> {
+                exitKind = ExitKind.SL
+                plan.stopLossPrice
+            }
             Outcome.UNRESOLVED -> {
                 unresolved = true
+                exitKind = ExitKind.UNRESOLVED
                 (touch as Touch.Unresolved).markPrice
             }
         }
-        val pnl = netPnlPercent(direction, entryPrice, exitPrice)
+        val pnl = netPnlPercent(direction, entryPrice, exitPrice, exitKind)
         return RealizedTrade(
             netPnlPct = pnl,
             rMultiple = if (riskPct > 0.0) pnl / riskPct else null,
@@ -558,7 +587,12 @@ internal class ExitRuleBacktestRunner(
         }
         val unresolved = exitPrice == null
         val resolvedExit = exitPrice ?: (path.lastOrNull()?.close ?: entryPrice)
-        val pnl = netPnlPercent(direction, entryPrice, resolvedExit)
+        val ratchetExitKind = when (exitCat) {
+            RatchetExit.TAKE_PROFIT -> ExitKind.TP
+            RatchetExit.RATCHETED_STOP, RatchetExit.ORIGINAL_STOP -> ExitKind.SL
+            RatchetExit.UNRESOLVED -> ExitKind.UNRESOLVED
+        }
+        val pnl = netPnlPercent(direction, entryPrice, resolvedExit, ratchetExitKind)
         return RatchetResult(
             RealizedTrade(
                 netPnlPct = pnl,

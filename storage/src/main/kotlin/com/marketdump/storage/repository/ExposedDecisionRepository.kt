@@ -41,6 +41,10 @@ internal class ExposedDecisionRepository : DecisionRepository {
             it[sourceCycleId] = when (decision) {
                 is TradingDecision.OpenLong -> decision.sourceCycleId
                 is TradingDecision.OpenShort -> decision.sourceCycleId
+                // v2: reversal closes carry provenance too — the indexed column must match the
+                // payload so exact joins to direction_evaluations work without payload parsing.
+                is TradingDecision.CloseLong -> decision.sourceCycleId
+                is TradingDecision.CloseShort -> decision.sourceCycleId
                 else -> null
             }
             it[payload] = json.encodeToString(decision)

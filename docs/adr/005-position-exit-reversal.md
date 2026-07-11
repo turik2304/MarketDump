@@ -182,7 +182,7 @@ Close decisions and Open decisions react differently to fallback states. Symmetr
 | `NORMAL` | Yes | Yes | Default. |
 | `TRADING_HALTED` (daily/weekly loss exceeded) | No | **Yes** | Closes are risk-reducing — blocking them deepens the loss that triggered the halt. |
 | `FROZEN_POLICY` (insufficient outcomes / calibration drift) | No | **Yes** | Closes use defaults, not learned thresholds; fail-safe to allow exit. |
-| `RISK_ONLY` (AI providers unavailable) | No | **No** | Reversal close is information-dependent on AI consensus. Without providers there is no reversal signal to act on. Static SL remains the safety net. |
+| `RISK_ONLY` (AI providers unavailable) | No | **No** | Reversal close is information-dependent on AI consensus. Without providers there is no reversal signal to act on. Static SL remains the safety net. **v2 note (2026-07-10): this row is committee-mode-specific.** Under `MARKETDUMP_DIRECTION_SOURCE=TREND` the reversal signal is provider-free (slope flip via the source-neutral `DirectionResolution.reversalEligible`), so a provider outage neither triggers nor justifies this state — the cycle worker explicitly deactivates a stale durable `AI_PROVIDERS_UNAVAILABLE` fallback on entering trend mode. |
 | `ALERT_ONLY` (exchange incident) | No | No | All execution paths are unsafe; positions ride out the incident with static SL. |
 | `DEGRADED_DATA` (Santiment unavailable) | Yes (raised threshold) | Yes (raised threshold) | Reversal threshold raises to `degradedModeMinConfidence` (0.8) just as entry threshold does. |
 | `LIVE_UNDERPERFORMS_PAPER` | No | Yes | Same rationale as TRADING_HALTED — closes are risk-reducing. |

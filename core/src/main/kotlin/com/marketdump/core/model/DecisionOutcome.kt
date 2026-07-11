@@ -50,6 +50,14 @@ data class ModelOutcomeDetail(
 
 /**
  * Record of a trade that was considered but rejected (ADR-001 §8.3).
+ *
+ * v2 additions (all nullable/backfilled — historical rows read back unchanged, and their
+ * absent stamps mean COMMITTEE direction + MARKET execution by contract):
+ * [cycleId] finally links a rejection to its analysis cycle (kills the replay harness's
+ * ±10m heuristic matching); [directionSource]/[executionMode] segment restraint analytics
+ * by engine cohort; [directionStrength] carries the source-native conviction (trend |slope|)
+ * WITHOUT disguising it as an AI confidence — [signalConfidence] stays committee-semantics
+ * and is null on trend-sourced rows.
  */
 @Serializable
 data class NonActionRecord(
@@ -58,8 +66,12 @@ data class NonActionRecord(
     val symbol: String,
     val consideredDirection: SignalDirection,
     val rejectionReason: String,
-    val signalConfidence: Double,
+    val signalConfidence: Double? = null,
     val hypotheticalEntryPrice: Double,
     val hypotheticalOutcomePercent: Double? = null,
     val reviewedAt: Instant? = null,
+    val cycleId: String? = null,
+    val directionSource: DirectionSourceKind? = null,
+    val executionMode: ExecutionMode? = null,
+    val directionStrength: Double? = null,
 )

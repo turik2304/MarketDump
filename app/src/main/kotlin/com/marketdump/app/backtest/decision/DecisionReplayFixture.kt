@@ -79,7 +79,12 @@ data class ReplayCase(
     // Required (no defaults): the exporter always emits these, and a missing value should fail the replay
     // loudly rather than silently scoring `minconf`/consensus features off 0/empty (strict-DTO rail).
     @SerialName("position_size_percent") val positionSizePercent: Double,
-    @SerialName("consensus_score") val consensusScore: Double,
+    // Required-but-NULLABLE since v2: non-committee decisions have no consensus (a fabricated
+    // 1.0 would corrupt the consensus feature); the key must still be present (strict-DTO).
+    @SerialName("consensus_score") val consensusScore: Double?,
+    /** v2 cohort stamps; null = committee/market (historical). Replay modes segment cohorts by these. */
+    @SerialName("direction_source") val directionSource: String? = null,
+    @SerialName("execution_mode") val executionMode: String? = null,
     @SerialName("risk_score") val riskScore: Double,
     @SerialName("providers") val providers: List<ProviderRow>,
     @SerialName("outcome") val outcome: ReplayOutcome,
@@ -98,7 +103,18 @@ data class ReplayNonAction(
     @SerialName("considered_direction") val consideredDirection: String,
     /** The gate reason — classified (Consensus / Average confidence ⇒ the conviction gate) to scope the measure. */
     @SerialName("rejection_reason") val rejectionReason: String,
-    @SerialName("signal_confidence") val signalConfidence: Double,
+    /**
+     * Nullable since v2 (trend-sourced rejections carry NO AI confidence) but REQUIRED as a key:
+     * no default, so a fixture missing the key fails loudly (strict-DTO — exporter-drift detector).
+     */
+    @SerialName("signal_confidence") val signalConfidence: Double?,
+    /** Exact cycle link (v2) — enables cycle-exact rejected reconciliation; null on historical rows. */
+    @SerialName("cycle_id") val cycleId: String? = null,
+    /** v2 cohort stamps; null = committee/market (historical rows). */
+    @SerialName("direction_source") val directionSource: String? = null,
+    @SerialName("execution_mode") val executionMode: String? = null,
+    /** Source-native strength (trend |slope|); null for committee rows. */
+    @SerialName("direction_strength") val directionStrength: Double? = null,
     @SerialName("entry_time_utc") val entryTimeUtc: String = "",
     /** Epoch-millis of the rejected decision, UTC — the lookahead anchor + UTC-day block key. */
     @SerialName("entry_time_ms") val entryTimeMs: Long,

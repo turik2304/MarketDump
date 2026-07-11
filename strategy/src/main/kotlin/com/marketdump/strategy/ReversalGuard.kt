@@ -1,5 +1,6 @@
 package com.marketdump.strategy
 
+import com.marketdump.core.api.DirectionResolution
 import com.marketdump.core.api.DecisionRepository
 import com.marketdump.core.config.AppConfig
 import com.marketdump.core.model.Position
@@ -20,6 +21,11 @@ private val logger = KotlinLogging.logger {}
  * held-position branch, then routes Close outcomes through the standard Trade path
  * so persistence and execution reuse the existing pipeline.
  *
+ * v2: consumes the source-neutral [DirectionResolution.Directional]. The reversal bar is
+ * SOURCE-OWNED via [DirectionResolution.Directional.reversalEligible] (committee: its
+ * confidence threshold; trend: its slope floor) — slope magnitudes are never compared
+ * against the committee's confidence threshold.
+ *
  * Phase 1b: multi-cycle persistence (`reversalConfirmationCycles > 1`) is not
  * implemented. Config values >1 are coerced to 1 with a one-time warning log.
  */
@@ -39,28 +45,32 @@ internal class ReversalGuard(
     suspend fun evaluate(
         symbol: String,
         existingPosition: Position,
-        consensusDirection: SignalDirection,
-        avgConfidence: Double,
+        resolution: DirectionResolution.Directional,
         recordedPrice: Double,
-        consensusRatio: Double,
-        triggeringSignalIds: List<String>,
+        sourceCycleId: String? = null,
     ): Outcome {
         if (!config.reversalEnabled) {
             return Outcome.Skip("reversal_disabled")
         }
 
-        // Opposing-direction gate. Neutral consensus is treated as non-opposing —
-        // ambiguity alone should not close a position.
+        val resolvedDirection = resolution.direction
+
+        // Opposing-direction gate. A non-directional read never reaches here (the engine maps
+        // NoDirection to NoAction before the held-position branch) — ambiguity alone
+        // should not close a position.
         val opposes = when (existingPosition.side) {
-            SignalDirection.LONG -> consensusDirection == SignalDirection.SHORT
-            SignalDirection.SHORT -> consensusDirection == SignalDirection.LONG
+            SignalDirection.LONG -> resolvedDirection == SignalDirection.SHORT
+            SignalDirection.SHORT -> resolvedDirection == SignalDirection.LONG
             SignalDirection.NEUTRAL -> false
         }
         if (!opposes) {
             return Outcome.Skip("same_direction")
         }
 
-        if (avgConfidence < config.reversalConfidenceThreshold) {
+        // Source-owned reversal bar. Reason string kept stable ("below_confidence_threshold")
+        // for non_actions analytics continuity — it reads as "below the source's conviction
+        // threshold" (committee: confidence; trend: slope floor).
+        if (!resolution.reversalEligible) {
             return Outcome.Skip("below_confidence_threshold")
         }
 
@@ -74,7 +84,7 @@ internal class ReversalGuard(
         }
 
         if (config.reversalShadowMode) {
-            val detail = "shadow_close: $symbol direction=$consensusDirection conf=${"%.2f".format(avgConfidence)}"
+            val detail = "shadow_close: $symbol direction=$resolvedDirection conf=${"%.2f".format(resolution.score)}"
             return Outcome.Skip(detail)
         }
 
@@ -84,29 +94,37 @@ internal class ReversalGuard(
                 id = Uuid.random().toString(),
                 timestamp = Clock.System.now(),
                 symbol = symbol,
-                rationale = "Reversal close: $consensusDirection consensus at ${"%.2f".format(avgConfidence)} confidence",
-                consensusScore = consensusRatio,
+                rationale = "Reversal close: $resolvedDirection ${resolution.source} at ${"%.2f".format(resolution.score)} score",
+                consensusScore = resolution.consensusRatio,
                 riskScore = 0.0,
-                triggeringSignalIds = triggeringSignalIds,
+                triggeringSignalIds = resolution.ruleIds,
                 autonomyPhase = config.operatingPhase,
                 tradingMode = config.tradingMode,
                 exitPrice = recordedPrice,
                 originalDecisionId = originalDecisionId,
                 positionId = existingPosition.positionId,
+                directionSource = resolution.source,
+                executionMode = config.executionMode,
+                directionEvidence = resolution.evidence,
+                sourceCycleId = sourceCycleId,
             )
             SignalDirection.SHORT -> TradingDecision.CloseShort(
                 id = Uuid.random().toString(),
                 timestamp = Clock.System.now(),
                 symbol = symbol,
-                rationale = "Reversal close: $consensusDirection consensus at ${"%.2f".format(avgConfidence)} confidence",
-                consensusScore = consensusRatio,
+                rationale = "Reversal close: $resolvedDirection ${resolution.source} at ${"%.2f".format(resolution.score)} score",
+                consensusScore = resolution.consensusRatio,
                 riskScore = 0.0,
-                triggeringSignalIds = triggeringSignalIds,
+                triggeringSignalIds = resolution.ruleIds,
                 autonomyPhase = config.operatingPhase,
                 tradingMode = config.tradingMode,
                 exitPrice = recordedPrice,
                 originalDecisionId = originalDecisionId,
                 positionId = existingPosition.positionId,
+                directionSource = resolution.source,
+                executionMode = config.executionMode,
+                directionEvidence = resolution.evidence,
+                sourceCycleId = sourceCycleId,
             )
             SignalDirection.NEUTRAL -> return Outcome.Skip("same_direction")
         }

@@ -4,6 +4,8 @@ import com.marketdump.app.logging.RecentEventRingBuffer
 import com.marketdump.app.logging.TelemetryEventLogger
 import com.marketdump.core.api.AiAnalysisProvider
 import com.marketdump.core.api.DataCollector
+import com.marketdump.core.api.DirectionEvaluationRepository
+import com.marketdump.core.api.DirectionSource
 import com.marketdump.core.api.EventBus
 import com.marketdump.core.api.KlineProvider
 import com.marketdump.core.api.RiskManager
@@ -130,6 +132,11 @@ val appModule = module {
             heartbeat = get(),
             runtimeSnapshot = get(),
             telemetry = get(),
+            // v2: trading direction source (config-selected in strategyModule), the dark
+            // trend-evaluation lane, and the journal both lanes write to.
+            directionSource = get<DirectionSource>(),
+            trendEvaluationSource = get<DirectionSource>(named("trendEvaluation")),
+            directionEvaluationRepo = get<DirectionEvaluationRepository>(),
         )
     }
 

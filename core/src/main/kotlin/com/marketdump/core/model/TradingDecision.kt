@@ -19,7 +19,12 @@ sealed interface TradingDecision {
     val timestamp: Instant
     val symbol: String
     val rationale: String
-    val consensusScore: Double
+    /**
+     * Committee-mode weighted consensus ratio. NULL for non-committee sources (v2) — a
+     * fabricated 100% would pollute every consumer that reads this as a real measurement.
+     * Historical payloads are all committee-mode and non-null.
+     */
+    val consensusScore: Double?
     val riskScore: Double
     val triggeringSignalIds: List<String>
     val autonomyPhase: OperatingPhase
@@ -31,7 +36,7 @@ sealed interface TradingDecision {
         override val timestamp: Instant,
         override val symbol: String,
         override val rationale: String,
-        override val consensusScore: Double,
+        override val consensusScore: Double?,
         override val riskScore: Double,
         override val triggeringSignalIds: List<String> = emptyList(),
         override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
@@ -42,6 +47,12 @@ sealed interface TradingDecision {
         val positionSizePercent: Double,
         val timeHorizon: TimeHorizon,
         val sourceCycleId: String? = null,
+        // v2 cohort stamps (jsonb payload only — zero migration). Backward-compat contract:
+        // absent/null on historical rows means COMMITTEE direction + MARKET execution.
+        val directionSource: DirectionSourceKind? = null,
+        val executionMode: ExecutionMode? = null,
+        /** Source-native numeric evidence at decision time (e.g. slope4hPct); empty for legacy rows. */
+        val directionEvidence: Map<String, Double> = emptyMap(),
     ) : TradingDecision
 
     @Serializable
@@ -50,7 +61,7 @@ sealed interface TradingDecision {
         override val timestamp: Instant,
         override val symbol: String,
         override val rationale: String,
-        override val consensusScore: Double,
+        override val consensusScore: Double?,
         override val riskScore: Double,
         override val triggeringSignalIds: List<String> = emptyList(),
         override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
@@ -61,6 +72,10 @@ sealed interface TradingDecision {
         val positionSizePercent: Double,
         val timeHorizon: TimeHorizon,
         val sourceCycleId: String? = null,
+        // v2 cohort stamps — see OpenLong.
+        val directionSource: DirectionSourceKind? = null,
+        val executionMode: ExecutionMode? = null,
+        val directionEvidence: Map<String, Double> = emptyMap(),
     ) : TradingDecision
 
     @Serializable
@@ -69,7 +84,7 @@ sealed interface TradingDecision {
         override val timestamp: Instant,
         override val symbol: String,
         override val rationale: String,
-        override val consensusScore: Double,
+        override val consensusScore: Double?,
         override val riskScore: Double,
         override val triggeringSignalIds: List<String> = emptyList(),
         override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
@@ -77,6 +92,13 @@ sealed interface TradingDecision {
         val exitPrice: Double,
         val originalDecisionId: String,
         val positionId: String,
+        // v2 cohort stamps (jsonb payload only; absent/null on historical rows = COMMITTEE/MARKET).
+        val directionSource: DirectionSourceKind? = null,
+        val executionMode: ExecutionMode? = null,
+        /** Source-native numeric evidence behind the reversal (e.g. slope4hPct); empty for legacy rows. */
+        val directionEvidence: Map<String, Double> = emptyMap(),
+        /** Cycle that produced the reversal — exact journal join key; null on legacy rows. */
+        val sourceCycleId: String? = null,
     ) : TradingDecision
 
     @Serializable
@@ -85,7 +107,7 @@ sealed interface TradingDecision {
         override val timestamp: Instant,
         override val symbol: String,
         override val rationale: String,
-        override val consensusScore: Double,
+        override val consensusScore: Double?,
         override val riskScore: Double,
         override val triggeringSignalIds: List<String> = emptyList(),
         override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
@@ -93,6 +115,11 @@ sealed interface TradingDecision {
         val exitPrice: Double,
         val originalDecisionId: String,
         val positionId: String,
+        // v2 cohort stamps — see CloseLong.
+        val directionSource: DirectionSourceKind? = null,
+        val executionMode: ExecutionMode? = null,
+        val directionEvidence: Map<String, Double> = emptyMap(),
+        val sourceCycleId: String? = null,
     ) : TradingDecision
 
     @Serializable
@@ -101,7 +128,7 @@ sealed interface TradingDecision {
         override val timestamp: Instant,
         override val symbol: String,
         override val rationale: String,
-        override val consensusScore: Double,
+        override val consensusScore: Double?,
         override val riskScore: Double,
         override val triggeringSignalIds: List<String> = emptyList(),
         override val autonomyPhase: OperatingPhase = OperatingPhase.PAPER_SUPPORT,
@@ -144,6 +171,14 @@ data class DecisionContext(
     val cycleId: String? = null,
     /** Higher-timeframe candle/structure snapshot (same one fed to the AI); used by ATR exits. Nullable/defaulted. */
     val marketSnapshot: AnalysisMarketSnapshot? = null,
+    /**
+     * v2 single-resolve pass-through: in TREND mode the cycle worker resolves ONCE (pre-gates,
+     * for the gate-free journal) and hands the SAME resolution to the engine here — so enabling
+     * journal measurement can never change the trade it measures (a second resolve could differ
+     * at a candle-availability boundary). The engine honors it only when the source kind matches
+     * its configured DirectionSource; null = engine resolves itself (committee mode, tests).
+     */
+    val preResolvedDirection: com.marketdump.core.api.DirectionResolution? = null,
 )
 
 /**

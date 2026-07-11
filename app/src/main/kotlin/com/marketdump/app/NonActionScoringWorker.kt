@@ -8,6 +8,7 @@ import com.marketdump.core.config.AppConfig
 import com.marketdump.core.coroutines.runSuspendCatching
 import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.logging.LoggingContext
+import com.marketdump.core.model.ExitKind
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.telemetry.EventType
@@ -226,13 +227,14 @@ internal class NonActionScoringWorker(
         val exitPrice: Double
         val both: Boolean
         val label: String
+        val exitKind: ExitKind
         when (touch) {
-            is ExitRuleBacktestRunner.Touch.Tp -> { exitPrice = plan.targetPrice; both = false; label = "TP" }
-            is ExitRuleBacktestRunner.Touch.Sl -> { exitPrice = plan.stopLossPrice; both = false; label = "SL" }
-            is ExitRuleBacktestRunner.Touch.Both -> { exitPrice = plan.stopLossPrice; both = true; label = "BOTH" }
-            is ExitRuleBacktestRunner.Touch.Unresolved -> { exitPrice = touch.markPrice; both = false; label = "UNRESOLVED" }
+            is ExitRuleBacktestRunner.Touch.Tp -> { exitPrice = plan.targetPrice; both = false; label = "TP"; exitKind = ExitKind.TP }
+            is ExitRuleBacktestRunner.Touch.Sl -> { exitPrice = plan.stopLossPrice; both = false; label = "SL"; exitKind = ExitKind.SL }
+            is ExitRuleBacktestRunner.Touch.Both -> { exitPrice = plan.stopLossPrice; both = true; label = "BOTH"; exitKind = ExitKind.SL }
+            is ExitRuleBacktestRunner.Touch.Unresolved -> { exitPrice = touch.markPrice; both = false; label = "UNRESOLVED"; exitKind = ExitKind.UNRESOLVED }
         }
-        val pct = sim.netPnlPercent(direction, entry, exitPrice)
+        val pct = sim.netPnlPercent(direction, entry, exitPrice, exitKind)
         return ScoreResult.Scored(pct, both, label)
     }
 

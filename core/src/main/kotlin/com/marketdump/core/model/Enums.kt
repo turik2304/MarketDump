@@ -186,3 +186,45 @@ enum class TradeAction {
     OPEN,
     CLOSE,
 }
+
+/**
+ * Which subsystem resolves the trade DIRECTION (v2 engine rebuild). COMMITTEE is the
+ * 3-LLM consensus path (v1, default); TREND is the mechanical 4h-slope rule. Selecting
+ * TREND removes AI providers from the trade path entirely.
+ */
+enum class DirectionSourceKind {
+    COMMITTEE,
+    TREND,
+}
+
+/**
+ * Mechanical trend-rule variant (v2). FOUR_HOUR = sign of the 4h least-squares slope;
+ * FOUR_HOUR_DAILY_AGREEMENT additionally requires the 1d slope to agree on sign.
+ * The deployed variant + slope floor are frozen by the offline Gate-B sweep before any flip.
+ */
+enum class TrendVariant {
+    FOUR_HOUR,
+    FOUR_HOUR_DAILY_AGREEMENT,
+}
+
+/**
+ * Entry execution style (v2). MARKET is the v1 taker path (default). MAKER_FIRST is the
+ * post-only bounded-chase machinery (Increment 2); until that ships, selecting it only
+ * passes boot validation in PAPER+DEMO and stamps decisions — the executor still routes MARKET.
+ */
+enum class ExecutionMode {
+    MARKET,
+    MAKER_FIRST,
+}
+
+/**
+ * How a (simulated or live) trade resolved — selects the exit-leg execution cost
+ * (e.g. maker-limit TP vs taker-market SL) in the backtest cost model. UNRESOLVED
+ * marks horizon-capped mark-to-market exits; REVERSAL marks signal-driven closes.
+ */
+enum class ExitKind {
+    TP,
+    SL,
+    UNRESOLVED,
+    REVERSAL,
+}

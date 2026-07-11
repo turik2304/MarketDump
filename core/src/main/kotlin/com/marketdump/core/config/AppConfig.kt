@@ -1,8 +1,11 @@
 package com.marketdump.core.config
 
 import com.marketdump.core.model.BybitMode
+import com.marketdump.core.model.DirectionSourceKind
+import com.marketdump.core.model.ExecutionMode
 import com.marketdump.core.model.OperatingPhase
 import com.marketdump.core.model.TradingMode
+import com.marketdump.core.model.TrendVariant
 import kotlin.math.ceil
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
@@ -50,6 +53,24 @@ data class AppConfig(
     val antiWhipsawLookbackCycles: Int = 4,      // rolling cluster window, in cycles
     val antiWhipsawCooldownCycles: Int = 2,      // halt + per-symbol re-entry block duration, in cycles
 
+    // --- v2 direction source (Increment 1; COMMITTEE default = v1 behavior unchanged) ---
+    // Selecting TREND replaces the 3-LLM committee with the mechanical 4h-slope rule and removes
+    // AI providers from the trade path entirely. PAPER+DEMO-only while non-default (enforced in
+    // AppConfigLoader.validateDirectionSourceConfig). Variant + slope floor are FROZEN by the
+    // offline Gate-B sweep before any flip; the floor doubles as the trend source's reversal bar.
+    val directionSource: DirectionSourceKind = DirectionSourceKind.COMMITTEE,
+    val trendVariant: TrendVariant = TrendVariant.FOUR_HOUR,
+    val trendMinAbsSlopePct: Double = 0.0,
+    // Dark evaluation: write one direction_evaluations row per (cycle, symbol) for BOTH sources
+    // every cycle, regardless of which one trades — accumulates the provider-free population the
+    // Gate-B sweep needs, at zero live effect.
+    val darkTrendEvaluationEnabled: Boolean = true,
+
+    // --- v2 execution mode (Increment 2 machinery; enum landed early for stamps + boot validation).
+    // MAKER_FIRST currently only stamps decisions — the executor routes MARKET until the
+    // post-only state machine ships. PAPER+DEMO-only while non-default. ---
+    val executionMode: ExecutionMode = ExecutionMode.MARKET,
+
     // --- Adaptive (ATR) exits (C.P0, flag-gated; OFF by default → fixed +3% TP / 20% SL unchanged) ---
     // When enabled, SL/TP are derived from candle ATR instead of the fixed ratios. Enable ONLY in
     // DEMO/paper after the ExitRuleBacktestRunner pre-check shows the ATR rule beats fixed (+EV).
@@ -64,8 +85,16 @@ data class AppConfig(
     // ExitRuleBacktestRunner pre-check tuning:
     val exitBacktestLookbackDays: Int = 21,
     val exitBacktestPathInterval: String = "5",  // finer interval for TP/SL touch detection
-    val exitBacktestFeeBps: Double = 5.5,        // round-trip taker fee (bps)
+    val exitBacktestFeeBps: Double = 5.5,        // legacy single taker fee (bps/leg); still the default for the split below
     val exitBacktestSlippageBps: Double = 2.0,
+    // v2 outcome-aware cost split (ExitKind-selected). NULL = follow exitBacktestFeeBps — resolved
+    // at USE time (ExitRuleBacktestRunner.netPnlPercent), so `.copy(exitBacktestFeeBps = x)` still
+    // moves all three legs and the v1 model stays BYTE-IDENTICAL (entry+exit = 2 × feeBps). The
+    // maker-v2 sweep sets entry/TP to the maker fee (2.0) and keeps SL taker; UNRESOLVED/REVERSAL
+    // legs are costed taker, conservatively (they exit via market orders).
+    val exitBacktestEntryFeeBps: Double? = null,
+    val exitBacktestTpFeeBps: Double? = null,
+    val exitBacktestSlFeeBps: Double? = null,
 
     // --- NonAction counterfactual scoring / OPE-lite (B.P0′, eval-only — NO trading/exit/gate change) ---
     // A periodic worker scores rejected NoAction rows by simulating the would-be trade under the production
@@ -199,6 +228,12 @@ data class AppConfig(
         require(antiWhipsawStopCountThreshold > 0) { "antiWhipsawStopCountThreshold must be > 0, was $antiWhipsawStopCountThreshold" }
         require(antiWhipsawLookbackCycles > 0) { "antiWhipsawLookbackCycles must be > 0, was $antiWhipsawLookbackCycles" }
         require(antiWhipsawCooldownCycles > 0) { "antiWhipsawCooldownCycles must be > 0, was $antiWhipsawCooldownCycles" }
+        // --- v2 direction source / execution mode (range checks; the PAPER+DEMO-only invariant for
+        // non-default modes is enforced in AppConfigLoader with a clear boot-fail message). ---
+        require(trendMinAbsSlopePct >= 0.0) { "trendMinAbsSlopePct must be >= 0, was $trendMinAbsSlopePct" }
+        require(exitBacktestEntryFeeBps == null || exitBacktestEntryFeeBps >= 0.0) { "exitBacktestEntryFeeBps must be >= 0, was $exitBacktestEntryFeeBps" }
+        require(exitBacktestTpFeeBps == null || exitBacktestTpFeeBps >= 0.0) { "exitBacktestTpFeeBps must be >= 0, was $exitBacktestTpFeeBps" }
+        require(exitBacktestSlFeeBps == null || exitBacktestSlFeeBps >= 0.0) { "exitBacktestSlFeeBps must be >= 0, was $exitBacktestSlFeeBps" }
     }
 
     companion object {

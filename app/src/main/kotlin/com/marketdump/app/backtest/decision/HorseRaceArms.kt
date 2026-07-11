@@ -1,6 +1,7 @@
 package com.marketdump.app.backtest.decision
 
 import com.marketdump.core.model.SignalDirection
+import com.marketdump.strategy.TrendDirectionRule
 import kotlin.random.Random
 
 /**
@@ -48,14 +49,10 @@ internal object HorseRaceArms {
      * Naive trend direction for B1 from the lookahead-safe 4h least-squares slope ([FeatureKey.TREND_SLOPE_PCT_4H]):
      * `> 0 ⇒ LONG`, `< 0 ⇒ SHORT`. Returns null when the slope is null (too few klines) or exactly flat — the
      * entry is then UNSCOREABLE for B1 (counted + excluded from B1's summary and the A-vs-B1 delta), never
-     * silently coerced to a side.
+     * silently coerced to a side. DELEGATES to the shared production rule so the B1 arm IS the live
+     * trend source's sign mapping ([com.marketdump.strategy.TrendDirectionRule]).
      */
-    fun trendDirection(slopePct4h: Double?): SignalDirection? = when {
-        slopePct4h == null -> null
-        slopePct4h > 0.0 -> SignalDirection.LONG
-        slopePct4h < 0.0 -> SignalDirection.SHORT
-        else -> null
-    }
+    fun trendDirection(slopePct4h: Double?): SignalDirection? = TrendDirectionRule.directionOf(slopePct4h)
 }
 
 /** Restraint-measure scope (Increment 2): which rejected `non_actions` rows count as "the gate's decision". */

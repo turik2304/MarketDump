@@ -13,6 +13,7 @@ import com.marketdump.core.coroutines.runSuspendCatching
 import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.logging.LoggingContext
 import com.marketdump.core.model.DecisionOutcome
+import com.marketdump.core.model.DirectionSourceKind
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.core.model.TradingDecision
 import com.marketdump.core.model.telemetry.EventType
@@ -160,6 +161,7 @@ internal class SelfCalibrationWorker(
             var total: Int = 0,
         )
         val signalAcc = mutableMapOf<String, SignalAcc>()
+        var trendOutcomesSkipped = 0
 
         for (outcome in outcomes) {
             val decision = decisionRepo.findById(outcome.decisionId) ?: continue
@@ -171,6 +173,20 @@ internal class SelfCalibrationWorker(
                 else -> null to null
             }
             if (cycleId == null || side == null) continue
+
+            // v2: calibration measures COMMITTEE provider votes only. Trend-sourced decisions
+            // carry no votes to calibrate — skip them EXPLICITLY and count the skip (silently
+            // finding empty analyses would hide the cohort split). Backward-compat contract:
+            // a missing stamp is a committee decision (all historical rows).
+            val sourceStamp = when (decision) {
+                is TradingDecision.OpenLong -> decision.directionSource
+                is TradingDecision.OpenShort -> decision.directionSource
+                else -> null
+            }
+            if (sourceStamp == DirectionSourceKind.TREND) {
+                trendOutcomesSkipped++
+                continue
+            }
 
             val analyses = analysisResultRepo.findByCycleId(cycleId)
             if (analyses.isEmpty()) continue
@@ -256,7 +272,7 @@ internal class SelfCalibrationWorker(
         logger.info {
             "Self-calibration asOf=$asOf: outcomes=${outcomes.size}, " +
                 "modelsUpdated=${modelAcc.size}, signalsUpdated=$signalsWritten " +
-                "(signalTypes seen=${signalAcc.size})"
+                "(signalTypes seen=${signalAcc.size}, trendOutcomesSkipped=$trendOutcomesSkipped)"
         }
         telemetry?.event(
             eventType = EventType.CALIBRATION_SNAPSHOT_WRITTEN,
@@ -268,6 +284,7 @@ internal class SelfCalibrationWorker(
                 "modelsUpdated" to modelAcc.size.toString(),
                 "signalsUpdated" to signalsWritten.toString(),
                 "signalTypesSeen" to signalAcc.size.toString(),
+                "trendOutcomesSkipped" to trendOutcomesSkipped.toString(),
             ),
         )
     }

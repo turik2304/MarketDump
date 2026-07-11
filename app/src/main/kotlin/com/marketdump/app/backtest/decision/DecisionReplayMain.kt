@@ -77,14 +77,39 @@ fun main(args: Array<String>) = runBlocking {
     if (!file.exists()) {
         error("fixture not found at '$fixturePath' — export it first: scripts/export-decision-replay-fixture.sh")
     }
-    val fixture = ReplayFixture.parse(file.readText())
+    val rawFixture = ReplayFixture.parse(file.readText())
+
+    // COHORT GUARD (v2): every current replay mode measures the COMMITTEE cohort. Once the
+    // trend flip lands, trend-sourced rows would silently contaminate committee-labelled
+    // reports (horse-race per-provider stats, restraint scopes, candidate reconciliation) —
+    // filter them here at the single load site and say so LOUDLY. Historical rows carry no
+    // stamp (null = committee). Source-segmented modes arrive with the Gate A/B increment.
+    val excludedTrendCases = rawFixture.cases.count { it.directionSource != null && it.directionSource != "COMMITTEE" }
+    val excludedTrendNonActions = rawFixture.nonActions.count { it.directionSource != null && it.directionSource != "COMMITTEE" }
+    // Persisted into report.md too (not stdout-only): the durable artifact must disclose the
+    // reduced population (Codex round-4 P1).
+    val cohortNote = if (excludedTrendCases + excludedTrendNonActions > 0) {
+        "> COHORT FILTER: excluded $excludedTrendCases non-committee cases + $excludedTrendNonActions " +
+            "non-committee non_actions of ${rawFixture.cases.size}/${rawFixture.nonActions.size} total " +
+            "(current modes are committee-cohort only; NOT a full-population measure).\n\n"
+    } else {
+        ""
+    }
+    val fixture = if (cohortNote.isNotEmpty()) {
+        rawFixture.copy(
+            cases = rawFixture.cases.filter { it.directionSource == null || it.directionSource == "COMMITTEE" },
+            nonActions = rawFixture.nonActions.filter { it.directionSource == null || it.directionSource == "COMMITTEE" },
+        )
+    } else {
+        rawFixture
+    }
 
     val config = AppConfigLoader.load()
     val httpClient = HttpClient(CIO)
     try {
         val klineProvider = bybitPublicKlineProvider(httpClient, config.bybitMode)
         val runner = DecisionReplayRunner(klineProvider)
-        val rendered = when (mode) {
+        val renderedBody = when (mode) {
             "filter" -> if (FilterRegistry.isMemory(filterSpec)) {
                 val memoryPolicy = FilterRegistry.parseMemory(filterSpec, discountConfThreshold, config.minConsensusRatio)
                 if (memoryPolicy is RagMemoryDiscountPolicy) echoDiscountBar(memoryPolicy)
@@ -108,6 +133,7 @@ fun main(args: Array<String>) = runBlocking {
             }
             else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint | candidate-set)")
         }
+        val rendered = cohortNote + renderedBody
         println(rendered)
         runCatching {
             val dir = File("build/decision-replay").apply { mkdirs() }

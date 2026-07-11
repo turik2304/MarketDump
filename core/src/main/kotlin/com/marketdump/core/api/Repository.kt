@@ -194,6 +194,17 @@ interface NonActionRepository {
 }
 
 /**
+ * Persistence boundary for the v2 direction-evaluation journal — the source-neutral,
+ * every-cycle record of what each direction source resolved (including no-direction reads).
+ * Replaces `analysis_results` as the long-term replay candidate source once the committee
+ * stops being called on the trade path.
+ */
+interface DirectionEvaluationRepository {
+    suspend fun save(record: com.marketdump.core.model.DirectionEvaluationRecord)
+    suspend fun findRecent(limit: Int = 50): List<com.marketdump.core.model.DirectionEvaluationRecord>
+}
+
+/**
  * Persistence boundary for AI provider call audits (ADR-001 §7.4).
  *
  * Backs the daily spend cap (restart-safe via DB query at cycle start) and

@@ -3,6 +3,7 @@ package com.marketdump.app.backtest.decision
 import com.marketdump.core.api.KlineProvider
 import com.marketdump.core.model.MarketEvent
 import com.marketdump.core.model.SignalDirection
+import com.marketdump.strategy.TrendDirectionRule
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.sqrt
@@ -24,7 +25,9 @@ internal class ReplayFeatures(private val klineProvider: KlineProvider) {
         symbol: String,
         entryTimeMs: Long,
         direction: SignalDirection,
-        consensusScore: Double,
+        // Nullable since v2: non-committee decisions carry no consensus — the feature is null,
+        // never a fabricated 1.0.
+        consensusScore: Double?,
         votes: ProviderVotes,
     ): ReplayFeatureSet {
         val oneH = usableKlines(symbol, "60", entryTimeMs)
@@ -73,9 +76,11 @@ internal class ReplayFeatures(private val klineProvider: KlineProvider) {
     companion object {
         const val CI_PERIOD = 14
         const val ER_PERIOD = 10
-        const val VOL_WINDOW = 14
+        // Parity-locked to the shared live rule: the replay slope window and availability buffer
+        // ARE the production values (TrendDirectionRule), not coincidentally-equal copies.
+        const val VOL_WINDOW = TrendDirectionRule.SLOPE_WINDOW
         const val FETCH_LIMIT = 80
-        const val AVAILABILITY_BUFFER_MS = 60_000L
+        const val AVAILABILITY_BUFFER_MS = TrendDirectionRule.AVAILABILITY_BUFFER_MS
 
         private fun intervalMinutes(code: String): Long = when (code.uppercase()) {
             "D" -> 1_440L
@@ -91,20 +96,14 @@ internal class ReplayFeatures(private val klineProvider: KlineProvider) {
         }
 
         /**
-         * Lookahead-safe candle window: keep CONFIRMED candles whose CLOSE (`open + intervalMs`) is
-         * at-or-before `entryTimeMs - 60s`; OLDEST→NEWEST. The 60s buffer + the close-time test together
-         * guarantee no candle still forming at (or closing exactly at) the entry can leak in.
+         * Lookahead-safe candle window — DELEGATES to the shared production rule
+         * ([TrendDirectionRule.usableCandles]) so live and replay windowing can never drift.
          */
         fun usableAtEntry(
             candles: List<MarketEvent.CandleUpdate>,
             intervalMs: Long,
             entryTimeMs: Long,
-        ): List<MarketEvent.CandleUpdate> {
-            val cut = entryTimeMs - AVAILABILITY_BUFFER_MS
-            return candles
-                .filter { it.confirmed && it.timestamp.toEpochMilliseconds() + intervalMs <= cut }
-                .sortedBy { it.timestamp.toEpochMilliseconds() }
-        }
+        ): List<MarketEvent.CandleUpdate> = TrendDirectionRule.usableCandles(candles, intervalMs, entryTimeMs)
 
         /**
          * Choppiness Index over the last [n] candles (needs n+1 for the first True Range's prior close).
@@ -153,22 +152,12 @@ internal class ReplayFeatures(private val klineProvider: KlineProvider) {
             return sqrt(variance)
         }
 
-        /** Least-squares slope of closes per candle, as percent of mean close, over the last [n] candles. */
-        fun trendSlopePercent(candles: List<MarketEvent.CandleUpdate>, n: Int): Double? {
-            if (candles.size < n) return null
-            val closes = candles.subList(candles.size - n, candles.size).map { it.close }
-            val meanX = (closes.size - 1) / 2.0
-            val meanY = closes.average()
-            var cov = 0.0
-            var varX = 0.0
-            for (i in closes.indices) {
-                val dx = i - meanX
-                cov += dx * (closes[i] - meanY)
-                varX += dx * dx
-            }
-            if (varX == 0.0 || meanY == 0.0) return null
-            return (cov / varX) / meanY * 100.0
-        }
+        /**
+         * Least-squares slope of closes per candle, as percent of mean close — DELEGATES to the
+         * shared production rule ([TrendDirectionRule.slopePercent]); parity by construction.
+         */
+        fun trendSlopePercent(candles: List<MarketEvent.CandleUpdate>, n: Int): Double? =
+            TrendDirectionRule.slopePercent(candles, n)
 
         /** (maxHigh − minLow) / minLow as percent, over the last [n] candles. */
         fun rangePercent(candles: List<MarketEvent.CandleUpdate>, n: Int): Double? {

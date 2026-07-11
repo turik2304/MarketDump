@@ -1,6 +1,8 @@
 package com.marketdump.storage.repository
 
 import com.marketdump.core.api.NonActionRepository
+import com.marketdump.core.model.DirectionSourceKind
+import com.marketdump.core.model.ExecutionMode
 import com.marketdump.core.model.NonActionRecord
 import com.marketdump.core.model.SignalDirection
 import com.marketdump.storage.dbQuery
@@ -8,10 +10,14 @@ import com.marketdump.storage.table.NonActionsTable
 import kotlin.time.Instant
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greaterEq
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
-import org.jetbrains.exposed.v1.core.*
 
 internal class ExposedNonActionRepository : NonActionRepository {
 
@@ -26,6 +32,10 @@ internal class ExposedNonActionRepository : NonActionRepository {
             it[hypotheticalEntryPrice] = record.hypotheticalEntryPrice
             it[hypotheticalOutcomePercent] = record.hypotheticalOutcomePercent
             it[reviewedAt] = record.reviewedAt
+            it[cycleId] = record.cycleId
+            it[directionSource] = record.directionSource?.name
+            it[executionMode] = record.executionMode?.name
+            it[directionStrength] = record.directionStrength
         }
         Unit
     }
@@ -74,5 +84,9 @@ internal class ExposedNonActionRepository : NonActionRepository {
         hypotheticalEntryPrice = this[NonActionsTable.hypotheticalEntryPrice],
         hypotheticalOutcomePercent = this[NonActionsTable.hypotheticalOutcomePercent],
         reviewedAt = this[NonActionsTable.reviewedAt],
+        cycleId = this[NonActionsTable.cycleId],
+        directionSource = this[NonActionsTable.directionSource]?.let { DirectionSourceKind.valueOf(it) },
+        executionMode = this[NonActionsTable.executionMode]?.let { ExecutionMode.valueOf(it) },
+        directionStrength = this[NonActionsTable.directionStrength],
     )
 }

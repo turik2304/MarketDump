@@ -480,18 +480,31 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
         }
         val actionableN = bySymbol.values.sumOf { it.size }
 
-        // --- HEURISTIC rejected reconciliation (Codex P0): non_actions carry NO cycle_id, so match each rejected
-        // directional non_action to the nearest actionable-NOT-taken candidate point by (symbol, |Δt| <= window).
-        // Reports matched / ambiguous / unmatched / maxLag so fixture drift is DETECTABLE, not merely disclosed. ---
+        // --- Rejected reconciliation: EXACT by cycle_id when the non_action carries it (v2 rows),
+        // HEURISTIC nearest-timestamp ONLY for historical null-cycle rows (Codex code review P0:
+        // multiple nearby same-symbol evaluations must not be matched to the wrong point).
+        // Reports matched / ambiguous / unmatched / maxLag so fixture drift is DETECTABLE. ---
         val notTakenTsBySymbol: Map<String, List<Long>> = bySymbol.mapValues { (_, entries) ->
             entries.filter { !it.point.hasTaken }.map { it.point.decisionTsMs }.sorted()
         }
+        val notTakenCycleKeys: Set<Pair<String, String>> = bySymbol.values.asSequence().flatten()
+            .filter { !it.point.hasTaken }
+            .map { it.point.cycleId to it.point.symbol }
+            .toSet()
+        var rejectedExactMatched = 0
         var rejectedHeuristicMatched = 0
         var rejectedAmbiguous = 0
         var rejectedUnmatched = 0
         var rejectedMaxLagMs = 0L
         val directionalNonActions = fixture.nonActions.filter { parseDirection(it.consideredDirection) != null }
         for (na in directionalNonActions) {
+            val naCycleId = na.cycleId
+            if (naCycleId != null) {
+                // v2 row: exact-or-unmatched. A cycle-stamped row never falls back to the
+                // heuristic — a miss here is a real drift signal, not a matching artifact.
+                if ((naCycleId to na.symbol) in notTakenCycleKeys) rejectedExactMatched++ else rejectedUnmatched++
+                continue
+            }
             val within = notTakenTsBySymbol[na.symbol].orEmpty().filter { abs(it - na.entryTimeMs) <= REJECTED_MATCH_WINDOW_MS }
             when {
                 within.isEmpty() -> rejectedUnmatched++
@@ -621,6 +634,7 @@ internal class DecisionReplayRunner(private val klineProvider: KlineProvider) {
             fixtureTakenCases = fixture.cases.size,
             fixtureRejectedNonActions = fixture.nonActions.size,
             directionalNonActionsN = directionalNonActions.size,
+            rejectedExactMatched = rejectedExactMatched,
             rejectedHeuristicMatched = rejectedHeuristicMatched,
             rejectedAmbiguous = rejectedAmbiguous,
             rejectedUnmatched = rejectedUnmatched,
@@ -1063,7 +1077,8 @@ internal data class RestraintCaseRow(
     val utcDay: Long,
     val direction: String,
     val reasonClass: String,
-    val signalConfidence: Double,
+    /** Nullable since v2 — trend-sourced rejections carry no AI confidence. */
+    val signalConfidence: Double?,
     val r: Double?,
     val netPnlPct: Double?,
     val recordedOutcomePct: Double?,
@@ -1180,7 +1195,7 @@ internal data class RestraintReport(
         appendLine("|---|---|---|---|---|---|---|---|")
         for (c in rows.sortedWith(compareBy({ it.utcDay }, { it.nonActionId }))) {
             appendLine(
-                "| ${shortId(c.nonActionId)} | ${c.symbol} | ${c.direction} | ${c.reasonClass} | ${fmt(c.signalConfidence)} | " +
+                "| ${shortId(c.nonActionId)} | ${c.symbol} | ${c.direction} | ${c.reasonClass} | ${c.signalConfidence?.let(::fmt) ?: "-"} | " +
                     "${optR(c.r)} | ${optR(c.netPnlPct)} | ${optR(c.recordedOutcomePct)} |",
             )
         }
@@ -1205,6 +1220,8 @@ internal data class CandidateSetReport(
     val fixtureTakenCases: Int,
     val fixtureRejectedNonActions: Int,
     val directionalNonActionsN: Int,
+    /** v2 rows matched EXACTLY by (cycle_id, symbol); a stamped row never falls back to the heuristic. */
+    val rejectedExactMatched: Int,
     val rejectedHeuristicMatched: Int,
     val rejectedAmbiguous: Int,
     val rejectedUnmatched: Int,
@@ -1259,7 +1276,8 @@ internal data class CandidateSetReport(
         appendLine("| actionable − taken (reconstructed rejected space) | ${actionableN - actionableMatchedTaken} |")
         appendLine("| fixture taken cases (cross-ref) | $fixtureTakenCases |")
         appendLine("| fixture rejected non_actions (directional / total) | $directionalNonActionsN / $fixtureRejectedNonActions |")
-        appendLine("| └ HEURISTIC-matched to a rejected point (±10m) | $rejectedHeuristicMatched |")
+        appendLine("| └ EXACT-matched by cycle_id (v2 rows) | $rejectedExactMatched |")
+        appendLine("| └ HEURISTIC-matched to a rejected point (±10m; null-cycle rows only) | $rejectedHeuristicMatched |")
         appendLine("| └ ambiguous (>1 point in window) | $rejectedAmbiguous |")
         appendLine("| └ UNMATCHED (drift signal) | $rejectedUnmatched |")
         appendLine("| └ max match lag (s) | ${rejectedMaxLagMs / 1000} |")
@@ -1271,8 +1289,9 @@ internal data class CandidateSetReport(
         appendLine()
         appendLine(
             "> RECONCILIATION (read honestly): `actionable ∩ taken` is EXACT (cycle_id+symbol → decisions). The " +
-                "rejected side is HEURISTIC — non_actions carry NO cycle_id, so each directional non_action is matched " +
-                "to the nearest actionable-not-taken point by (symbol, ±10m); UNMATCHED ($rejectedUnmatched) + " +
+                "rejected side is EXACT by cycle_id for v2 rows ($rejectedExactMatched) and HEURISTIC only for " +
+                "historical null-cycle rows — each matched to the nearest actionable-not-taken point by " +
+                "(symbol, ±10m); UNMATCHED ($rejectedUnmatched) + " +
                 "ambiguous ($rejectedAmbiguous) are the DRIFT signals (a large count ⇒ the fixture/reconstruction " +
                 "diverged — treat the rejected-side results with suspicion). A residual gap is still EXPECTED: the " +
                 "live avg-confidence gate MIGRATED 0.58→0.6 within the window (rejection strings show both), so NO " +

@@ -1,9 +1,12 @@
 package com.marketdump.strategy
 
 import com.marketdump.core.api.DecisionRepository
+import com.marketdump.core.api.DirectionResolution
 import com.marketdump.core.config.AppConfig
+import com.marketdump.core.model.DirectionSourceKind
 import com.marketdump.core.model.Position
 import com.marketdump.core.model.SignalDirection
+import com.marketdump.core.model.TimeHorizon
 import com.marketdump.core.model.TradingDecision
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -11,6 +14,12 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 
+/**
+ * Behavior-characterization for ReversalGuard across the v2 contract change: the guard now
+ * consumes a source-neutral [DirectionResolution.Directional] whose [reversalEligible] carries
+ * the source's own reversal bar (committee: avgConfidence >= reversalConfidenceThreshold).
+ * Every scenario + outcome below is IDENTICAL to the pre-v2 suite — only construction changed.
+ */
 class ReversalGuardTest {
 
     private val fakeDecisionRepo = object : DecisionRepository {
@@ -47,6 +56,28 @@ class ReversalGuardTest {
         positionId = "${symbol}_$side",
     )
 
+    /**
+     * Committee-shaped resolution: [score] plays the legacy avgConfidence role and
+     * [reversalEligible] mirrors the source's own `score >= threshold` computation
+     * (which lives in CommitteeDirectionSource, exercised by the engine-level suites).
+     */
+    private fun directional(
+        direction: SignalDirection,
+        score: Double = 0.80,
+        reversalEligible: Boolean = true,
+        consensusRatio: Double = 1.0,
+        ruleIds: List<String> = emptyList(),
+    ) = DirectionResolution.Directional(
+        source = DirectionSourceKind.COMMITTEE,
+        direction = direction,
+        score = score,
+        consensusRatio = consensusRatio,
+        reversalEligible = reversalEligible,
+        rationale = "test",
+        ruleIds = ruleIds,
+        timeHorizon = TimeHorizon.MEDIUM,
+    )
+
     private fun skipOrFail(outcome: ReversalGuard.Outcome): ReversalGuard.Outcome.Skip = when (outcome) {
         is ReversalGuard.Outcome.Skip -> outcome
         is ReversalGuard.Outcome.Close -> fail("expected Skip, got Close: ${outcome.decision}")
@@ -62,11 +93,8 @@ class ReversalGuardTest {
         val outcome = guardWith(reversalEnabled = false).evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.LONG),
-            consensusDirection = SignalDirection.SHORT,
-            avgConfidence = 0.80,
+            resolution = directional(SignalDirection.SHORT),
             recordedPrice = 100.0,
-            consensusRatio = 1.0,
-            triggeringSignalIds = emptyList(),
         )
         assertEquals("reversal_disabled", skipOrFail(outcome).reason)
     }
@@ -76,39 +104,32 @@ class ReversalGuardTest {
         val outcome = guardWith().evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.LONG),
-            consensusDirection = SignalDirection.LONG,
-            avgConfidence = 0.80,
+            resolution = directional(SignalDirection.LONG),
             recordedPrice = 100.0,
-            consensusRatio = 1.0,
-            triggeringSignalIds = emptyList(),
         )
         assertEquals("same_direction", skipOrFail(outcome).reason)
     }
 
     @Test
-    fun `neutral consensus skips (not opposing)`() = runTest {
+    fun `neutral resolution skips (not opposing) — defensive, engine never emits it`() = runTest {
         val outcome = guardWith().evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.LONG),
-            consensusDirection = SignalDirection.NEUTRAL,
-            avgConfidence = 0.80,
+            resolution = directional(SignalDirection.NEUTRAL),
             recordedPrice = 100.0,
-            consensusRatio = 1.0,
-            triggeringSignalIds = emptyList(),
         )
         assertEquals("same_direction", skipOrFail(outcome).reason)
     }
 
     @Test
-    fun `below confidence threshold skips`() = runTest {
+    fun `below the source reversal bar skips with the stable legacy reason`() = runTest {
+        // Legacy scenario: avgConfidence 0.70 < threshold 0.75 ⇒ the source resolves
+        // reversalEligible=false; the guard's outcome + reason string are unchanged.
         val outcome = guardWith(reversalConfidenceThreshold = 0.75).evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.LONG),
-            consensusDirection = SignalDirection.SHORT,
-            avgConfidence = 0.70,
+            resolution = directional(SignalDirection.SHORT, score = 0.70, reversalEligible = false),
             recordedPrice = 100.0,
-            consensusRatio = 1.0,
-            triggeringSignalIds = emptyList(),
         )
         assertEquals("below_confidence_threshold", skipOrFail(outcome).reason)
     }
@@ -118,11 +139,8 @@ class ReversalGuardTest {
         val outcome = guardWith(reversalShadowMode = true).evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.LONG),
-            consensusDirection = SignalDirection.SHORT,
-            avgConfidence = 0.80,
+            resolution = directional(SignalDirection.SHORT),
             recordedPrice = 100.0,
-            consensusRatio = 1.0,
-            triggeringSignalIds = emptyList(),
         )
         assertTrue(skipOrFail(outcome).reason.startsWith("shadow_close:"))
     }
@@ -132,11 +150,8 @@ class ReversalGuardTest {
         val outcome = guardWith().evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.LONG),
-            consensusDirection = SignalDirection.SHORT,
-            avgConfidence = 0.80,
+            resolution = directional(SignalDirection.SHORT, ruleIds = listOf("WHALE_ACCUMULATION")),
             recordedPrice = 101.5,
-            consensusRatio = 1.0,
-            triggeringSignalIds = listOf("WHALE_ACCUMULATION"),
         )
         val decision = closeOrFail(outcome).decision
         assertTrue(decision is TradingDecision.CloseLong, "expected CloseLong, got ${decision::class.simpleName}")
@@ -147,6 +162,7 @@ class ReversalGuardTest {
         assertEquals("", decision.originalDecisionId) // fake repo returns null
         assertEquals(1.0, decision.consensusScore)
         assertEquals(0.0, decision.riskScore)
+        assertEquals(listOf("WHALE_ACCUMULATION"), decision.triggeringSignalIds)
     }
 
     @Test
@@ -154,11 +170,8 @@ class ReversalGuardTest {
         val outcome = guardWith().evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.SHORT),
-            consensusDirection = SignalDirection.LONG,
-            avgConfidence = 0.80,
+            resolution = directional(SignalDirection.LONG, ruleIds = listOf("CAPITULATION_BOTTOM")),
             recordedPrice = 99.0,
-            consensusRatio = 1.0,
-            triggeringSignalIds = listOf("CAPITULATION_BOTTOM"),
         )
         val decision = closeOrFail(outcome).decision
         assertTrue(decision is TradingDecision.CloseShort, "expected CloseShort, got ${decision::class.simpleName}")
@@ -171,11 +184,8 @@ class ReversalGuardTest {
         val outcome = guardWith(reversalConfirmationCycles = 3).evaluate(
             symbol = "BTCUSDT",
             existingPosition = position(SignalDirection.LONG),
-            consensusDirection = SignalDirection.SHORT,
-            avgConfidence = 0.80,
+            resolution = directional(SignalDirection.SHORT),
             recordedPrice = 100.0,
-            consensusRatio = 1.0,
-            triggeringSignalIds = emptyList(),
         )
         // Should behave as N=1: emit Close on current-cycle consensus alone.
         closeOrFail(outcome)

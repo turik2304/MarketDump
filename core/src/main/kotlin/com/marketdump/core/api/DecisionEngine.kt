@@ -19,26 +19,42 @@ interface DecisionEngine {
 @Serializable
 sealed interface DecisionEngineResult {
     @Serializable
-    data class Trade(val decision: TradingDecision) : DecisionEngineResult
+    data class Trade(
+        val decision: TradingDecision,
+        /** The direction resolution this decision came from — full journaling fidelity (v2). */
+        val resolution: DirectionResolution? = null,
+    ) : DecisionEngineResult
 
     @Serializable
     data class NoAction(
         val symbol: String,
         val reason: String,
-        val signalConfidence: Double,
+        /**
+         * Source-native conviction at rejection time. Nullable (v2): trend-sourced rejections
+         * carry NO confidence — slope strength is persisted separately, never disguised as one.
+         * Committee rejections keep their legacy non-null per-branch semantics.
+         */
+        val signalConfidence: Double? = null,
         val consideredDirection: SignalDirection? = null,
         val hypotheticalEntryPrice: Double? = null,
+        /** Source-native strength of the considered direction (trend: |4h slope| %/candle); null for committee. */
+        val directionStrength: Double? = null,
+        /** The underlying resolution (may be Directional for downstream rejections) — journaling fidelity (v2). */
+        val resolution: DirectionResolution? = null,
     ) : DecisionEngineResult
 
     @Serializable
     data class RequiresApproval(
         val decision: TradingDecision,
         val reason: String,
+        val resolution: DirectionResolution? = null,
     ) : DecisionEngineResult
 
     @Serializable
     data class BlockedByFallback(
         val symbol: String,
         val trigger: FallbackTrigger,
+        /** Non-null when a direction WAS resolved and then blocked — the journal must not lose it (v2). */
+        val resolution: DirectionResolution? = null,
     ) : DecisionEngineResult
 }
