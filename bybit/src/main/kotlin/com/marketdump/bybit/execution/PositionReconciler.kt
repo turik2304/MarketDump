@@ -7,6 +7,8 @@ import com.marketdump.core.coroutines.rethrowIfCancellation
 import com.marketdump.core.coroutines.runSuspendCatching
 import com.marketdump.core.health.HealthWorkerNames
 import com.marketdump.core.health.WorkerHeartbeat
+import com.marketdump.core.logging.TelemetryEmitter
+import com.marketdump.core.model.telemetry.Severity
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -20,6 +22,7 @@ import kotlinx.coroutines.launch
 private val logger = KotlinLogging.logger {}
 private const val RECONCILE_INTERVAL_MS = 300_000L
 private const val EMERGENCY_SL_PERCENT = 0.05
+private const val RECONCILIATION_FAILED_EVENT = "POSITION_RECONCILIATION_FAILED"
 
 /**
  * Periodic position reconciliation between local state and Bybit exchange.
@@ -39,6 +42,7 @@ internal class PositionReconciler(
     private val accountState: PrivateAccountState,
     private val instrumentRegistry: InstrumentRegistry,
     private val heartbeat: WorkerHeartbeat? = null,
+    private val telemetry: TelemetryEmitter? = null,
 ) {
     private var job: Job? = null
     // Set by stop() so the completion handler can tell an intentional stop from an unexpected death.
@@ -136,6 +140,17 @@ internal class PositionReconciler(
                         )
                     } catch (e: Exception) {
                         rethrowIfCancellation(e) // try/catch kept (the block has a non-local `continue`); just don't swallow cancellation
+                        telemetry?.event(
+                            eventType = RECONCILIATION_FAILED_EVENT,
+                            severity = Severity.ERROR,
+                            message = "Failed to set emergency SL for $key",
+                            attrs = mapOf(
+                                "stage" to "emergency_sl",
+                                "symbol" to bybitPos.symbol,
+                                "exceptionClass" to (e::class.simpleName ?: "Unknown"),
+                            ),
+                            throwable = e,
+                        )
                         logger.error(e) { "Failed to set emergency SL for $key" }
                     }
                 }
@@ -148,6 +163,16 @@ internal class PositionReconciler(
             heartbeat?.recordSuccess(HealthWorkerNames.POSITION_RECONCILER)
         }.onFailure { e ->
             heartbeat?.recordFailure(HealthWorkerNames.POSITION_RECONCILER, e)
+            telemetry?.event(
+                eventType = RECONCILIATION_FAILED_EVENT,
+                severity = Severity.WARN,
+                message = "Position reconciliation failed",
+                attrs = mapOf(
+                    "stage" to "reconcile",
+                    "exceptionClass" to (e::class.simpleName ?: "Unknown"),
+                ),
+                throwable = e,
+            )
             logger.error(e) { "Position reconciliation failed" }
         }
     }

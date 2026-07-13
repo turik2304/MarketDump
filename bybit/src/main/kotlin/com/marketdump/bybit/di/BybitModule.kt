@@ -90,7 +90,8 @@ val bybitModule = module {
     // Loop 20: heartbeat is REQUIRED (get(), not getOrNull). position-reconciler is watchdog-critical and
     // fail-closed, so an unwired heartbeat must fail FAST at boot here rather than silently never-record and
     // (post startup-grace) drive a benign exit-loop. The app graph always binds WorkerHeartbeat.
-    single { PositionReconciler(get(), get(), get(), get()) }
+    // Telemetry likewise get(): the app graph always binds TelemetryEmitter (AppModule).
+    single { PositionReconciler(get(), get(), get(), get(), get()) }
 
     single {
         SubscriptionPlan(getOrNull<TradingUniverse>() ?: StaticTradingUniverse)

@@ -45,7 +45,7 @@ ssh root@<HOST_IP> "docker logs --since 30m \$(docker ps -qf name=<app-container
 ssh root@<HOST_IP> "docker logs --since 30m \$(docker ps -qf name=<app-container> | head -1) 2>&1" | grep -E "Invalid config: MARKETDUMP_(DIRECTION_SOURCE|EXECUTION_MODE)|directionSource: unknown enum|trendVariant: |trendMinAbsSlopePct: |darkTrendEvaluationEnabled: |executionMode: unknown enum|AI providers are OFF the trade path"
 ```
 
-**Expected:** Zero matches; separately confirm 'Analysis cycle worker started (interval: 121min, providers: [...])' IS present (providers listed = committee on the trade path) and 'Database initialized — tables created' is present
+**Expected:** Zero matches; separately confirm 'Analysis cycle worker started (interval: 120min, providers: [...])' IS present (providers listed = committee on the trade path; prod cycleMin=120 — the ~121m observed start-to-start cadence is interval-from-completion + cycle duration) and 'Database initialized — tables created' is present
 
 **If it fails:** 'Invalid config' = boot-fail restart loop (env points a non-default mode outside PAPER+DEMO). A malformed-value WARN = env typo (fell back to a default — verify which). 'AI providers are OFF the trade path' = trend mode active = live behavior differs from v1 (P0 revert).
 

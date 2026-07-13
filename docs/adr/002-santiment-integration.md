@@ -9,6 +9,15 @@ deciders: Artur Sibagatullin
 
 **Parent ADR:** [ADR-001: System Architecture](001-system-architecture.md)
 
+> **Addendum 2026-07-13 (operator-verified):** the ACTIVE subscription is **Sanbase Max ($249/mo,
+> 80K API calls/mo)** — not the "Business Max ($399/mo)" stated in §1 below (historical text left
+> as written; AppConfig's quota defaults were correct all along). The §2 kill-test ("Sharpe +0.2
+> vs price/volume baseline within 90 days", deadline ≈ 2026-07-03) **expired UNMET** — Loops 35/36
+> measured the fully-enriched committee ≈ a price-only 4h-slope rule (improvement ≈ 0). Consequence
+> path per ledger §"Santiment / AI-consensus challenge" (2026-07-11): `MARKETDUMP_SANTIMENT_ENABLED`
+> gate shipped dark; cancellation decision point = Flip-1 + 1wk healthy (verify the renewal date
+> then). Status stays *accepted* as the historical record of what was built.
+
 ## 1. Context
 
 Santiment is the primary source of on-chain, social, and development data for MarketDump. We use **Business Max ($399/mo)** for real-time access. This is a greenfield implementation — the previous code was deleted to rebuild from scratch against the updated core module (ADR-001).
