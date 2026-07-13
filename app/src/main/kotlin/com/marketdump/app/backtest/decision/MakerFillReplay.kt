@@ -389,13 +389,22 @@ internal class MakerFillReplayRunner(
         const val SPREAD_TICKS_PRIMARY = 1
 
         /**
-         * The Gate-A pass bars — LEDGER-REGISTERED CODE CONSTANTS, deliberately null in this build:
-         * GATE_A_PASS is STRUCTURALLY IMPOSSIBLE until the registration commit sets both values in
-         * the same change that ledgers them (CLI arguments could be typed ad hoc and are therefore
-         * NOT registration — Codex round-2 P0).
+         * The Gate-A pass bars — LEDGER-REGISTERED CODE CONSTANTS (ledger §"Gate-A threshold
+         * REGISTRATION", 2026-07-13; operator-approved PRE-RESULT — no result-bearing maker run has
+         * been executed; CLI arguments can never substitute — Codex round-2 P0).
+         *
+         * Fill gap ≤ 10.0pp (loserFillPct − winnerFillPct): maker all-in saving ≈ 0.11R/trade at the
+         * ~1% stop scale vs adverse-selection drag ≈ 0.6·gap R/attempt at the live 40%-win/RR-1.6
+         * profile ⇒ breakeven ≈ 18pp; registered at ~half breakeven. At the 20-fill floor the gap
+         * SE ≈ 20pp — a MECHANISM GUARD, not an estimator; the decisive maker gate stays the Flip-1
+         * real-BBO shadow trace.
+         *
+         * DD regression ≤ 1.5R (maker maxDrawdownR vs taker baseline; positive-magnitude dd =
+         * peak − cum): abandons reshuffle the path by ±1–2R at cohort scale; systematic
+         * loser-concentration shows larger; 1.5R ≈ 25% of the live-observed ~5.9R max DD.
          */
-        val REGISTERED_FILL_GAP_THRESHOLD_PP: Double? = null
-        val REGISTERED_DD_REGRESSION_LIMIT_R: Double? = null
+        val REGISTERED_FILL_GAP_THRESHOLD_PP: Double? = 10.0
+        val REGISTERED_DD_REGRESSION_LIMIT_R: Double? = 1.5
         private const val MS_PER_MINUTE = 60_000L
     }
 }
