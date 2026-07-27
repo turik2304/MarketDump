@@ -223,6 +223,62 @@ class TrendSweepRunnerTest {
         assertTrue(ex.message!!.contains("parity violated")) { ex.message!! }
     }
 
+    /** The 07-19 prod shape: live journaled NO direction, NO slope, an explicit reason. */
+    private fun explainedNoReadRow(cycle: String, atMs: Long) = darkRow(cycle, atMs).copy(
+        resolvedDirection = null,
+        reason = "insufficient_kline_history",
+        evidence = mapOf("slopeFloorPct" to 0.0), // live never computed a slope
+    )
+
+    @Test
+    fun `an explained no-read stays in the population, forces all arms to 0R, and is reported`() = runTest {
+        val evals = listOf(
+            darkRow("cyc1", 400 * hourMs),
+            explainedNoReadRow("cyc2", 412 * hourMs),
+            darkRow("cyc3", 424 * hourMs),
+            darkRow("cyc4", 436 * hourMs),
+            committeeRow("cyc1", 400 * hourMs + 60_000L, "LONG"),
+            committeeRow("cyc2", 412 * hourMs + 60_000L, null),
+        )
+        val runner = TrendSweepRunner(ExitRuleBacktestRunner(config, provider), config)
+        val report = runner.run(fixture(evals), args(cohortThrough = 448 * hourMs, cutoff = 460 * hourMs))
+
+        assertTrue(report.contains("dark TREND rows: 4 total; 4 in cohort window")) { report }
+        assertTrue(
+            report.contains("explained no-reads") &&
+                report.contains("cyc2:BTCUSDT: reason='insufficient_kline_history' (replay would resolve LONG)"),
+        ) { report }
+        // The audit still PASSes and the slope-checked count excludes the no-read row (3, not 4).
+        assertTrue(report.contains("3 slope-checked")) { report }
+        assertTrue(report.contains("— PASS")) { report }
+    }
+
+    @Test
+    fun `an unexplained null-direction no-read still fails the parity audit closed`() = runTest {
+        val unexplained = explainedNoReadRow("cyc1", 400 * hourMs).copy(reason = null)
+        val runner = TrendSweepRunner(ExitRuleBacktestRunner(config, provider), config)
+        val ex = assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking { runner.run(fixture(listOf(unexplained)), args(448 * hourMs, 460 * hourMs)) }
+        }
+        assertTrue(ex.message!!.contains("FULL-RULE-DIRECTION-MISMATCH persisted=null")) { ex.message!! }
+    }
+
+    @Test
+    fun `explained no-reads above the registered cap fail closed`() = runTest {
+        // 2 explained of 4 rows > cap max(1, floor(4 * 0.01)) = 1 — systemic degradation must not hide.
+        val evals = listOf(
+            darkRow("cyc1", 400 * hourMs),
+            explainedNoReadRow("cyc2", 412 * hourMs),
+            explainedNoReadRow("cyc3", 424 * hourMs),
+            darkRow("cyc4", 436 * hourMs),
+        )
+        val runner = TrendSweepRunner(ExitRuleBacktestRunner(config, provider), config)
+        val ex = assertThrows(IllegalArgumentException::class.java) {
+            kotlinx.coroutines.runBlocking { runner.run(fixture(evals), args(448 * hourMs, 460 * hourMs)) }
+        }
+        assertTrue(ex.message!!.contains("explained no-read row(s) exceed the registered cap")) { ex.message!! }
+    }
+
     @Test
     fun `schema below v4 is refused`() = runTest {
         val runner = TrendSweepRunner(ExitRuleBacktestRunner(config, provider), config)

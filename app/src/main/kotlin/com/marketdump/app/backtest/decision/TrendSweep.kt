@@ -23,6 +23,13 @@ import com.marketdump.strategy.TrendDirectionRule
  *    scores 0R and is counted as missingness, never dropped; `resolvedDirection` is intent, `reason`
  *    is diagnostic (live gates are not re-replayed);
  *  - duplicate dark keys / conflicting committee duplicates fail a primary run closed;
+ *  - EXPLAINED no-reads (null direction + null slope + a journal `reason`, e.g.
+ *    `insufficient_kline_history` — a live infra gap logged at live time) stay in the population
+ *    with EVERY arm forced to NoAction=0R at that point (live-faithful: a live trend engine would
+ *    have hit the same gap), are reported, and are capped fail-closed at
+ *    [EXPLAINED_NO_READ_CAP_FRACTION] of the cohort; a null-direction row WITHOUT a reason (or any
+ *    directional/slope-bearing divergence) still fails closed (registered amendment 2026-07-27,
+ *    ledger §"Gate-B instrument amendment" — pre-result, verdict-neutral on the sealed cohort);
  *  - `FOUR_HOUR floor=0` IS the always-trade baseline (aliased out of candidate ranking);
  *  - halves are select-on-H1 / confirm-on-H2 with NO half-sample bootstrap LBs (MIN_UNIQUE_DAYS).
  */
@@ -54,6 +61,8 @@ internal class TrendSweepRunner(
         /** The row's OWN persisted variant/floor — parity re-runs the FULL rule under them. */
         val persistedVariant: TrendVariant?,
         val persistedFloor: Double?,
+        /** The journal reason string — what makes a no-read EXPLAINED (vs fail-closed corruption). */
+        val reason: String?,
     )
 
     private data class ArmDef(val id: String, val variant: TrendVariant, val floor: Double, val sensitivity: Boolean)
@@ -132,6 +141,7 @@ internal class TrendSweepRunner(
                         ?: error("PRIMARY RUN INVALID: dark row ${e.cycleId}:${e.symbol} carries unparseable variant '$v'")
                 },
                 persistedFloor = e.evidence["slopeFloorPct"],
+                reason = e.reason,
             )
         }.sortedBy { it.evaluatedAtMs }
         require(rows.isNotEmpty()) { "no dark TREND rows inside the cohort window — nothing to sweep" }
@@ -163,10 +173,20 @@ internal class TrendSweepRunner(
         // that the replay resolves directionally under the row's OWN variant/floor is a live/replay
         // DIVERGENCE, never benign missingness (Codex round-4 P0). Slope drift is additionally
         // checked whenever both slopes exist; a consistent both-null no-read is the only benign case.
+        // REGISTERED AMENDMENT (2026-07-27, ledger §"Gate-B instrument amendment", pre-result): a
+        // no-read the live lane EXPLAINED at live time (null direction + null slope + a journal
+        // `reason`, telemetry-correlated infra gap — not rule divergence) no longer fails the run:
+        // the point stays in the population, EVERY arm is forced to NoAction=0R there (the
+        // live-faithful counterfactual — a live trend engine would have hit the same gap), the
+        // count is reported, and > EXPLAINED_NO_READ_CAP_FRACTION of the cohort fails closed so a
+        // systemically degraded feed can never hide behind per-row explanations. An UNexplained
+        // no-read (no reason) and every directional/slope-bearing divergence still fail closed.
         var parityChecked = 0
         var parityConsistentNoRead = 0
         var maxDriftPct = 0.0
         val parityFailures = ArrayList<String>()
+        val explainedNoReadKeys = HashSet<String>()
+        val explainedNoReads = ArrayList<String>()
         for (r in rows) {
             val rowVariant = r.persistedVariant
             val rowFloor = r.persistedFloor
@@ -182,6 +202,11 @@ internal class TrendSweepRunner(
                 variant = rowVariant,
                 minAbsSlopePct = rowFloor,
             )
+            if (r.persistedDirection == null && r.persistedSlope4h == null && !r.reason.isNullOrBlank()) {
+                explainedNoReadKeys += r.key
+                explainedNoReads += "${r.key}: reason='${r.reason}' (replay would resolve ${replayed.direction})"
+                continue
+            }
             if (replayed.direction != r.persistedDirection) {
                 parityFailures += "${r.key}: FULL-RULE-DIRECTION-MISMATCH persisted=${r.persistedDirection} " +
                     "replayed=${replayed.direction} (variant=$rowVariant, floor=$rowFloor)"
@@ -217,6 +242,12 @@ internal class TrendSweepRunner(
         require(parityFailures.isEmpty()) {
             "PRIMARY RUN INVALID — live==replay parity violated on ${parityFailures.size} row(s) " +
                 "(slope tolerance $PARITY_SLOPE_TOLERANCE_PCT %/candle): ${parityFailures.take(3)} — fail closed."
+        }
+        val explainedNoReadCap = maxOf(1, kotlin.math.floor(rows.size * EXPLAINED_NO_READ_CAP_FRACTION).toInt())
+        require(explainedNoReads.size <= explainedNoReadCap) {
+            "PRIMARY RUN INVALID — ${explainedNoReads.size} explained no-read row(s) exceed the registered cap " +
+                "$explainedNoReadCap (${EXPLAINED_NO_READ_CAP_FRACTION * 100}% of ${rows.size} rows, min 1): systemic " +
+                "live-feed degradation cannot hide behind per-row explanations — fail closed. ${explainedNoReads.take(3)}"
         }
 
         // ---------- prepared points (dark lane + committee lane at ITS OWN timing) ----------
@@ -269,6 +300,13 @@ internal class TrendSweepRunner(
         for (arm in arms) {
             val dirs = HashMap<String, SignalDirection?>()
             for (r in rows) {
+                if (r.key in explainedNoReadKeys) {
+                    // Live could not read features at this cycle (explained no-read) — EVERY arm,
+                    // baselines included, is forced to the live-faithful NoAction=0R (never the
+                    // replay's full-history direction: that would be knowledge live didn't have).
+                    dirs[r.key] = null
+                    continue
+                }
                 val eval = TrendDirectionRule.evaluate(
                     candles4h = c4hBySymbol.getValue(r.symbol),
                     candles1d = c1dBySymbol.getValue(r.symbol),
@@ -429,6 +467,11 @@ internal class TrendSweepRunner(
                 "$parityChecked slope-checked, $parityConsistentNoRead consistent no-reads, " +
                 "max |drift| ${"%.8f".format(maxDriftPct)} %/candle (tolerance $PARITY_SLOPE_TOLERANCE_PCT) — PASS",
         )
+        report.appendLine(
+            "- explained no-reads (null direction+slope WITH journal reason; ALL arms forced 0R at these " +
+                "points — registered amendment 2026-07-27; fail-closed cap $explainedNoReadCap): " +
+                "${explainedNoReads.size}${if (explainedNoReads.isEmpty()) "" else " — $explainedNoReads"}",
+        )
         if (provisional) report.appendLine("- **PROVISIONAL: immature rows present — re-run after the cohort matures (cohortThrough + ${args.horizonHours}h).**")
         report.appendLine()
         report.appendLine("## Arms (pass 1 independent | pass 2 chronological)")
@@ -489,6 +532,12 @@ internal class TrendSweepRunner(
 
         /** Pre-registered live==replay slope tolerance (%/candle). Exceeding it fails a primary run CLOSED. */
         const val PARITY_SLOPE_TOLERANCE_PCT = 1e-4
+
+        /**
+         * Registered cap on EXPLAINED no-reads (2026-07-27 amendment): more than this fraction of
+         * the cohort (min 1 row) fails a primary run closed — per-row explanations must stay rare.
+         */
+        const val EXPLAINED_NO_READ_CAP_FRACTION = 0.01
 
         /** The Loop-37-registered PRIMARY floor grid — PINNED; CLI can only add `_SENS` arms. */
         val PRIMARY_FLOORS = listOf(0.0, 0.05, 0.1)
