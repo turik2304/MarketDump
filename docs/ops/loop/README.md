@@ -10,6 +10,9 @@ Lineage: PDCA/OODA + the agentic **observe → hypothesize → experiment → an
 | `context.md` | **stable** | Operating manual: OEC + guardrails, experiment protocol, system model, money funnel, KPI catalog, runbook, memory/RAG spec, env-knob enabler, evolutionary endgame, gaps, roadmap. **Entry point.** |
 | `current.md` | **volatile** | This loop's snapshot — KPI values, health, funnel state, binding constraint. Overwrite each loop. |
 | `ledger.md` | **append-only** | Every experiment: hypothesis → pre-check (OPE) → change (commit) → predicted → measured → keep/revert. Never edit past rows. |
+| `gate-b2-runbook.md` | **stable** | Gate B2 terminal one-shot (Loop 38): sealed CLI, when-to-run, pre-committed branches. |
+| `flat-park-deploy-checklist.md` | **stable** | Flat-park switch verification (cap=0 / Santiment-off / credentials) + standing park bands. |
+| `gate-b-runbook.md`, `v2-dark-deploy-checklist.md` | historical | The Gate B1 era (dark-accrual cohort, 2026-07); superseded by the two rows above. |
 | `sql/{kpis,health}.sql` | stable-ish | Reusable read-only extraction queries (OEC/KPIs incl. the OPE counterfactual; ops/guardrails/funnel). |
 
 ## The loop (one pass)

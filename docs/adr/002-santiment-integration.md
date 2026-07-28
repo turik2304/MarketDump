@@ -347,4 +347,12 @@ Per metric/slug. 5 failures → open 30 minutes → auto-recover.
 | 6 | Pruning lift threshold: what % justifies keeping a metric? | Open |
 | 7 | Data licensing: confirm Santiment terms allow caching/persistence | Open |
 
+---
+
+## Addendum (2026-07-28, Loop 38 — flat-park cost teardown)
+
+**Implementation-status notes (dated; history above unmodified):**
+- `AppConfig.degradedModeMinConfidence` (referenced in "Signal criticality" and the staleness/outage tables above) was **never implemented** — no code ever read it; the field was removed in the Loop-38 dead-code cleanup. The degraded-mode raised-threshold behavior it describes does not exist.
+- **Loop 38 supersedes the Flip-1+1wk cancellation decision point** (registered after the 2026-07-11 deepthink; the expired kill-test is recorded in the 2026-07-13 addendum context): Gate B FAILED 2026-07-27 ⇒ Flip 1 never armed. The operator decided on 2026-07-28 to disable Santiment now (`MARKETDUMP_SANTIMENT_ENABLED=false`, the clean polling gate) and cancel the $249/mo Sanbase Max subscription before its next renewal. Stored history remains; prospective proprietary Sanbase history is knowingly given up. See ledger §"Loop 38 — COST TEARDOWN → FLAT-PARK".
+
 <!-- nudev: v1.0.22 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: Santiment 429/quota/metric-rename status -->
