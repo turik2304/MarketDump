@@ -40,7 +40,6 @@ data class AppConfig(
     val maxDailyLossPercent: Double = 3.0,
     val maxWeeklyLossPercent: Double = 7.0,
     val maxLeverage: Double = 3.0,
-    val degradedModeMinConfidence: Double = 0.8,
 
     // --- Anti-whipsaw restraint (Loop 25, flag-gated; OFF by default → no behavior change) ---
     // Loss-clustering circuit breaker + per-symbol post-STOP_LOSS cooldown — the Freqtrade
@@ -153,13 +152,6 @@ data class AppConfig(
     val aiGeminiMaxOutputTokens: Int = 65_536,         // <= 65_536 (Gemini model cap)
     val aiCallTimeoutSeconds: Long = 300,
 
-    // --- Asset universe (ADR-001 §9.5) ---
-    // Active symbol list is supplied by TradingUniverse (centralized core port).
-    // These fields scope the future engine-driven universe implementation.
-    val maxRankByMarketCap: Int = 30,
-    val minListingAgeDays: Int = 90,
-    val minVenueDepthUsd: Double = 500_000.0,
-
     // --- Ops / runtime hardening (Phase 3b-ops) ---
     val healthPort: Int = 8081,
     val healthBindHost: String = "127.0.0.1",
@@ -177,7 +169,6 @@ data class AppConfig(
     val bybitHttpRequestTimeoutMillis: Long = 60_000,
 
     // --- Telemetry (Phase 3c-telemetry) ---
-    val structuredLoggingEnabled: Boolean = true,
     val telemetryDbEnabled: Boolean = true,
     val telemetryRetentionInfoDays: Int = 30,
     val telemetryRetentionWarnErrorDays: Int = 90,
@@ -200,6 +191,12 @@ data class AppConfig(
     val santimentQuotaPressureThreshold: Int = 10_000,
 ) {
     init {
+        // FAIL-CLOSED spend cap (Loop 38 flat-park): 0 is the deliberate committee-off switch; a
+        // non-finite value must fail boot — NaN silently defeats the `spent >= cap` gate (always
+        // false) and would resume spending with no other signal. Negative is nonsensical config.
+        require(aiDailySpendCapUsd.isFinite() && aiDailySpendCapUsd >= 0.0) {
+            "aiDailySpendCapUsd must be finite and >= 0 (0 = deliberate committee-off flat-park), was $aiDailySpendCapUsd"
+        }
         require(outcomeOrphanHours > 0) { "outcomeOrphanHours must be > 0, was $outcomeOrphanHours" }
         require(outcomeOrphanFlatGraceMinutes >= 0) {
             "outcomeOrphanFlatGraceMinutes must be >= 0, was $outcomeOrphanFlatGraceMinutes"

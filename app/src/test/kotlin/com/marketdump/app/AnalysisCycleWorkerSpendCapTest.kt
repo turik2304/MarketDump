@@ -330,6 +330,45 @@ class AnalysisCycleWorkerSpendCapTest {
     }
 
     @Test
+    fun `cap ZERO with zero spend - the Loop 38 flat-park switch blocks providers from cycle 1, dark lane journals`() = runTest {
+        // The operational park setting: MARKETDUMP_AI_DAILY_SPEND_CAP_USD=0 with NOTHING spent yet.
+        // `0 >= 0` must block the provider path on the very first cycle (not only after spend
+        // accrues), with the exact v1 capped-cycle footprint and the dark lane unaffected.
+        val provider = CountingProvider()
+        val risk = RecordingRiskManager()
+        val darkRepo = RecordingDirectionEvalRepo()
+        val cfg = AppConfig(
+            analysisCycleIntervalMinutes = 1,
+            aiDailySpendCapUsd = 0.0,
+        )
+        AnalysisCycleWorker(
+            config = cfg,
+            tradingUniverse = testUniverse,
+            providers = listOf(provider),
+            decisionEngine = NoActionDecisionEngine(),
+            tradeExecutor = FakeTradeExecutor(),
+            riskManager = risk,
+            analysisContextBuilder = AnalysisContextBuilder(StaticEventsRepo(listOf(priceEvent())), FakeKlineProvider(), cfg),
+            analysisResultRepo = CountingAnalysisRepo(),
+            decisionRepo = noopDecisionRepo,
+            nonActionRepo = noopNonActionRepo,
+            aiCallAuditRepo = FakeAuditRepo(totalCost = 0.0),
+            trendEvaluationSource = StubTrendSource(),
+            directionEvaluationRepo = darkRepo,
+        ).runCycle()
+
+        assertEquals(0, provider.invocations.get(), "cap=0 must block providers on the FIRST cycle")
+        assertEquals(
+            1,
+            risk.activated.count { it == FallbackTrigger.AI_PROVIDERS_UNAVAILABLE },
+            "cap=0 cycle must activate the fallback EXACTLY ONCE (no recovery-branch duplicate)",
+        )
+        assertEquals(0, risk.deactivated.count { it == FallbackTrigger.AI_PROVIDERS_UNAVAILABLE }, "no false recovery")
+        assertEquals(1, darkRepo.saved.size, "dark lane must journal under cap=0 (the park's whole point)")
+        assertTrue(darkRepo.saved.single().dark, "the journaled row must be the dark lane")
+    }
+
+    @Test
     fun `empty providers list at startup — start() activates AI_PROVIDERS_UNAVAILABLE`() = runTest {
         val risk = RecordingRiskManager()
         val w = worker(

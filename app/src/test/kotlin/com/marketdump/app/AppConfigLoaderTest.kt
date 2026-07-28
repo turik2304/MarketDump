@@ -137,11 +137,56 @@ class AppConfigLoaderTest {
 
     @Test
     fun `malformed double falls back to default`() {
+        // Generic parseDouble semantics (warn-and-fallback) — pinned on a non-spend-cap knob;
+        // the spend cap is strict fail-closed since Loop 38 (see the dedicated tests below).
         val cfg = AppConfigLoader.load(
-            env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "not-a-number"),
+            env = mapOf("MARKETDUMP_MAX_DAILY_LOSS_PERCENT" to "not-a-number"),
             sysProps = emptyMap(),
         )
-        assertEquals(AppConfig.DEFAULT.aiDailySpendCapUsd, cfg.aiDailySpendCapUsd)
+        assertEquals(AppConfig.DEFAULT.maxDailyLossPercent, cfg.maxDailyLossPercent)
+    }
+
+    @Test
+    fun `spend cap zero is a valid deliberate flat-park value`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "0"),
+            sysProps = emptyMap(),
+        )
+        assertEquals(0.0, cfg.aiDailySpendCapUsd)
+    }
+
+    @Test
+    fun `spend cap malformed value fails boot instead of restoring the default`() {
+        // Loop 38 fail-closed: a typo must never warn-and-fall-back to $30 and resume spending.
+        assertThrows(IllegalArgumentException::class.java) {
+            AppConfigLoader.load(env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "0O"), sysProps = emptyMap())
+        }
+    }
+
+    @Test
+    fun `spend cap NaN fails boot - NaN parses as a Double and defeats the spent-gte-cap gate`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            AppConfigLoader.load(env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "NaN"), sysProps = emptyMap())
+        }
+    }
+
+    @Test
+    fun `spend cap negative and infinite values fail boot`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            AppConfigLoader.load(env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "-1"), sysProps = emptyMap())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AppConfigLoader.load(env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "Infinity"), sysProps = emptyMap())
+        }
+    }
+
+    @Test
+    fun `spend cap strict parse keeps env-over-sysprop precedence`() {
+        val cfg = AppConfigLoader.load(
+            env = mapOf("MARKETDUMP_AI_DAILY_SPEND_CAP_USD" to "0"),
+            sysProps = mapOf("marketdump.aiDailySpendCapUsd" to "99"),
+        )
+        assertEquals(0.0, cfg.aiDailySpendCapUsd)
     }
 
     @Test

@@ -105,8 +105,19 @@ object AppConfigLoader {
             return v.coerceAtMost(max)
         }
 
+        // FAIL-CLOSED (Loop 38 flat-park): the spend cap is the committee-off switch — a malformed
+        // value must never warn-and-fall-back to the default and silently resume spending, and
+        // "NaN" PARSES as a Double that defeats the `spent >= cap` gate (always false). Strict
+        // parse for THIS key only; every other knob keeps the generic warn-and-fallback semantics.
         val aiDailySpend = parsed("MARKETDUMP_AI_DAILY_SPEND_CAP_USD", "marketdump.aiDailySpendCapUsd")
-            ?.let { parseDouble("aiDailySpendCapUsd", it, base.aiDailySpendCapUsd) }
+            ?.let {
+                val v = it.trim().toDoubleOrNull()
+                require(v != null && v.isFinite() && v >= 0.0) {
+                    "Invalid config: MARKETDUMP_AI_DAILY_SPEND_CAP_USD='$it' must be a finite number >= 0 " +
+                        "(0 = deliberate committee-off flat-park) — refusing the ${base.aiDailySpendCapUsd} fallback"
+                }
+                v
+            }
             ?: base.aiDailySpendCapUsd
 
         val aiAnthropicEffort = parsed("MARKETDUMP_AI_ANTHROPIC_THINKING_EFFORT", "marketdump.aiAnthropicThinkingEffort")
@@ -372,9 +383,6 @@ object AppConfigLoader {
             ?: base.nonActionScoringBatchSize
 
         // --- Telemetry (Phase 3c-telemetry) ---
-        val structuredLoggingEnabled = parsed("MARKETDUMP_STRUCTURED_LOGGING_ENABLED", "marketdump.structuredLoggingEnabled")
-            ?.let { parseBoolean("structuredLoggingEnabled", it, base.structuredLoggingEnabled) }
-            ?: base.structuredLoggingEnabled
 
         val telemetryDbEnabled = parsed("MARKETDUMP_TELEMETRY_DB_ENABLED", "marketdump.telemetryDbEnabled")
             ?.let { parseBoolean("telemetryDbEnabled", it, base.telemetryDbEnabled) }
@@ -520,7 +528,6 @@ object AppConfigLoader {
             nonActionScoringPathInterval = nonActionScoringPathInterval,
             nonActionScoringMaxAgeHours = nonActionScoringMaxAgeHours,
             nonActionScoringBatchSize = nonActionScoringBatchSize,
-            structuredLoggingEnabled = structuredLoggingEnabled,
             telemetryDbEnabled = telemetryDbEnabled,
             telemetryRetentionInfoDays = telemetryRetentionInfoDays,
             telemetryRetentionWarnErrorDays = telemetryRetentionWarnErrorDays,
