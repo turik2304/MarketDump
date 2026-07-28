@@ -20,6 +20,11 @@ import kotlin.time.Instant
  */
 class TrendSweepRunnerTest {
 
+    private companion object {
+        /** Harvested from the pre-extraction run — the byte-exact Gate B1 synthetic report. */
+        const val B1_CHARACTERIZATION_SHA256 = "c01eb2364a40fd2e92753b4497e0b7377e70aef683d8e721cd1687d56852c7df"
+    }
+
     private val hourMs = 3_600_000L
 
     private fun candle(startMs: Long, interval: String, open: Double, high: Double, low: Double, close: Double) =
@@ -199,6 +204,27 @@ class TrendSweepRunnerTest {
         // Rising trend at ~0.07%/candle: the 0.1 floor vetoes everything → that arm trades 0.
         assertTrue(report.contains("| four_hour_f0.1 | 0 |")) { report }
         assertTrue(report.contains("kline windows:")) { report }
+    }
+
+    @Test
+    fun `characterization - synthetic end-to-end report is byte-stable (Gate B1 extraction guard)`() = runTest {
+        // Pins the ENTIRE report byte-for-byte. The TrendReplayCohort extraction (Loop 38) must
+        // not change ONE byte of Gate B1 output — if this fails, print the report and diff.
+        val evals = listOf(
+            darkRow("cyc1", 400 * hourMs),
+            darkRow("cyc2", 412 * hourMs),
+            darkRow("cyc3", 424 * hourMs),
+            darkRow("cyc4", 436 * hourMs),
+            committeeRow("cyc1", 400 * hourMs + 60_000L, "LONG"),
+            committeeRow("cyc2", 412 * hourMs + 60_000L, null),
+        )
+        val runner = TrendSweepRunner(ExitRuleBacktestRunner(config, provider), config)
+        val report = runner.run(fixture(evals), args(cohortThrough = 448 * hourMs, cutoff = 460 * hourMs))
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(report.toByteArray()).joinToString("") { "%02x".format(it) }
+        assertTrue(digest == B1_CHARACTERIZATION_SHA256) {
+            "Gate B1 report drifted (sha256 $digest != $B1_CHARACTERIZATION_SHA256):\n$report"
+        }
     }
 
     @Test

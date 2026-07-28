@@ -3,6 +3,7 @@ package com.marketdump.app.backtest.decision
 import com.marketdump.app.AppConfigLoader
 import com.marketdump.app.backtest.ExitRuleBacktestRunner
 import com.marketdump.bybit.market.bybitPublicKlineProvider
+import com.marketdump.core.model.BybitMode
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import kotlinx.coroutines.runBlocking
@@ -61,11 +62,14 @@ import java.io.File
  *   ./gradlew :app:decisionReplay --args='--mode=candidate-set --prediction="consensus≈trend; restraint≈wash" --seed=42 --horizon-hours=48'
  *   ./gradlew :app:decisionReplay --args='--mode=trend-sweep --prediction="..." --profile=/path/prod.profile --cohort-from=<ms> --cohort-through=<ms>'  (primary floor grid is PINNED; --floors-sensitivity adds labeled arms)
  *   ./gradlew :app:decisionReplay --args='--mode=maker-fill --prediction="..." --profile=/path/prod.profile --cohort-from=<ms> --cohort-through=<ms> --trend-variant=FOUR_HOUR --trend-floor=0.05 --tick-sizes=BTCUSDT:0.1,ETHUSDT:0.01 --quote-timeout-seconds=180 --max-requotes=3 --max-chase-bps=25 --max-signal-age-seconds=900'
+ *   ./gradlew :app:decisionReplay --args='--mode=trend-replication --prediction="loop38-b2: ..." --profile=/path/prod.profile --park-activated-at=<ms> --cohort-from=<ms> --cohort-through=<ms> --prior-cohort-from=1783765243000 --prior-cohort-through=1784974843000'  (Gate B2 TERMINAL one-shot; sealed allowlist — arm/floor/horizon/cutoff are registration constants; see docs/ops/loop/gate-b2-runbook.md)
  */
 fun main(args: Array<String>) = runBlocking {
     val prediction = argValue(args, "--prediction")
         ?: error("--prediction=\"...\" is REQUIRED (predict-before-measure). Re-run with your pre-registered expectation.")
     val mode = argValue(args, "--mode") ?: "filter"
+    // Gate B2's terminal CLI is SEALED: exact allowlist, no duplicates, no result-bearing knobs.
+    if (mode == "trend-replication") validateReplicationArgs(args)
     val filterSpec = argValue(args, "--filter") ?: "erchop"
     val seed = argValue(args, "--seed")?.toLongOrNull() ?: 42L
     val horizonHours = argValue(args, "--horizon-hours")?.toIntOrNull() ?: 48
@@ -236,7 +240,40 @@ fun main(args: Array<String>) = runBlocking {
                     ),
                 )
             }
-            else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint | candidate-set | trend-sweep | maker-fill)")
+            "trend-replication" -> {
+                requireNotNull(profilePath) { "--profile=<file> is REQUIRED for trend-replication (chronological primary)" }
+                requireNotNull(cohortFromMs) { "--cohort-from=<epoch-ms UTC> is REQUIRED (must equal the FIRST selected fresh row — provenance echo, not selection)" }
+                requireNotNull(cohortThroughMs) { "--cohort-through=<epoch-ms UTC> is REQUIRED (must equal the LAST selected fresh row — provenance echo, not selection)" }
+                val parkActivatedAt = argValue(args, "--park-activated-at")?.toLongOrNull()
+                    ?: error("--park-activated-at=<epoch-ms UTC> is REQUIRED (the VERIFIED cap-0 boot instant — the registered fresh-cohort anchor)")
+                val priorFrom = argValue(args, "--prior-cohort-from")?.toLongOrNull()
+                    ?: error("--prior-cohort-from=<epoch-ms UTC> is REQUIRED (the registered July constant — provenance echo)")
+                val priorThrough = argValue(args, "--prior-cohort-through")?.toLongOrNull()
+                    ?: error("--prior-cohort-through=<epoch-ms UTC> is REQUIRED (the registered July constant — provenance echo)")
+                // DEMO pin: the repo invariant holds even for the keyless public provider — the terminal
+                // gate refuses to run against a production-mode process config, and the provider is
+                // constructed EXPLICITLY with DEMO rather than inheriting whatever the process resolved.
+                require(config.bybitMode == BybitMode.DEMO) {
+                    "trend-replication requires bybitMode=DEMO (repo invariant: paper-only) — refusing under ${config.bybitMode}"
+                }
+                val dp = loadChronoProfile(profilePath, config)
+                simConfigUsed = dp.simConfig
+                val exit = ExitRuleBacktestRunner(dp.simConfig, bybitPublicKlineProvider(httpClient, BybitMode.DEMO))
+                TrendReplicationRunner(exit, dp.simConfig).run(
+                    rawFixture,
+                    TrendReplicationRunner.Args(
+                        prediction = prediction,
+                        parkActivatedAtMs = parkActivatedAt,
+                        cohortFromMs = cohortFromMs,
+                        cohortThroughMs = cohortThroughMs,
+                        priorCohortFromMs = priorFrom,
+                        priorCohortThroughMs = priorThrough,
+                        profile = dp.chrono,
+                        profileEcho = dp.echo,
+                    ),
+                )
+            }
+            else -> error("unknown --mode '$mode' (expected: filter | horse-race | restraint | candidate-set | trend-sweep | maker-fill | trend-replication)")
         }
         // Cost provenance (persisted, every mode): legacy filter/memory modes score RECORDED outcomes —
         // the replay cost model does NOT apply there and must not be presented as effective. maker-fill
@@ -255,24 +292,52 @@ fun main(args: Array<String>) = runBlocking {
             ) + " (maker cohort; the TP-taker sensitivity row is costed separately; the taker baseline uses the profile sim config)"
             else -> ReplayCostProvenance.fromConfig(simConfigUsed)
         }
-        val provenance = buildString {
-            appendLine("> **Run provenance:** fixture sha256=${sha256(fixtureText)} (schema v${rawFixture.schemaVersion}, " +
-                "generated ${rawFixture.generatedAtUtc.ifEmpty { "?" }}); git=${gitRevision()}; args=`${args.joinToString(" ")}`")
-            appendLine(">")
-            appendLine("> $costNote")
-            appendLine()
-        }
-        val rendered = provenance + cohortNote + renderedBody
-        println(rendered)
-        runCatching {
+        if (mode == "trend-replication") {
+            // TERMINAL artifact discipline (Loop 38, Gate B2): FULL-identity provenance (64-char
+            // hashes, complete git SHA + tracked-dirty flag, mode echo); a write failure fails the
+            // run NONZERO (no runCatching); an existing primary artifact is never overwritten —
+            // one result-bearing run, enforced at the artifact layer too.
+            val provenance = buildString {
+                appendLine(
+                    "> **Run provenance (TERMINAL):** fixture sha256=${sha256Full(fixtureText)} " +
+                        "(schema v${rawFixture.schemaVersion}, generated ${rawFixture.generatedAtUtc.ifEmpty { "?" }}); " +
+                        "git=${gitRevisionFull()}; bybitMode=${config.bybitMode} tradingMode=${config.tradingMode}; " +
+                        "args=`${args.joinToString(" ")}`",
+                )
+                appendLine(">")
+                appendLine("> $costNote")
+                appendLine()
+            }
+            val rendered = provenance + renderedBody
+            println(rendered)
             val dir = File("build/decision-replay").apply { mkdirs() }
-            // Mode/cohort-specific artifact first (reports were previously overwritten across runs —
-            // Codex plan review), then the legacy report.md for existing tooling/compat.
-            val suffix = cohortThroughMs?.let { "-$it" } ?: ""
-            val perMode = File(dir, "report-$mode$suffix.md")
-            perMode.writeText(rendered)
-            File(dir, "report.md").writeText(rendered)
-            println("\n(report written to ${perMode.path} and build/decision-replay/report.md)")
+            val artifact = File(dir, "report-trend-replication-$cohortThroughMs.md")
+            require(!artifact.exists()) {
+                "terminal artifact ${artifact.path} already exists — refusing to overwrite (ONE result-bearing " +
+                    "run; a legitimately new registration must archive the existing report first)"
+            }
+            artifact.writeText(rendered)
+            println("\n(terminal report written to ${artifact.path}; report sha256=${sha256Full(rendered)})")
+        } else {
+            val provenance = buildString {
+                appendLine("> **Run provenance:** fixture sha256=${sha256(fixtureText)} (schema v${rawFixture.schemaVersion}, " +
+                    "generated ${rawFixture.generatedAtUtc.ifEmpty { "?" }}); git=${gitRevision()}; args=`${args.joinToString(" ")}`")
+                appendLine(">")
+                appendLine("> $costNote")
+                appendLine()
+            }
+            val rendered = provenance + cohortNote + renderedBody
+            println(rendered)
+            runCatching {
+                val dir = File("build/decision-replay").apply { mkdirs() }
+                // Mode/cohort-specific artifact first (reports were previously overwritten across runs —
+                // Codex plan review), then the legacy report.md for existing tooling/compat.
+                val suffix = cohortThroughMs?.let { "-$it" } ?: ""
+                val perMode = File(dir, "report-$mode$suffix.md")
+                perMode.writeText(rendered)
+                File(dir, "report.md").writeText(rendered)
+                println("\n(report written to ${perMode.path} and build/decision-replay/report.md)")
+            }
         }
         Unit // main must return Unit for JavaExec's void main; runCatching above is Result<Unit>
     } finally {
@@ -297,6 +362,54 @@ private fun gitRevision(): String = runCatching {
     val p = ProcessBuilder("git", "rev-parse", "--short", "HEAD").redirectErrorStream(true).start()
     p.inputStream.bufferedReader().readText().trim().ifEmpty { "unknown" }.also { p.waitFor() }
 }.getOrDefault("unknown")
+
+/** FULL 64-hex SHA-256 — terminal (Gate B2) provenance is complete identity, never truncated. */
+private fun sha256Full(text: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+/**
+ * FULL git identity for terminal runs: complete SHA + tracked-tree dirty flag. LOUD failure — a
+ * terminal artifact with "unknown" code identity would be unattributable evidence (Codex plan review).
+ */
+private fun gitRevisionFull(): String {
+    fun exec(vararg cmd: String): String {
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText().trim()
+        require(p.waitFor() == 0) { "terminal provenance requires git identity: '${cmd.joinToString(" ")}' failed: $out" }
+        return out
+    }
+    val sha = exec("git", "rev-parse", "HEAD")
+    val dirty = exec("git", "status", "--porcelain", "--untracked-files=no").isNotEmpty()
+    return if (dirty) "$sha (TRACKED-DIRTY)" else sha
+}
+
+/** trend-replication accepts EXACTLY these keys — everything result-bearing is a registration constant. */
+internal val REPLICATION_ALLOWED_ARGS = setOf(
+    "--mode", "--prediction", "--profile", "--fixture",
+    "--park-activated-at", "--cohort-from", "--cohort-through",
+    "--prior-cohort-from", "--prior-cohort-through",
+)
+
+/**
+ * Gate B2's sealed CLI: reject duplicates (the first-match-wins parser would silently ignore the
+ * second value), unknown keys, and every result-bearing knob — `--horizon-hours`, `--cutoff`,
+ * `--trend-variant`, `--trend-floor`, `--floors-sensitivity`, `--seed` are REGISTRATION CONSTANTS
+ * in [TrendReplicationRunner], deliberately not arguments.
+ */
+internal fun validateReplicationArgs(args: Array<String>) {
+    val keys = args.map { it.substringBefore('=') }
+    val dups = keys.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    require(dups.isEmpty()) {
+        "trend-replication: duplicate argument(s) $dups — the terminal CLI accepts each key exactly once"
+    }
+    val unknown = keys.filterNot { it in REPLICATION_ALLOWED_ARGS }
+    require(unknown.isEmpty()) {
+        "trend-replication: forbidden/unknown argument(s) $unknown — the terminal run accepts ONLY " +
+            "${REPLICATION_ALLOWED_ARGS.sorted()} (arm/floor/horizon/cutoff/seed are registration constants, not knobs)"
+    }
+}
 
 /** The parsed deployment profile: chrono gates + the SIM config (ATR/exit/fee geometry) + report echo. */
 private data class DeploymentProfile(

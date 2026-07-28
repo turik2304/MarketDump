@@ -14,10 +14,11 @@ import com.marketdump.strategy.TrendDirectionRule
  * (the deployable answer). Emits a FREEZE recommendation against the pre-registered bar with status
  * `GATE_B_PASS_PENDING_GATE_A` — Gate B never flips anything.
  *
- * Honesty rails (all enforced here, all reported):
+ * Honesty rails (all enforced here or in [TrendReplayCohort], all reported):
  *  - features are RECOMPUTED from public klines through the ONE shared [TrendDirectionRule]; the
  *    persisted `slope4hPct` is only a PARITY AUDIT — any direction mismatch or |drift| >
- *    [PARITY_SLOPE_TOLERANCE_PCT] INVALIDATES a primary run (fail closed, never substitute);
+ *    [TrendReplayCohort.PARITY_SLOPE_TOLERANCE_PCT] INVALIDATES a primary run (fail closed, never
+ *    substitute);
  *  - `COMMITTEE_OBSERVED` simulates from the committee row's OWN `evaluated_at`/prices (post-provider
  *    timing — NO inheritance of the dark row's pre-gate stamp); a missing/unscoreable committee row
  *    scores 0R and is counted as missingness, never dropped; `resolvedDirection` is intent, `reason`
@@ -27,9 +28,10 @@ import com.marketdump.strategy.TrendDirectionRule
  *    `insufficient_kline_history` — a live infra gap logged at live time) stay in the population
  *    with EVERY arm forced to NoAction=0R at that point (live-faithful: a live trend engine would
  *    have hit the same gap), are reported, and are capped fail-closed at
- *    [EXPLAINED_NO_READ_CAP_FRACTION] of the cohort; a null-direction row WITHOUT a reason (or any
- *    directional/slope-bearing divergence) still fails closed (registered amendment 2026-07-27,
- *    ledger §"Gate-B instrument amendment" — pre-result, verdict-neutral on the sealed cohort);
+ *    [TrendReplayCohort.EXPLAINED_NO_READ_CAP_FRACTION] of the cohort; a null-direction row WITHOUT
+ *    a reason (or any directional/slope-bearing divergence) still fails closed (registered amendment
+ *    2026-07-27, ledger §"Gate-B instrument amendment" — pre-result, verdict-neutral on the sealed
+ *    cohort);
  *  - `FOUR_HOUR floor=0` IS the always-trade baseline (aliased out of candidate ranking);
  *  - halves are select-on-H1 / confirm-on-H2 with NO half-sample bootstrap LBs (MIN_UNIQUE_DAYS).
  */
@@ -50,21 +52,6 @@ internal class TrendSweepRunner(
         val profileEcho: String,
     )
 
-    private data class DarkRow(
-        val key: String,
-        val symbol: String,
-        val evaluatedAtMs: Long,
-        val featureAsOfMs: Long,
-        val persistedSlope4h: Double?,
-        /** The journal's ACTUAL persisted direction — the parity audit compares against THIS, not a slope-sign proxy. */
-        val persistedDirection: SignalDirection?,
-        /** The row's OWN persisted variant/floor — parity re-runs the FULL rule under them. */
-        val persistedVariant: TrendVariant?,
-        val persistedFloor: Double?,
-        /** The journal reason string — what makes a no-read EXPLAINED (vs fail-closed corruption). */
-        val reason: String?,
-    )
-
     private data class ArmDef(val id: String, val variant: TrendVariant, val floor: Double, val sensitivity: Boolean)
 
     suspend fun run(fixture: ReplayFixture, args: Args): String {
@@ -76,184 +63,21 @@ internal class TrendSweepRunner(
         report.appendLine(args.profileEcho)
         report.appendLine()
 
-        // ---------- population ----------
-        require(fixture.schemaVersion >= 4) { "--mode=trend-sweep requires a schema v4 fixture (direction_evaluations)" }
-        val allEvals = fixture.directionEvaluations
-        require(allEvals.isNotEmpty()) { "fixture has no direction_evaluations — re-export after the v2 dark deploy" }
-
-        val darkAll = allEvals.filter { it.dark && it.directionSource == "TREND" }
+        // ---------- population (B1 WINDOW selection here; validation/parity/points in TrendReplayCohort) ----------
+        val darkAll = fixture.directionEvaluations.filter { it.dark && it.directionSource == "TREND" }
         val darkInWindow = darkAll.filter { it.evaluatedAtMs in args.cohortFromMs..args.cohortThroughMs }
         val outOfWindow = darkAll.size - darkInWindow.size
 
-        val dupKeys = darkInWindow.groupBy { "${it.cycleId}:${it.symbol}" }.filterValues { it.size > 1 }.keys
-        require(dupKeys.isEmpty()) {
-            "PRIMARY RUN INVALID: duplicate dark keys ${dupKeys.take(5)} (${dupKeys.size} total) — journal corruption, fail closed."
-        }
-        val committeeByKey = allEvals
-            .filter { !it.dark && it.directionSource == "COMMITTEE" }
-            .groupBy { "${it.cycleId}:${it.symbol}" }
-        // ANY duplicate committee key fails closed — even same-direction duplicates differ in
-        // timestamps/prices, and an arbitrary firstOrNull pick would quietly shape the baseline the
-        // candidate is judged against (Codex round-3 P0).
-        val committeeDupes = committeeByKey.filterValues { it.size > 1 }
-        require(committeeDupes.isEmpty()) {
-            "PRIMARY RUN INVALID: duplicate committee rows for keys ${committeeDupes.keys.take(5)} " +
-                "(${committeeDupes.size} total) — fail closed."
-        }
-        // An unparseable OR non-tradable committee direction is corruption, never a silent 0R
-        // abstention (weakening the COMMITTEE_OBSERVED baseline makes the candidate easier to
-        // approve). The directional-resolution contract permits LONG/SHORT only — NEUTRAL parses
-        // via valueOf but cannot be simulated and must fail closed (Codex round-4 P0).
-        val badCommitteeDirs = committeeByKey.values.flatten().filter { row ->
-            row.resolvedDirection != null &&
-                runCatching { SignalDirection.valueOf(row.resolvedDirection!!) }.getOrNull()
-                    .let { it != SignalDirection.LONG && it != SignalDirection.SHORT }
-        }
-        require(badCommitteeDirs.isEmpty()) {
-            "PRIMARY RUN INVALID: unparseable/non-tradable committee resolved_direction on " +
-                "${badCommitteeDirs.take(3).map { "${it.cycleId}:${it.symbol}='${it.resolvedDirection}'" }} — fail closed."
-        }
-
-        // Timing-stamp validation (fail-closed primary): a dark TREND row ALWAYS carries its own
-        // feature cutoff; a null featureAsOf is journal corruption (never silently rewritten to the
-        // signal time — an invented cutoff), and a cutoff AFTER the signal would be lookahead.
-        val badTiming = darkInWindow.filter { it.featureAsOfMs == null || it.featureAsOfMs > it.evaluatedAtMs }
-        require(badTiming.isEmpty()) {
-            "PRIMARY RUN INVALID: ${badTiming.size} dark row(s) with null or post-signal feature_as_of " +
-                "(${badTiming.take(3).map { "${it.cycleId}:${it.symbol}" }}) — journal corruption, fail closed."
-        }
-        val rows = darkInWindow.map { e ->
-            DarkRow(
-                key = "${e.cycleId}:${e.symbol}",
-                symbol = e.symbol,
-                evaluatedAtMs = e.evaluatedAtMs,
-                featureAsOfMs = e.featureAsOfMs!!,
-                persistedSlope4h = e.evidence["slope4hPct"],
-                persistedDirection = e.resolvedDirection?.let { d ->
-                    val parsed = runCatching { SignalDirection.valueOf(d) }.getOrNull()
-                    require(parsed == SignalDirection.LONG || parsed == SignalDirection.SHORT) {
-                        "PRIMARY RUN INVALID: dark row ${e.cycleId}:${e.symbol} carries unparseable/non-tradable resolved_direction '$d'"
-                    }
-                    parsed
-                },
-                persistedVariant = e.variant?.let { v ->
-                    runCatching { TrendVariant.valueOf(v) }.getOrNull()
-                        ?: error("PRIMARY RUN INVALID: dark row ${e.cycleId}:${e.symbol} carries unparseable variant '$v'")
-                },
-                persistedFloor = e.evidence["slopeFloorPct"],
-                reason = e.reason,
-            )
-        }.sortedBy { it.evaluatedAtMs }
-        require(rows.isNotEmpty()) { "no dark TREND rows inside the cohort window — nothing to sweep" }
-
-        // ---------- klines: recompute features + forward outcomes ----------
-        val symbols = rows.map { it.symbol }.distinct().sorted()
         val forward = ReplayForwardSimulator(exit, config, args.horizonHours, args.cutoffMs)
-        val c4hBySymbol = HashMap<String, List<com.marketdump.core.model.MarketEvent.CandleUpdate>>()
-        val c1dBySymbol = HashMap<String, List<com.marketdump.core.model.MarketEvent.CandleUpdate>>()
-        for (symbol in symbols) {
-            val symRows = rows.filter { it.symbol == symbol }
-            val minAsOf = symRows.minOf { it.featureAsOfMs }
-            val maxAsOf = symRows.maxOf { it.featureAsOfMs }
-            val lookbackCandles = (TrendDirectionRule.SLOPE_WINDOW + KLINE_SLACK).toLong()
-            c4hBySymbol[symbol] = exit.fetchRange(
-                symbol, "240", minAsOf - lookbackCandles * TrendDirectionRule.FOUR_HOUR_INTERVAL_MS, maxAsOf,
-            )
-            c1dBySymbol[symbol] = exit.fetchRange(
-                symbol, "D", minAsOf - lookbackCandles * TrendDirectionRule.DAILY_INTERVAL_MS, maxAsOf,
-            )
-            val cmtTimes = symRows.mapNotNull { r -> committeeByKey[r.key]?.firstOrNull()?.evaluatedAtMs }
-            val earliest = minOf(symRows.minOf { it.evaluatedAtMs }, cmtTimes.minOrNull() ?: Long.MAX_VALUE)
-            val latest = maxOf(symRows.maxOf { it.evaluatedAtMs }, cmtTimes.maxOrNull() ?: Long.MIN_VALUE)
-            forward.prepareSymbol(symbol, earliest, latest)
-        }
-
-        // ---------- parity audit (fail-closed, EVERY row) ----------
-        // The FULL-RULE replay runs for every row — null-direction rows included: a journal no-read
-        // that the replay resolves directionally under the row's OWN variant/floor is a live/replay
-        // DIVERGENCE, never benign missingness (Codex round-4 P0). Slope drift is additionally
-        // checked whenever both slopes exist; a consistent both-null no-read is the only benign case.
-        // REGISTERED AMENDMENT (2026-07-27, ledger §"Gate-B instrument amendment", pre-result): a
-        // no-read the live lane EXPLAINED at live time (null direction + null slope + a journal
-        // `reason`, telemetry-correlated infra gap — not rule divergence) no longer fails the run:
-        // the point stays in the population, EVERY arm is forced to NoAction=0R there (the
-        // live-faithful counterfactual — a live trend engine would have hit the same gap), the
-        // count is reported, and > EXPLAINED_NO_READ_CAP_FRACTION of the cohort fails closed so a
-        // systemically degraded feed can never hide behind per-row explanations. An UNexplained
-        // no-read (no reason) and every directional/slope-bearing divergence still fail closed.
-        var parityChecked = 0
-        var parityConsistentNoRead = 0
-        var maxDriftPct = 0.0
-        val parityFailures = ArrayList<String>()
-        val explainedNoReadKeys = HashSet<String>()
-        val explainedNoReads = ArrayList<String>()
-        for (r in rows) {
-            val rowVariant = r.persistedVariant
-            val rowFloor = r.persistedFloor
-            if (rowVariant == null || rowFloor == null) {
-                // The live source stamps variant + slopeFloorPct on EVERY dark row — absence is corruption.
-                parityFailures += "${r.key}: missing variant/floor evidence — unverifiable (fail closed)"
-                continue
-            }
-            val replayed = TrendDirectionRule.evaluate(
-                candles4h = c4hBySymbol.getValue(r.symbol),
-                candles1d = c1dBySymbol.getValue(r.symbol),
-                asOfMs = r.featureAsOfMs,
-                variant = rowVariant,
-                minAbsSlopePct = rowFloor,
-            )
-            if (r.persistedDirection == null && r.persistedSlope4h == null && !r.reason.isNullOrBlank()) {
-                explainedNoReadKeys += r.key
-                explainedNoReads += "${r.key}: reason='${r.reason}' (replay would resolve ${replayed.direction})"
-                continue
-            }
-            if (replayed.direction != r.persistedDirection) {
-                parityFailures += "${r.key}: FULL-RULE-DIRECTION-MISMATCH persisted=${r.persistedDirection} " +
-                    "replayed=${replayed.direction} (variant=$rowVariant, floor=$rowFloor)"
-                continue
-            }
-            val usable = TrendDirectionRule.usableCandles(
-                c4hBySymbol.getValue(r.symbol), TrendDirectionRule.FOUR_HOUR_INTERVAL_MS, r.featureAsOfMs,
-            )
-            val recomputed = TrendDirectionRule.slopePercent(usable, TrendDirectionRule.SLOPE_WINDOW)
-            val persisted = r.persistedSlope4h
-            when {
-                persisted != null && recomputed != null -> {
-                    parityChecked++
-                    val drift = kotlin.math.abs(recomputed - persisted)
-                    if (drift > maxDriftPct) maxDriftPct = drift
-                    val slopeSignMismatch =
-                        TrendDirectionRule.directionOf(recomputed) != TrendDirectionRule.directionOf(persisted)
-                    if (slopeSignMismatch || drift > PARITY_SLOPE_TOLERANCE_PCT) {
-                        parityFailures += "${r.key}: persisted=${"%.6f".format(persisted)} " +
-                            "recomputed=${"%.6f".format(recomputed)}" +
-                            (if (slopeSignMismatch) " SLOPE-SIGN-MISMATCH" else "")
-                    }
-                }
-                persisted == null && recomputed == null -> parityConsistentNoRead++
-                // Asymmetric slope evidence fails CLOSED even when the full-rule direction agrees
-                // (Codex round-5 P0): a directional row without its persisted slope is unverifiable
-                // corruption, and asymmetric slopes also shift lower-floor counterfactual arms.
-                else -> parityFailures += "${r.key}: ASYMMETRIC-SLOPE-EVIDENCE " +
-                    "(persisted=${persisted != null}, recomputable=${recomputed != null}, " +
-                    "direction=${r.persistedDirection})"
-            }
-        }
-        require(parityFailures.isEmpty()) {
-            "PRIMARY RUN INVALID — live==replay parity violated on ${parityFailures.size} row(s) " +
-                "(slope tolerance $PARITY_SLOPE_TOLERANCE_PCT %/candle): ${parityFailures.take(3)} — fail closed."
-        }
-        val explainedNoReadCap = maxOf(1, kotlin.math.floor(rows.size * EXPLAINED_NO_READ_CAP_FRACTION).toInt())
-        require(explainedNoReads.size <= explainedNoReadCap) {
-            "PRIMARY RUN INVALID — ${explainedNoReads.size} explained no-read row(s) exceed the registered cap " +
-                "$explainedNoReadCap (${EXPLAINED_NO_READ_CAP_FRACTION * 100}% of ${rows.size} rows, min 1): systemic " +
-                "live-feed degradation cannot hide behind per-row explanations — fail closed. ${explainedNoReads.take(3)}"
-        }
-
-        // ---------- prepared points (dark lane + committee lane at ITS OWN timing) ----------
-        val prepared = rows.associateWith { forward.preparePoint(it.key, it.symbol, it.evaluatedAtMs) }
-        val scoreable = prepared.filterValues { it.scoreable }
-        val skipCounts = prepared.values.filter { !it.scoreable }.groupingBy { it.skippedReason ?: "?" }.eachCount()
+        val prep = TrendReplayCohort.validateAndPrepare(fixture, darkInWindow, exit, forward)
+        val rows = prep.rows
+        val committeeByKey = prep.committeeByKey
+        val c4hBySymbol = prep.c4hBySymbol
+        val c1dBySymbol = prep.c1dBySymbol
+        val explainedNoReadKeys = prep.explainedNoReadKeys
+        val scoreable = prep.scoreable
+        val skipCounts = prep.skipCounts
+        val symbols = rows.map { it.symbol }.distinct().sorted()
 
         data class CommitteeObs(val direction: SignalDirection?, val point: ReplayForwardSimulator.PreparedPoint?)
         var committeeMissing = 0
@@ -464,13 +288,13 @@ internal class TrendSweepRunner(
         report.appendLine("- kline windows: ${forward.klineFingerprint()} | trend: $trendFps")
         report.appendLine(
             "- parity audit (full-rule replay on EVERY row; asymmetric slope evidence fails closed): " +
-                "$parityChecked slope-checked, $parityConsistentNoRead consistent no-reads, " +
-                "max |drift| ${"%.8f".format(maxDriftPct)} %/candle (tolerance $PARITY_SLOPE_TOLERANCE_PCT) — PASS",
+                "${prep.parityChecked} slope-checked, ${prep.parityConsistentNoRead} consistent no-reads, " +
+                "max |drift| ${"%.8f".format(prep.maxDriftPct)} %/candle (tolerance ${TrendReplayCohort.PARITY_SLOPE_TOLERANCE_PCT}) — PASS",
         )
         report.appendLine(
             "- explained no-reads (null direction+slope WITH journal reason; ALL arms forced 0R at these " +
-                "points — registered amendment 2026-07-27; fail-closed cap $explainedNoReadCap): " +
-                "${explainedNoReads.size}${if (explainedNoReads.isEmpty()) "" else " — $explainedNoReads"}",
+                "points — registered amendment 2026-07-27; fail-closed cap ${prep.explainedNoReadCap}): " +
+                "${prep.explainedNoReads.size}${if (prep.explainedNoReads.isEmpty()) "" else " — ${prep.explainedNoReads}"}",
         )
         if (provisional) report.appendLine("- **PROVISIONAL: immature rows present — re-run after the cohort matures (cohortThrough + ${args.horizonHours}h).**")
         report.appendLine()
@@ -530,15 +354,6 @@ internal class TrendSweepRunner(
         const val ARM_COMMITTEE = "committee_observed"
         const val ARM_NOACTION = "noaction_floor"
 
-        /** Pre-registered live==replay slope tolerance (%/candle). Exceeding it fails a primary run CLOSED. */
-        const val PARITY_SLOPE_TOLERANCE_PCT = 1e-4
-
-        /**
-         * Registered cap on EXPLAINED no-reads (2026-07-27 amendment): more than this fraction of
-         * the cohort (min 1 row) fails a primary run closed — per-row explanations must stay rare.
-         */
-        const val EXPLAINED_NO_READ_CAP_FRACTION = 0.01
-
         /** The Loop-37-registered PRIMARY floor grid — PINNED; CLI can only add `_SENS` arms. */
         val PRIMARY_FLOORS = listOf(0.0, 0.05, 0.1)
 
@@ -547,6 +362,5 @@ internal class TrendSweepRunner(
 
         const val MIN_PF = 1.3
         const val MIN_TRADES = 30
-        private const val KLINE_SLACK = 6
     }
 }

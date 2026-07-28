@@ -27,6 +27,15 @@ internal class ReplayForwardSimulator(
     private val config: AppConfig,
     private val horizonHours: Int,
     private val cutoffMs: Long,
+    /**
+     * Upper bound of the path-candle FETCH (defaults to [cutoffMs] — the legacy B1/maker behavior).
+     * Gate B2 passes `cutoffMs + pathInterval`: [ExitRuleBacktestRunner.fetchRange] rounds the request
+     * end DOWN to the last fully closed interval, so fetching exactly through the economic cutoff can
+     * leave the final cohort row permanently immature (its data frontier lands one candle short of
+     * `signal + horizon`). The ECONOMIC path truncation below still uses [cutoffMs] unchanged — the
+     * extra candle only feeds the maturity check, never a simulated exit (Codex plan review, Loop 38).
+     */
+    private val fetchThroughMs: Long = cutoffMs,
 ) {
 
     data class DirectionalSim(
@@ -80,7 +89,7 @@ internal class ReplayForwardSimulator(
         val atrStart = earliestSignalMs - (config.exitAtrPeriod + ATR_LOOKBACK_SLACK) * atrIntervalMs
         val atrCandles = exit.fetchRange(symbol, config.exitAtrInterval, atrStart, latestSignalMs)
         val pathStart = earliestSignalMs - pathIntervalMs
-        val pathCandles = exit.fetchRange(symbol, config.exitBacktestPathInterval, pathStart, cutoffMs)
+        val pathCandles = exit.fetchRange(symbol, config.exitBacktestPathInterval, pathStart, fetchThroughMs)
         bySymbol[symbol] = SymbolData(atrCandles, pathCandles)
     }
 
