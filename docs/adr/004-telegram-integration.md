@@ -360,3 +360,9 @@ telegram_channels (username, chat_id, category, priority, enabled, quality_metri
 | 7 | Optimal channel count (data vs noise tradeoff)? | Open — start with 20, calibrate |
 
 <!-- nudev: v1.0.21 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: marked deferred (never built) -->
+
+---
+
+## Addendum (2026-07-28, Loop 38)
+
+**Implementation-status note (dated; history above unmodified):** §5.1 says Telegram credentials live in `ApiKeys`. The integration was never built, and the unused `ApiKeys.TELEGRAM_API_ID`/`TELEGRAM_API_HASH`/`TELEGRAM_PHONE_NUMBER` getters were removed in the Loop-38 dead-code cleanup. A future implementation must reintroduce credential plumbing (`DataSource.TELEGRAM` remains a live enum member for `market_events` labeling).

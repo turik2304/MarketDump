@@ -6,9 +6,8 @@ import com.marketdump.core.model.TrackedAsset
 
 /**
  * Hardcoded BTC + ETH universe for the Phase 3 paper run. A future
- * `EngineDrivenTradingUniverse` will read [AppConfig.maxRankByMarketCap] /
- * [AppConfig.minListingAgeDays] / [AppConfig.minVenueDepthUsd] against a
- * market-cap source.
+ * `EngineDrivenTradingUniverse` would introduce its own eligibility config
+ * (the speculative AppConfig fields were removed in the Loop-38 cleanup).
  */
 object StaticTradingUniverse : TradingUniverse {
     private val assets: List<TrackedAsset> = listOf(

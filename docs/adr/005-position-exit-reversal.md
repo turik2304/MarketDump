@@ -321,3 +321,9 @@ sequenceDiagram
 | 7 | HIGH_VOLATILITY regime classifier is referenced by the §4.4 disable trigger but not formally defined; if the detector is immature, this trigger is under-specified. Should the trigger fall back to a simpler ATR-based threshold? | Open — confirmed still a placeholder (2026-06-04); prerequisite for any dynamic exits ([ADR-006](006-adaptive-exit-tuning.md) §7 #2). `MarketStructure.volatilityPercent` is measured but not yet wired to exits |
 
 <!-- nudev: 1.0.23 | skill: adr | model: claude-opus-4-6 | revised 2026-06-04 by claude-opus-4-8: ADR-006 cross-links + C.P0/B.P0′ status -->
+
+---
+
+## Addendum (2026-07-28, Loop 38)
+
+**Implementation-status note (dated; history above unmodified):** the `DEGRADED_DATA` row in the §"reversal eligibility" table claims the reversal threshold raises to `AppConfig.degradedModeMinConfidence` (0.8). That field was **never implemented** (no code ever read it) and was removed in the Loop-38 dead-code cleanup — the described raised-threshold behavior does not exist in the live system.

@@ -30,15 +30,6 @@ enum class TimeHorizon {
 }
 
 /**
- * Priority tier used for monitored sources such as Telegram channels.
- */
-enum class Priority {
-    P0,
-    P1,
-    P2,
-}
-
-/**
  * Reason why a position or decision was closed.
  */
 enum class ExitReason {
@@ -142,16 +133,6 @@ enum class FallbackMode {
     RISK_ONLY,
     ALERT_ONLY,
     DEGRADED_DATA,
-}
-
-/**
- * Outcome status of a decision evaluation (ADR-001 §8.3).
- */
-enum class DecisionStatus {
-    TRADE,
-    NO_TRADE,
-    REQUIRES_APPROVAL,
-    BLOCKED_BY_FALLBACK,
 }
 
 /**
