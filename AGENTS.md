@@ -25,8 +25,8 @@ Everything else lives in **`docs/ops/loop/context.md §9`**. Never loosen a live
 
 ## Local build prerequisite
 
-- The Gradle modules and production Docker image are pinned to **Java 17**. Gradle needs a discoverable JDK 17 toolchain even when its launcher runs on a newer JDK.
-- Do not change the toolchain merely to make an experiment run on an agent host. A Java 21 migration is a separate, explicitly requested change that must update every module and both Docker stages and pass the full suite.
+- The Gradle modules and production Docker image are pinned to **Java 21**. Gradle needs a discoverable JDK 21 toolchain even when its launcher runs on a different JDK.
+- Do not change the toolchain merely to make an experiment run on an agent host. Any future Java migration is a separate, explicitly requested change that must update every module and both Docker stages and pass the full suite.
 - Prefer `./gradlew --no-daemon ...` for one-shot evaluation runs when avoiding a lingering Gradle process matters.
 
 ## Git and attribution

@@ -315,8 +315,7 @@ class HealthHttpServer(
         val sb = StringBuilder()
         sb.append("# JVM thread dump — ${traces.size} threads\n\n")
         for ((thread, frames) in traces.entries.sortedBy { it.key.name }) {
-            @Suppress("DEPRECATION") // Thread.threadId() is JDK 19+; runtime is JDK 17.
-            sb.append("\"${thread.name}\" #${thread.id} ${thread.state}\n")
+            sb.append("\"${thread.name}\" #${thread.threadId()} ${thread.state}\n")
             for (f in frames) sb.append("\tat ").append(f.toString()).append('\n')
             sb.append('\n')
         }

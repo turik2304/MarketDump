@@ -2,7 +2,7 @@
 # this host kept hitting Docker Hub's anonymous pull-rate-limit (429) on every deploy because
 # Coolify's image cleanup prunes the build-stage bases between builds, so each build re-pulls
 # them. public.ecr.aws/docker/library/* mirrors docker.io/library/* with no rate limit + no auth.
-FROM public.ecr.aws/docker/library/eclipse-temurin:17-jdk-alpine AS build
+FROM public.ecr.aws/docker/library/eclipse-temurin:21-jdk-alpine AS build
 WORKDIR /src
 COPY . .
 # Build-image-only memory caps. The 4GB deploy host (NO swap) runs the app JVM + Postgres + Coolify while this
@@ -19,7 +19,7 @@ RUN printf '%s\n' \
       >> gradle.properties \
  && ./gradlew --no-daemon :app:installDist
 
-FROM public.ecr.aws/docker/library/eclipse-temurin:17-jre-alpine
+FROM public.ecr.aws/docker/library/eclipse-temurin:21-jre-alpine
 RUN apk add --no-cache curl
 # Phase 3c-telemetry: pre-create log + reports directories so first-boot doesn't
 # race the workers. Both are bind-mounted in docker-compose.yml.
