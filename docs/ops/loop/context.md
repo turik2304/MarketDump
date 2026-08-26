@@ -145,23 +145,24 @@ Every production failure becomes a regression eval that gates deploys (started: 
 
 ## 12. Autonomous operation — running the loop
 
-**State lives in FILES, not the conversation.** Each iteration re-reads `README.md`/`context.md`/`current.md`/`ledger.md`, so **compaction is lossless for the loop** — losing chat history doesn't lose loop state. That's the whole point of the doc-driven design.
+**State lives in FILES, not the conversation.** Each iteration re-reads `AGENTS.md` plus `docs/ops/loop/{README,context,current,ledger}.md`, so **compaction is lossless for the loop** — losing chat history doesn't lose loop state. That's the whole point of the doc-driven design.
 
-**Compaction (this model = 1M-token context):** Claude Code auto-compacts at ~83.5% (~835K tokens). For a long loop, trigger earlier so a full iteration (web + DB + log research + code edits) fits under the cap: set env `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=70` (≈700K → ~300K headroom). **Start the loop in a fresh session (or `/clear`)** so it begins lean — never launch it inside an already-large session. Manual squeeze: `/compact keep docs/ops/loop state + the active experiment`. (Verify your build: `claude --version`.)
+**Default = attended, one iteration at a time.** Start a fresh task/session in this repository, let the agent finish one observe→hypothesize→pre-check→publish/measure step, review the proposed production boundary, then begin the next iteration. Product context limits and compaction controls change over time; correctness must never depend on a particular model name, context-window size, slash command, or plugin version.
 
-**Launch mechanism — pick by attended vs unattended. This loop edits code, deploys (push-to-`main` → live deploy), and changes trading behavior, so default to ATTENDED:**
-- **Now → self-paced `/loop` (attended):** open-ended continuous improvement; you supervise the risky steps; self-paces the wait. Survives compaction within the session; expires after 7 days.
-- **`/goal` (attended, milestone):** when there's a measurable end state ("until the OPE counterfactual proves the gate change" / "until first profitable paper week"). Stops when met; re-goal for the next.
-- **Routines (`/schedule`, cloud, 24/7, ≥1h, laptop off):** ONLY once the loop is battle-tested AND risky actions are hard-gated — routines run with **no approval prompts**; an unattended agent that can deploy code and tune a money bot is dangerous. If used: keep `bybitMode=DEMO`, never auto-promote to live, and make it open a PR (not push-to-`main`).
+**Codex desktop:** use a normal project task for attended work. Create a separate task, goal, heartbeat, cron job, or other automation only when the operator explicitly asks. A recurring monitor should inspect and report by default; it must not push `main`, deploy, edit production env, or change trading behavior unless that exact mutation was separately authorized and hard-gated.
 
-**Hard rails for any autonomous run (put these in the prompt):** paper only (`bybitMode=DEMO`); never loosen a live guardrail or move a `[PAPER-ONLY]` knob into live; **ask a human before any real-money, destructive (DB truncate / data loss), or live-promotion action**; one experiment at a time; obey the §1 protocol.
+**Claude Code:** `/loop`, `/goal`, `/compact`, and scheduling features may be used as interface conveniences when available, but they do not change the experiment protocol or grant production authority. Start long work in a fresh session and re-read the state files after compaction.
 
-**Launch prompt (self-paced `/loop`, paste into a FRESH session after `export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=70`):**
+**Unattended boundary:** because a push to `main` deploys production and this system can influence trading behavior, unattended work is monitoring-only by default. Never use PR/preview deploys as a workaround—the preview environment is real-money-sensitive. Any future mutation-capable automation must first have hard technical gates for DEMO mode, one-variable attribution, rollback, and operator approval.
+
+**Hard rails for every run:** paper only (`bybitMode=DEMO`); never loosen a live guardrail or move a `[PAPER-ONLY]` knob into live; **ask a human before any real-money, destructive (DB truncate / data loss), push-to-production, or live-promotion action**; one experiment at a time; obey the §1 protocol.
+
+**Agent-neutral launch prompt (paste into a fresh task/session):**
 ```
-/loop Read docs/ops/loop/README.md and context.md, then run ONE iteration of the MarketDump improvement loop:
-pick the next experiment from ledger.md and follow the protocol (OEC + guardrails, OPE/backtest pre-check,
+Read AGENTS.md, docs/ops/loop/README.md, docs/ops/loop/context.md, docs/ops/loop/current.md, and docs/ops/loop/ledger.md, then run ONE iteration of the MarketDump improvement loop:
+pick the next experiment from docs/ops/loop/ledger.md and follow the protocol (OEC + guardrails, OPE/backtest pre-check,
 ONE variable, predict-before-measure). Execute it PAPER-ONLY — bybitMode=DEMO, prefer env-knob changes over
-code, never loosen live safety, and ASK ME before any real-money, destructive, or live-promotion action.
-Record results in current.md + ledger.md, then self-pace the wait until enough data has accrued to measure.
+code, never loosen live safety, and ASK ME before any real-money, destructive, push-to-production, or live-promotion action.
+Record results in docs/ops/loop/current.md + docs/ops/loop/ledger.md. If measurement needs time, report the exact maturity condition and wait or schedule monitoring only when explicitly requested.
 ```
-For a milestone instead: `/goal <measurable condition, e.g. "non_actions OPE shows rejected-trade EV > 0 over ≥30 samples">` — then run the same iteration prompt.
+For milestone work, put the measurable stopping condition directly in the prompt (for example, "stop when the non_actions OPE shows rejected-trade EV > 0 over ≥30 samples").

@@ -17,5 +17,6 @@
 .cxx
 local.properties
 /.firebender/plans
+/.claude/settings.local.json
 .env.paper
 .env.paper.local
