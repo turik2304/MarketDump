@@ -5,7 +5,7 @@ Date: 2026-05-28. Sources: Codex (llm-proxy), Gemini (llm-proxy), Claude (data-d
 ## Verified facts (all three agree)
 
 - **Vendors / models**: Anthropic `claude-opus-4-7`, OpenAI `gpt-5.5`, Google `gemini-3.1-pro-preview` — `ai-common/.../AiModel.kt:22-24`.
-- **Current effort settings** (`core/.../AppConfig.kt:68-76`, commit `5cbb385` "tuned-max AI reasoning"):
+- **Current effort settings** (`core/.../AppConfig.kt:68-76`, commit `30fc8e1` "tuned-max AI reasoning"):
   - Anthropic `aiAnthropicThinkingEffort = "xhigh"` (range low|medium|high|xhigh|**max**) + maxTokens 128k
   - OpenAI `aiOpenAiReasoningEffort = "high"` (range none|low|medium|high|**xhigh**) + maxOutputTokens 128k
   - Gemini `aiGeminiThinkingLevel = "high"` (range minimal|low|medium|**high**=max) + maxOutputTokens 65,536 (model ceiling)

@@ -1,7 +1,7 @@
 # C.P0″ — Trustworthy outcome capture (closed-PnL side-match fix)
 
 ## Context
-ATR exits are live in DEMO (C.P0′, `610d697`). Two fresh ATR shorts (`f7f938f1` BTCUSDT, `7b9b4824` ETHUSDT) opened ~14:57 on 2026-06-02 and both **closed on the exchange** by ~16:14 — yet `decision_outcomes` is **empty**, both decisions stay `is_open=true`, and there is **no reconciler error**. Calibration (minOutcomes=50) can never start because zero outcomes are ever captured.
+ATR exits are live in DEMO (C.P0′, `f5dbdab`). Two fresh ATR shorts (`f7f938f1` BTCUSDT, `7b9b4824` ETHUSDT) opened ~14:57 on 2026-06-02 and both **closed on the exchange** by ~16:14 — yet `decision_outcomes` is **empty**, both decisions stay `is_open=true`, and there is **no reconciler error**. Calibration (minOutcomes=50) can never start because zero outcomes are ever captured.
 
 **Root cause (confirmed in code):** `OutcomeReconciliationWorker.reconcileDecision` (`OutcomeReconciliationWorker.kt:162-164`) matches a closed-PnL row to an open decision with:
 ```kotlin

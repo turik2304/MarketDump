@@ -6,7 +6,7 @@
 
 - Run: 2026-08-26 15:33–15:35Z, local-only `:app:decisionReplay`; no production mutation.
 - Fixture: 190 cases / 889 non-actions / 1,337 candidate points / 1,526 direction evaluations (1,112 dark), sha256 `bc8e77ef3e267576cfd36053359569c80853fa345103beae927cd439c81cda35`.
-- Provenance: git `11c251715b1235c52166def8c77884583eaa1765`, DEMO/PAPER, profile sha256 `dfb7c7983605d977`, cohort `1785272520300..1787255345055`.
+- Provenance: git `2e36594c9167211f9ee4edb61c556b73f634c730`, DEMO/PAPER, profile sha256 `dfb7c7983605d977`, cohort `1785272520300..1787255345055`.
 - Integrity: fresh 560/560 scoreable, 280 complete cycles × 2 symbols, zero duplicates/mixed rows/lookahead/missing prices or scores; live↔replay parity exact (560 slope checks, max drift 0). July prior 330/330 scoreable, parity exact on 329 directional rows; the one registered explained no-read stayed 0R.
 - Fresh arm: **14 trades, −0.660R, PF 1.449, 42.9% win, maxDD 5.413R**. First half −1.626R; second half +0.965R. It beat always-trade descriptively (+9.241R full-window; positive delta in both halves) but failed positivity, ≥30 trades, and both paired-bootstrap lower bounds.
 - Pooled July+fresh: **31 trades, −10.222R, PF 0.791**, paired LB −0.193 vs flat and −0.018 vs always-trade. The registered robustness veto failed decisively.
@@ -15,7 +15,7 @@
 
 ## Production / park
 
-- Coolify MCP is restored and verified from Codex (`@masonator/coolify-mcp` 2.19.4). App `<APP_UUID>` is `running:healthy` on image/commit `11c2517`; latest deploy remains 2026-07-29.
+- Coolify MCP is restored and verified from Codex (`@masonator/coolify-mcp` 2.19.4). App `<APP_UUID>` is `running:healthy` on image/commit `2e36594`; latest deploy remains 2026-07-29.
 - Safety/config verified from Coolify: production `MARKETDUMP_BYBIT_MODE=DEMO`, AI cap `0`, Santiment `false`. Preview deployments are disabled; never use them because historical preview credentials are real-money-sensitive.
 - Park remains exact since 2026-07-28: **0 AI calls, 0 decisions, 0 trading-lane rows, 0 open positions** after the anchor. At the pre-run sweep, 698 dark rows / 349 cycles had accrued; the sealed cohort uses only the first 560.
 - Data: Bybit fresh through 2026-08-26 15:16Z; Santiment frozen at 23,495 rows / latest 2026-07-28 21:00Z. Operator confirms the Santiment subscription is cancelled service-side.

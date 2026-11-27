@@ -17,8 +17,8 @@ ADR-005 §7 (Q4, Q5) deferred "exit-quality / self-teaching-exit" decisions to a
 
 Two things shipped during Loops 8–18 that need a durable contract:
 
-1. **C.P0 — volatility-adaptive (ATR) exits + risk-based sizing + a lookahead-free backtest gate** (`53e1d8a`), enabled in DEMO at Loop 12 (`MARKETDUMP_EXIT_ATR_ENABLED=true`). SL/TP are now derived from candle ATR by `AtrExitPlanner` instead of the legacy fixed +3% TP / 20% SL. The four levers — `exitAtrStopMultiplier=1.25`, `exitRewardRiskRatio=1.6`, `exitAtrPeriod=14`, `exitAtrInterval="60"` — are hand-set **global constants**.
-2. **B.P0′ — NonAction counterfactual scoring (OPE-lite)** (`a08be77`): an eval-only worker that scores rejected `NoAction` decisions under the production exit policy over real forward klines, to measure whether the `minConsensusRatio` (0.6) gate rejects profitable trades.
+1. **C.P0 — volatility-adaptive (ATR) exits + risk-based sizing + a lookahead-free backtest gate** (`34a34c7`), enabled in DEMO at Loop 12 (`MARKETDUMP_EXIT_ATR_ENABLED=true`). SL/TP are now derived from candle ATR by `AtrExitPlanner` instead of the legacy fixed +3% TP / 20% SL. The four levers — `exitAtrStopMultiplier=1.25`, `exitRewardRiskRatio=1.6`, `exitAtrPeriod=14`, `exitAtrInterval="60"` — are hand-set **global constants**.
+2. **B.P0′ — NonAction counterfactual scoring (OPE-lite)** (`52f14e2`): an eval-only worker that scores rejected `NoAction` decisions under the production exit policy over real forward klines, to measure whether the `minConsensusRatio` (0.6) gate rejects profitable trades.
 
 The open architectural question: **how should the exit parameters be tuned over time — by an AI engine or a math/statistical algorithm; dynamically per-regime or statically; and is any of it justified at the current sample size?**
 
@@ -67,7 +67,7 @@ The existing enable gate (`ExitRuleBacktestRunner.isEnableEligible`) stays: **av
 **Auto-apply** (a worker flipping config without a human) is held to a stricter bar: ≥ 150 closed outcomes under stable plumbing + repeated proposal agreement across multiple calibration windows.
 
 ### 4.5 Counterfactual evaluation — B.P0′ OPE (shipped)
-`NonActionScoringWorker` (`a08be77`) is eval-only: it scores rejected NoAction decisions under the production exit policy over real forward klines, backfills `non_actions.hypothetical_outcome_percent` + `reviewed_at`, and emits a per-cycle `NONACTION_OPE_SUMMARY`. It never places orders (no `TradeExecutor`/`BybitRestClient` in its constructor), is lookahead-free, and is deliberately **not** a `/readyz` readiness gate. First read (N=25 rejected / 12 taken): rejected region avg **+0.75%, 76% profitable** vs taken **+1.05%, 75% win** → the gate is directionally well-calibrated but the rejected region is net-positive (a future gate-loosening candidate, governed separately — see §7 #3).
+`NonActionScoringWorker` (`52f14e2`) is eval-only: it scores rejected NoAction decisions under the production exit policy over real forward klines, backfills `non_actions.hypothetical_outcome_percent` + `reviewed_at`, and emits a per-cycle `NONACTION_OPE_SUMMARY`. It never places orders (no `TradeExecutor`/`BybitRestClient` in its constructor), is lookahead-free, and is deliberately **not** a `/readyz` readiness gate. First read (N=25 rejected / 12 taken): rejected region avg **+0.75%, 76% profitable** vs taken **+1.05%, 75% win** → the gate is directionally well-calibrated but the rejected region is net-positive (a future gate-loosening candidate, governed separately — see §7 #3).
 
 ### 4.6 The offline sweep / proposal harness (planned, eval-only)
 Extend `ExitRuleBacktestRunner` from "evaluate the current `AppConfig`" into a **sweep/proposal mode** over `config.copy(...)` candidates. Objective = `avgRMultiple` (report PF / expectancy / MAE / unresolved / both-touch too — never optimize one fragile metric; regularize against trade-count drop-off). Search space (initial, deliberately small): interval {5,60,240} · period {10,14,21,28} · stopMult {1.0,1.25,1.5,1.75,2.0} · R:R {1.2,1.4,1.6,1.8,2.0}; clamps unchanged. Protocol: rolling, time-ordered walk-forward (no shuffled folds). When/if an online calibrator is added, reuse `SelfCalibrationWorker`'s shrinkage (`sampleFactor`), per-cycle clamp, drift clamp, min-sample gate, and audit-below-threshold snapshots; **propose-and-persist**, human flips. Two caveats: the grid-fallback entry generator is mechanics-only (it does not measure signal quality), and `NonActionScoringWorker` cannot be repurposed as a multi-config evaluator without refactor (it scores only the current policy and terminal-skips primary-ATR-unavailable) — the sweep belongs in the backtest runner.
@@ -87,10 +87,10 @@ Extend `ExitRuleBacktestRunner` from "evaluate the current `AppConfig`" into a *
 
 | Component | Status |
 |-----------|--------|
-| `AtrExitPlanner` (ATR SL/TP geometry) | ✅ Implemented (`53e1d8a`) |
-| `ExitRuleBacktestRunner` enable gate (avg-R / PF / beats-fixed) | ✅ Implemented (`53e1d8a`) |
+| `AtrExitPlanner` (ATR SL/TP geometry) | ✅ Implemented (`34a34c7`) |
+| `ExitRuleBacktestRunner` enable gate (avg-R / PF / beats-fixed) | ✅ Implemented (`34a34c7`) |
 | ATR exits enabled in DEMO | ✅ Live (Loop 12) |
-| `NonActionScoringWorker` (B.P0′ OPE-lite) | ✅ Implemented (`a08be77`) |
+| `NonActionScoringWorker` (B.P0′ OPE-lite) | ✅ Implemented (`52f14e2`) |
 | Offline sweep / proposal mode (`config.copy()` candidates) | 🔲 Planned (eval-only; next exit loop) |
 | Wilder-RMA candidate evaluation | 🔲 Planned (first candidate in the sweep) |
 | Online exit auto-calibration (gated) | 🔲 Deferred — needs the §4.4 gate + a durable bounds contract here |

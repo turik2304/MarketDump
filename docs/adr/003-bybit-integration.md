@@ -98,7 +98,7 @@ signaturePayload = timestamp + apiKey + recvWindow + queryString|body
 signature = HMAC-SHA256(signaturePayload, secretKey).toHex()
 ```
 
-**`X-BAPI-TIMESTAMP` is synced to Bybit server time** — each REST attempt signs with the server-clock-adjusted timestamp (`2354545`) and signing is re-done per retry attempt (`f3796d4`), eliminating `10002` clock-skew rejections on a drifting host clock.
+**`X-BAPI-TIMESTAMP` is synced to Bybit server time** — each REST attempt signs with the server-clock-adjusted timestamp (`76a48b7`) and signing is re-done per retry attempt (`62242de`), eliminating `10002` clock-skew rejections on a drifting host clock.
 
 ### 5.2 WebSocket Authentication
 
@@ -269,7 +269,7 @@ Cancel individual or all orders. `cancel-all` is the emergency stop.
 
 **Current (shipped):** Market entry with `tpslMode: "Full"` — a single TP + SL on the entire position, set atomically with order creation. The Bybit module stays a pure execution adapter; the SL/TP *values* are computed upstream.
 
-**Exit geometry — volatility-adaptive ATR (C.P0, shipped `53e1d8a`, enabled in DEMO at Loop 12).** SL/TP are derived from candle ATR by `AtrExitPlanner` (`strategy` module) instead of the legacy fixed +3% TP / 20% SL: `SL% = clamp(ATR% × exitAtrStopMultiplier, exitMinStopPercent, exitMaxStopPercent)`, `TP% = SL% × exitRewardRiskRatio`. Flag-gated by `MARKETDUMP_EXIT_ATR_ENABLED`; if ATR is unavailable at decision time the trade is `NoAction` (never a fabricated exit). Enabling is gated by a mandatory lookahead-free backtest pre-check. **The tuning policy for these parameters — and why they are currently frozen — is the durable contract in [ADR-006](006-adaptive-exit-tuning.md).**
+**Exit geometry — volatility-adaptive ATR (C.P0, shipped `34a34c7`, enabled in DEMO at Loop 12).** SL/TP are derived from candle ATR by `AtrExitPlanner` (`strategy` module) instead of the legacy fixed +3% TP / 20% SL: `SL% = clamp(ATR% × exitAtrStopMultiplier, exitMinStopPercent, exitMaxStopPercent)`, `TP% = SL% × exitRewardRiskRatio`. Flag-gated by `MARKETDUMP_EXIT_ATR_ENABLED`; if ATR is unavailable at decision time the trade is `NoAction` (never a fabricated exit). Enabling is gated by a mandatory lookahead-free backtest pre-check. **The tuning policy for these parameters — and why they are currently frozen — is the durable contract in [ADR-006](006-adaptive-exit-tuning.md).**
 
 **Phase 2 (future — `PositionManager`, strategy module):** multi-level / trailing exits:
 
@@ -288,7 +288,7 @@ The `PositionManager` would store an exit plan per position, watch fill events o
 - `slTriggerBy: MarkPrice` (resistant to wicks)
 - **Stop distance is ATR-derived** (§11.2 / [ADR-006](006-adaptive-exit-tuning.md)); the fixed-percentage stop is the legacy fallback when `exitAtrEnabled=false`.
 - **Risk-based sizing (C.P0):** position size is derived from the stop distance so risk-per-trade lands at target — `qty ≈ (portfolio × riskFraction) / stopDistance` — keeping max risk per trade ≤ 1% portfolio (well under the 5% notional cap). Wider ATR stops → smaller size; tighter stops → larger size.
-- TP/SL prices are rounded **away from entry** to the instrument tick (`df7c06b`) so rounding never crosses the trigger side; price/qty use `BigDecimal` `tickSize`/`qtyStep` rounding (`bd785a3`).
+- TP/SL prices are rounded **away from entry** to the instrument tick (`5ba3565`) so rounding never crosses the trigger side; price/qty use `BigDecimal` `tickSize`/`qtyStep` rounding (`172aa9f`).
 
 ### 11.4 Position Reconciliation & Outcome Capture
 
@@ -301,10 +301,10 @@ The `PositionManager` would store an exit plan per position, watch fill events o
 
 **Outcome capture** (`OutcomeReconciliationWorker`, every ~2 min; writes `DecisionOutcome` facts consumed by self-teaching, ADR-001 §11.5). Capturing a *realized* outcome per decision proved subtle under Bybit one-way-position semantics and required a hardening chain (Loops 9–16):
 
-- **C.P0′ honest position-resolution** (`610d697`): resolve a decision's outcome from realized closes, never from a fabricated mark.
-- **C.P0″ capture fix** (`a159848`, review `1f64a41`): drop the closed-PnL `side` gate that was suppressing ATR-exit captures; add a strict close-time lower bound and thread the decision side.
-- **C.P0‴ never-orphan-a-live-position** (`50ad974`): a decision is **never** terminal-orphaned while a live position of its symbol+side exists. Closed-PnL-first runs before the orphan path, so reaching it means no close; a live position ⇒ keep open. Handles a decision that *added* to a pre-existing aggregated one-way position whose `createdTime` predates the attribution grace.
-- **C.P1 attribution hardening** (`9bd42e2`): **Bybit `position.createdTime` is sticky** under one-way aggregation (it does not advance when size is added), so it is not trusted for attribution; matches are bounded by realized opens instead, with honest telemetry.
+- **C.P0′ honest position-resolution** (`f5dbdab`): resolve a decision's outcome from realized closes, never from a fabricated mark.
+- **C.P0″ capture fix** (`9f5e5db`, review `b7a40bb`): drop the closed-PnL `side` gate that was suppressing ATR-exit captures; add a strict close-time lower bound and thread the decision side.
+- **C.P0‴ never-orphan-a-live-position** (`59e19b4`): a decision is **never** terminal-orphaned while a live position of its symbol+side exists. Closed-PnL-first runs before the orphan path, so reaching it means no close; a live position ⇒ keep open. Handles a decision that *added* to a pre-existing aggregated one-way position whose `createdTime` predates the attribution grace.
+- **C.P1 attribution hardening** (`37feac3`): **Bybit `position.createdTime` is sticky** under one-way aggregation (it does not advance when size is added), so it is not trusted for attribution; matches are bounded by realized opens instead, with honest telemetry.
 
 Invariants: closed-PnL-first; never fabricate an outcome; null / zero-equity reads **defer** (don't terminal-close); a throw ⇒ defer. **Known limitation:** one-way position *aggregation* (multiple same-symbol-side decisions → one Bybit position) still strains the one-decision↔one-outcome model; the guard prevents wrong terminal-closes, but full size-aware attribution is deferred.
 
@@ -443,12 +443,12 @@ These feed into the self-teaching loop (ADR-001 §11) to improve execution strat
 | `PrivateAccountState` | ✅ Implemented |
 | `PositionReconciler` | ✅ Implemented |
 | `BybitCollectorImpl` | ✅ Implemented |
-| `BybitTradeExecutorImpl` (REST-only, full TP+SL, ATR-derived SL/TP, tick/qty rounding) | ✅ Implemented (`53e1d8a`/`df7c06b`/`bd785a3`) |
-| Strict v5 response DTOs (fail-fast contract) | ✅ Implemented (`069675b`) |
-| Server-time-synced REST signing (no `10002` skew) | ✅ Implemented (`2354545`/`f3796d4`) |
-| Credential selection by `bybitMode` (no fallback, fail-fast) | ✅ Implemented (`8507059`/`d6a20b6`) |
-| Market-data ingestion (per-topic subscribe, surfaced acks) | ✅ Implemented (`0367c6c`) |
-| `OutcomeReconciliationWorker` + C.P0′→C.P1 capture hardening | ✅ Implemented (`610d697`→`9bd42e2`) |
+| `BybitTradeExecutorImpl` (REST-only, full TP+SL, ATR-derived SL/TP, tick/qty rounding) | ✅ Implemented (`34a34c7`/`5ba3565`/`172aa9f`) |
+| Strict v5 response DTOs (fail-fast contract) | ✅ Implemented (`91ac77b`) |
+| Server-time-synced REST signing (no `10002` skew) | ✅ Implemented (`76a48b7`/`62242de`) |
+| Credential selection by `bybitMode` (no fallback, fail-fast) | ✅ Implemented (`61b5c93`/`dbdd4f3`) |
+| Market-data ingestion (per-topic subscribe, surfaced acks) | ✅ Implemented (`9c8a88c`) |
+| `OutcomeReconciliationWorker` + C.P0′→C.P1 capture hardening | ✅ Implemented (`f5dbdab`→`37feac3`) |
 | `BybitModule` (Koin DI) | ✅ Implemented |
 | Multi-level / trailing exit (`PositionManager`) | 🔲 Phase 2 (strategy module) |
 

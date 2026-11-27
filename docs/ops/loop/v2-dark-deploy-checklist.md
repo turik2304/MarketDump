@@ -1,4 +1,4 @@
-# v2 dark-deploy verification checklist (`4ba4e80`)
+# v2 dark-deploy verification checklist (`dce3610`)
 
 **Why this file exists:** the v2 dark lane writes **ZERO telemetry** (no new EventType). Every dark-lane failure mode is either a container-log WARN or fully silent — **the standing telemetry-only sweep cannot see any of it**. Verifying the deploy (and the ~2-week Gate-B accrual) REQUIRES container-log greps + `bash scripts/db-query.sh` SQL below. Produced by the 2026-07-11 pre-push multi-agent review (5 dimensions + adversarial verification; 8 findings, all P2/NOTE — full detail in the session record; ledger §"Loop 37").
 
@@ -21,7 +21,7 @@ bash scripts/db-query.sh "SELECT date_trunc('day', timestamp) AS d, count(*) AS 
 ```
 Expected: dark_saves ≈ 2 × cycles, zero_cycles = 0. (Pre-increment rows lack the attr — filtered by `attrs ? 'darkEvaluations'`.)
 
-**ROLLBACK RAIL (from the review — record-keeping until it enters current.md at flip time):** Exposed 1.0.0 `createMissingTablesAndColumns` DOES emit `SET NOT NULL` for nullable-in-DB/non-null-in-code columns (the DatabaseFactory comment saying otherwise is wrong). Consequence: **after Flip 1 writes even ONE null-confidence non_actions row, redeploying any pre-`4ba4e80` image crash-loops at boot** (`column "signal_confidence" contains null values`). Pre-flip image rollbacks are safe (committee rows are never null; the old image silently re-tightens and the next v2 deploy re-drops). **Revert lever = env vars, never an image rollback across the v2 migration boundary.**
+**ROLLBACK RAIL (from the review — record-keeping until it enters current.md at flip time):** Exposed 1.0.0 `createMissingTablesAndColumns` DOES emit `SET NOT NULL` for nullable-in-DB/non-null-in-code columns (the DatabaseFactory comment saying otherwise is wrong). Consequence: **after Flip 1 writes even ONE null-confidence non_actions row, redeploying any pre-`dce3610` image crash-loops at boot** (`column "signal_confidence" contains null values`). Pre-flip image rollbacks are safe (committee rows are never null; the old image silently re-tightens and the next v2 deploy re-drops). **Revert lever = env vars, never an image rollback across the v2 migration boundary.**
 
 Container-name helper for the ssh greps: `ssh root@<HOST_IP> "docker ps --format '{{.Names}}'"` and substitute into `<app-container>`.
 

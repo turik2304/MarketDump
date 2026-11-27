@@ -57,7 +57,7 @@ Discipline: **one variable per loop**, **predict before measure**, **attribute b
 
 ## 2. System model & the flywheel
 
-Kotlin/JVM, Gradle multi-module. Bybit WS + Santiment → `market_events` → **AnalysisCycleWorker** (`analysisCycleIntervalMinutes`=240 code / **120** running via env; since `f3796d4` builds a dense context via **`AnalysisContextBuilder`** — multi-TF klines + per-type windows + `MarketStructure` in `AnalysisContext.marketSnapshot`, replacing the old `findRecent(200)` tick dump) → 3 AI providers → `AnalysisResult` → **DecisionEngineImpl** consensus (≥2 providers, ≥`minConsensusRatio` 0.667 weighted, ≥`minAverageConfidence` 0.6) → `TradingDecision`(decisions) | `NoAction`(non_actions) → **BybitTradeExecutorImpl** (paper) → **OutcomeReconciliationWorker** (2m) → `DecisionOutcome` → **SelfCalibrationWorker** (daily; `minOutcomesForSelfTeaching`=50) → `model_performance` trust weights + `signal_calibrations`.
+Kotlin/JVM, Gradle multi-module. Bybit WS + Santiment → `market_events` → **AnalysisCycleWorker** (`analysisCycleIntervalMinutes`=240 code / **120** running via env; since `62242de` builds a dense context via **`AnalysisContextBuilder`** — multi-TF klines + per-type windows + `MarketStructure` in `AnalysisContext.marketSnapshot`, replacing the old `findRecent(200)` tick dump) → 3 AI providers → `AnalysisResult` → **DecisionEngineImpl** consensus (≥2 providers, ≥`minConsensusRatio` 0.667 weighted, ≥`minAverageConfidence` 0.6) → `TradingDecision`(decisions) | `NoAction`(non_actions) → **BybitTradeExecutorImpl** (paper) → **OutcomeReconciliationWorker** (2m) → `DecisionOutcome` → **SelfCalibrationWorker** (daily; `minOutcomesForSelfTeaching`=50) → `model_performance` trust weights + `signal_calibrations`.
 
 **The flywheel (this IS continual learning / RL-from-outcomes):** trade → outcome → calibration → better model trust → better trades. It has **never started** (0 trades all-time). Bootstrapping it is the whole game right now.
 
@@ -69,7 +69,7 @@ Key files: `core/.../config/AppConfig.kt` (knobs), `strategy/.../DecisionEngineI
 data quality → signal quality (conf) → consensus pass rate → trades/day
   → expectancy (win% × avg-win − loss% × avg-loss) → − costs (AI + fees + funding) → net PnL → risk-adjusted
 ```
-**Constraint #1 (now): pass rate = 0** (conf ~0.59 < 0.6 gate) → 0 trades. **Loop 5 refined this:** the upstream sub-constraint is *signal quality* — the AI was context-starved (~2 min of ticks, no candles/structure), not merely gate-blocked. Addressed in `f3796d4` (Loop 6, context enrichment); re-measuring.
+**Constraint #1 (now): pass rate = 0** (conf ~0.59 < 0.6 gate) → 0 trades. **Loop 5 refined this:** the upstream sub-constraint is *signal quality* — the AI was context-starved (~2 min of ticks, no candles/structure), not merely gate-blocked. Addressed in `62242de` (Loop 6, context enrichment); re-measuring.
 **Constraint #2 (latent, CRITICAL once it trades): the exit math is structurally unprofitable.**
 - SL distance = `maxRiskPerTradePercent / maxPositionSizePercent` = 1.0/5.0 = **20% price move** (`DecisionEngineImpl.kt:243`).
 - TP = fixed **+3%** fallback because `targetPrice` is always passed null (`:257`, resolved to `entry×1.03`/`×0.97` at `:294`/`:311`).
