@@ -682,3 +682,61 @@ The Loop-35 Codex-flagged "one thing that could reopen aggregation": a full coun
 **POOLED VETO:** July arm stayed −9.562R / PF 0.386; independent fresh+July union = **31 trades, −10.222R, PF 0.791**. Pooled paired LB was **−0.193 vs FLAT** and **−0.018 vs always-trade**. Every registered pooled economic clause failed: the August sample did not repay July.
 **PREDICTION SCORED:** **HELD.** The P(PASS)≈0.2 lean-FAIL prior was calibrated in direction; the named conditions failed—no genuine two-half profitable trend regime, and no repayment of July. The second-half sign and descriptive improvement over naive trend are observations only; they cannot override the registered all-clause bar or justify a second look.
 **DECISION (pre-committed, executed): TERMINAL FAIL.** Remain FLAT; **no rerun, no tuning on this cohort, no Gate A, no Flip 1**. The `daily_agreement_f0.05` family is closed by B1 FAIL + B2 FAIL. Any future result-bearing strategy work requires a genuinely different family, a new prediction/bar, and untouched data under a new loop. Production was not changed: image `2e36594` remains healthy with cap=0, Santiment=false, DEMO, zero AI calls/decisions/trading rows/open positions since park. Operator confirms Santiment billing is cancelled; credential deletion and provider-side AI revocation remain PARK-3 hygiene. [[project-v2-engine-rebuild]] · [[project-decision-replay-harness]]
+
+## PROJECT CLOSE - ADR-001 stop rule applied; STOP and ARCHIVE; no new strategy family (2026-11-27; operator decision after the continue-or-pivot research; no result-bearing run; no production change by this entry)
+
+**CONTEXT:** First row since the Gate B2 terminal fail of 2026-08-26. No loop ran in between. Three things happened off the ledger, taken here from `docs/ultra/261127-continue-or-pivot/261127-context.md` (sections 4 and 8) and not re-verified for this row: production was down from about 2026-09-25 with a full disk and no alert reaching the operator, ran again from 2026-10-29 to 2026-11-03, and was recovered on 2026-11-27; a Java 21 image reached production after 2026-08-26 without a ledger row; and git history was rewritten on 2026-11-27 to change the author email (`704117c` remaps the hashes cited in docs). The operator then asked whether to continue, suspend or pivot. The research is `docs/ultra/261127-continue-or-pivot/261127-research.md`: point-in-time, with this ledger still authoritative.
+
+**ADR-001 STOP RULE, APPLIED LATE:** ADR-001 section 10.3 reads: "If paper trading fails to beat buy-and-hold BTC after 90 days of operation, simplify the system or halt development." Paper trading began 2026-06-01, so the rule came due about 2026-08-30. No row records it. Read literally at the due date it FAILED: BTC +5.4% (73,650 open on 2026-06-01 to 77,639 close on 2026-08-30, Bybit daily candles) against a realised -$1,369.42 and a flat book. On 2026-11-27 BTC is about 16% below its 2026-06-01 open, so the literal comparison has since flipped; a long/short book that deploys about 3% of the account per position is not comparable with a fully invested benchmark. The substantive reading is the one that counts: no demonstrated edge (FINAL RECORD below). Outcome under the rule: HALT DEVELOPMENT.
+
+**FINAL RECORD (v1 committee era, complete):** 190 closed outcomes, 2026-06-02 to 2026-07-29: 72 take-profit exits (+1.668% average), 117 stop-loss exits (-1.244%), 1 exit of unknown reason. Win rate 37.9%. Mean -0.144% a trade, sum -27.45 pp. Realised PnL -$1,369.42 (BTC -$593.42, ETH -$776.00; June -$677.68, July -$691.75) on an average position of about $4,950. The Loop 38 activation addendum froze 189 outcomes; the 190th is the pre-cap BTC short that ran off on 2026-07-29 06:25Z (-0.80%, -$39.39). Per-trade t = -1.33, or -1.09 by UTC day; the 95% interval for the true net result is -36 to +7 bps a trade. A driftless price through the same bracket wins 38.9% of the time and loses the fees, about 11 bps a trade. Cash on record: $478.30 of AI calls (4,173 calls, 2026-05-29 to 2026-07-28), and Santiment at $249 a month for an unrecorded number of months.
+
+**CORRECTIONS OF RECORD (earlier rows stay as written; read them with these):**
+(1) Equity is not strategy PnL. A Bybit demo account starts with 50,000 USDT, 50,000 USDC, 1 BTC and 1 ETH. Over the 90 BTC closes, `portfolio_equity_at_close` minus cumulative realised PnL = 99,674 + 1.04 x the BTC price (R2 0.99). So the equity move from 169,407 to 165,221, and the "maxDD -5.86% / -$9,950" of the Loop 25 close, are mostly the wallet's own coin marked to market. On realised PnL the largest drawdown is $2,553.60, from +$1,184.18 on 2026-06-05 to the last trade. `kpis.sql` section 9 and the equity that position sizes are taken from carry the same contamination. The loss halts and the per-trade Sharpe do not.
+(2) The Loop 37 "gross edge +6.5 bps" was the 132-outcome tape: -5.2 bps net plus 11.7 bps of modelled drag. The final 190 outcomes give -14.4 + 11.7 = -2.7 bps; the first 132 averaged -5.7 bps and the last 58 averaged -34.4 bps. Loop 37's cost thesis stands. A positive gross edge does not.
+(3) The Gate-A registration's "maker all-in saving about 11 bps a trade" counted 2 bps of slippage saved per leg and both legs as maker. With only the entry and the take-profit as maker orders, a taker stop, and measured slippage near zero, the nominal saving is about 4.8 bps a trade at the realised win rate. Gate A never ran, so no decision changes.
+
+**WHAT THE RESEARCH ADDED (details and sources in the research file):** (a) No verified published result shows a 2-to-4-hour trend rule on BTC or ETH alone surviving a 10 bps round trip. (b) Sample size: confirming a real +10 bps a trade at 2 symbols and 120-minute cycles needs about 2,060 trades, about 20 months; gates of two to four weeks could pass only an edge near +0.4R a trade. (c) Funding carry, a descriptive read and NOT a registered gate: Bybit funding paid a short 2.9% (BTC) and 2.4% (ETH) over the trailing 12 months against a 3.7% average 3-month T-bill. The bar written before the data pull FAILED on 3 of 4 clauses; the prediction "lean FAIL, P(PASS) about 0.25" held. (d) Maker-first stays untested and is not pursued: demo orders do not enter the real order book, and `market_events` holds no bid or ask. (e) A slow-trend test on daily bars is SPECIFIED in section 7.3 of the research file. It is NOT registered and NOT run. It needs two operator rulings first: whether it is a "genuinely different family", and whether existing history counts as "untouched data".
+
+**DECISION (operator-confirmed, 2026-11-27):** STOP. Do not continue the current direction, and do not start a new strategy family under the operator's answers of 2026-11-27 (purpose: make money; real capital under $10,000; AI not required in the decision path). Remain FLAT. The AI cap stays 0 and Santiment stays cancelled. The paper-only rail and the terminal closure of `daily_agreement_f0.05` (Gate B2) are unchanged. Keep the repository, this ledger and the 2026-11-03 database dump.
+
+**REOPEN CONDITIONS (pre-committed):** only if the operator would put about $50,000 or more behind a strategy that passed, or if learning or a public write-up becomes a goal in its own right. Then only through a registered offline test under a new loop, with its prediction and bar ledgered before any run. The section 7.3 specification is a candidate for that registration. It is not a registration.
+
+**OPEN AT THIS ROW (PENDING; completion goes in a close addendum by whoever does it, never by editing this row):** (1) stop the application and database processes; the collector's output feeds no registered or proposed test. (2) Keep the nightly backup paused until there is disk room for it (reported paused by the session that recovered production; not verified for this row). (3) Restore the 2026-11-03 dump once and store a second copy before any server-side data is deleted. (4) Decide the fate of the real (non-demo) Bybit keys present in both Coolify scopes (the operator's decision, still open; `current.md` forbids agents to touch Bybit credentials). (5) Revoke the AI keys at the providers (PARK-3, carried over) and turn off root password SSH. (6) Overwrite `current.md` and correct `context.md`, which still describe a healthy system and "0 trades all-time".
+
+**OEC:** none to report. The live book has been flat since 2026-07-28. This row changes no code, configuration or guardrail.
+
+**PROVENANCE:** drafted by the continue-or-pivot research session (Claude) on 2026-11-27 from the dossier, the research file, and read-only reads of `decision_outcomes`, `decisions` and `ai_call_audits`; appended on 2026-11-27 about 14:40Z after the operator reviewed it and confirmed the decision.
+
+## PROJECT CLOSE ADDENDUM 1 - production shut down; database and every backup deleted (2026-11-27; operator instructions; no result-bearing run)
+
+**CONTEXT:** Records the completion of the PROJECT CLOSE open items. Every step below was taken on the operator's explicit instruction in the session that recovered production. Times are UTC, from the Coolify API, the Coolify audit log and SSH reads of the host.
+
+**DONE:**
+(a) Nightly backup schedule `<BACKUP_UUID>` disabled at 12:47Z. The Coolify API read it back as `enabled: false`.
+(b) Application `marketdump` (`<APP_UUID>`) stopped at 14:45:54Z. Coolify reports `exited` with no container present, and the host runs no MarketDump container.
+(c) Auto-deploy on push to `main` turned off at 14:47:47Z. The audit log records `is_auto_deploy_enabled` as the changed field. The API does not return that setting, so the value was not read back.
+(d) Before any deletion, two full dumps were copied to the operator's Mac and read back completely with `pg_restore -f /dev/null`, exit 0:
+  - the 2026-11-03 Coolify backup: 1,208,277,349 bytes, sha256 `674aa48b4fe13fb7e8d2d8edb2e92c220a63b9db630196f52c56242c14ee4d6e`, identical to the server copy;
+  - a fresh `pg_dump -Fc` of the live database at about 15:00Z, streamed to the Mac without using server disk: 1,233,215,422 bytes, sha256 `f06c70e931e3e19868fda79a54b42e4023fc65c5d92afcb2055a170f8d919c23`.
+  Neither dump was restored into a database.
+(e) At 15:11:25Z to 15:11:30Z, the six Coolify backup executions from 2026-10-29 to 2026-11-03 were deleted through the Coolify API, removing their files (6.8 GB). The 21 files left in that backup folder were then removed over SSH:
+  - three orphan dumps from 2026-09-23 to 2026-09-25 (1.6 GB);
+  - 17 empty files from the failed runs of 2026-09-26 to 2026-10-12;
+  - `pre-clear-20260529-105805.sql` (5 MB).
+(f) Database `marketdump-db` (`<DB_UUID>`) deleted at 15:11:58Z with its volume `postgres-data-<DB_UUID>` (28 GB). Connected networks and Docker cleanup were excluded. Coolify now answers "not found", and the container and volume are gone from the host. The host went from 505 MB free to 36 GB free (22% used). TgSummary on the same host stayed healthy.
+(g) The operator then asked for the Mac copies to be removed too. At about 15:12Z the folder with both dumps and the pre-clear file was moved to the macOS Trash. Once the Trash is emptied, no copy of the production data remains. This reverses PROJECT CLOSE's "keep the 2026-11-03 database dump", by the operator's decision.
+
+**OPEN ITEMS OF PROJECT CLOSE, STATUS:**
+(1) Done: (b) and (f).
+(2) Moot: the database was deleted.
+(3) Superseded by (d) to (g). The dumps were read back but never restored, and no second copy was kept.
+(4) Still open: real Bybit keys, the operator's decision.
+(5) Still open: AI key revocation at the providers, and root password SSH.
+(6) Done by the research session: `current.md` and `context.md`, uncommitted at the time of this row.
+
+**LEFT IN COOLIFY:** the stopped `marketdump` application resource, with volumes `marketdump-logs` (about 2.6 MB) and `marketdump-reports` (4 KB). A restart needs a new database. With no dump left, it would start from empty tables.
+
+**OEC:** none. No code, configuration in the repository or guardrail changed.
+
+**PROVENANCE:** recorded by the production-recovery session (Claude) on 2026-11-27 at about 15:20Z, from the tool results and audit events it observed while taking these actions.

@@ -9,6 +9,13 @@
 > every change is a scientific experiment with an OEC, guardrails, a pre-deploy counterfactual check, and a
 > measured keep/revert. (PDCA/OODA + the agentic observe→hypothesize→experiment→analyze→publish loop.)
 
+> **STATUS (2026-11-27; the ledger is authoritative over this STABLE doc): PROJECT CLOSED.** The operator applied
+> the ADR-001 stop rule and decided to stop and archive (ledger row "PROJECT CLOSE", 2026-11-27). No loop is
+> running, and none may start without a new ledger registration; that row gives the reopen conditions. This
+> manual is kept as the record of how the loop was run. Sections 2, 3, 4, 10, 11 and 12 carry dated STATUS
+> notes where the text below is stale. The production database and all its backups were deleted on 2026-11-27
+> (ledger: PROJECT CLOSE ADDENDUM 1), so the runbook in section 5 and the SQL in `sql/` have nothing to run against.
+
 ## 0. North Star, OEC & Guardrails
 
 **North Star:** earn maximum **risk-adjusted realized PnL**.
@@ -61,6 +68,8 @@ Kotlin/JVM, Gradle multi-module. Bybit WS + Santiment → `market_events` → **
 
 **The flywheel (this IS continual learning / RL-from-outcomes):** trade → outcome → calibration → better model trust → better trades. It has **never started** (0 trades all-time). Bootstrapping it is the whole game right now.
 
+**STATUS (2026-11-27):** stale. The system traded on the demo account from 2026-06-01 to 2026-07-28: 200 decisions and 190 closed outcomes (37.9% win rate, -0.144% a trade, realised -$1,369.42). The committee was parked on 2026-07-28 and the project closed on 2026-11-27 (ledger: Loop 38, PROJECT CLOSE).
+
 Key files: `core/.../config/AppConfig.kt` (knobs), `strategy/.../DecisionEngineImpl.kt` (consensus+exits), `strategy/.../RiskManagerImpl.kt` (guardrails), `core/.../config/StaticTradingUniverse.kt` (BTC,ETH), `app/.../{AnalysisCycleWorker,AnalysisContextBuilder,OutcomeReconciliationWorker,SelfCalibrationWorker}.kt`, `core/.../api/KlineProvider.kt` → `bybit/.../market/BybitKlineProvider.kt`, `bybit/.../BybitTradeExecutorImpl.kt`.
 
 ## 3. Money funnel — find the binding constraint each loop
@@ -76,10 +85,13 @@ data quality → signal quality (conf) → consensus pass rate → trades/day
 - ⇒ per trade you **risk ~1% equity to make ~0.15% equity** → reward:risk ≈ **1:6.7** → breakeven win rate ≈ **87%**. Negative skew: many tiny wins, occasional large losses.
 - **Fix (high PnL leverage):** volatility-adaptive (ATR-based) TP/SL + partial-TP + trailing stop. Code already flags this: *"Exit strategy (partial TP + trailing stop) deferred to Phase 2"* (`BybitTradeExecutorImpl.kt:35`). Do not run live until exits are fixed.
 
+**STATUS (2026-11-27):** both constraints are history. Decisions began on 2026-06-01 (Loop 6), and ATR-based exits at a 1.6 reward-to-risk replaced the fixed 20% / 3% bracket on 2026-06-02 (Loops 8 and 12); partial and trailing exits were not built. The constraint the loop then found was the absence of a directional edge: the 190 outcomes won 37.9% of the time, where a coin flip through the same bracket wins 38.9% (ledger: PROJECT CLOSE).
+
 ## 4. KPI & guardrail catalog → `sql/kpis.sql`, `sql/health.sql`
 
 OEC inputs (computable): realized PnL (`decision_outcomes.pnl_percent` + jsonb `pnlAbsolute`), win rate (`>0.2%` epsilon), expectancy, profit factor, avg win/loss, trade count, duration, AI cost/trade & cost/PnL (join `ai_call_audits` by `cycle_id`), consensus pass rate, per-model trust, per-signal hit rate.
 **Now computable** (from `decision_outcomes.portfolio_equity_at_close` ordered by `closed_at` — a per-closed-trade equity series): Sharpe/Sortino + realized max drawdown → `kpis.sql` §8-9. **Still NOT isolated:** intra-trade / continuous-equity drawdown (per-trade granularity only), fees/slippage/funding. See §10.
+**STATUS (2026-11-27):** `portfolio_equity_at_close` includes the demo wallet's own 1 BTC and 1 ETH, so the `kpis.sql` section 9 drawdown measures BTC's price as much as the strategy: it reads -$9,950 where realised PnL fell $2,553.60 at most. Use cumulative `pnlAbsolute` for drawdown. The per-trade Sharpe in section 8 is unaffected (ledger: PROJECT CLOSE, correction 1).
 **payload probe:** `SELECT jsonb_typeof(payload) FROM decision_outcomes LIMIT 1;` (expect `object` → `payload->>'x'`; if `string` → `(payload #>> '{}')::jsonb ->> 'x'`).
 
 ## 5. Runbook — extract everything from the running service
@@ -135,6 +147,7 @@ Every production failure becomes a regression eval that gates deploys (started: 
 6. Money fields jsonb-only → promote to columns for indexed aggregation.
 7. Funding cost not attributed to positions.
 8. **Exit reward:risk flaw** (§3) — fixed +3% TP vs 20% SL; needs adaptive/partial/trailing exits.
+   STATUS (2026-11-27): replaced by ATR-based TP/SL in Loops 8 and 12; partial and trailing exits were not built.
 9. RAG stubbed (§6). 10. Cooldown not restart-durable.
 
 ## 11. Roadmap: never-trades → bootstrap → maximize PnL
@@ -143,7 +156,11 @@ Every production failure becomes a regression eval that gates deploys (started: 
 - **Phase C — Make trades profitable:** fix exits (adaptive ATR TP/SL + partial/trailing, §3/gap #8); wire RAG memory (§6); close measurement gaps (#1–3).
 - **Phase D — Automate & scale:** shadow/challenger + bandit threshold selection; evolutionary config search; only then consider `LIVE` with strict profile + `LIVE_UNDERPERFORMS_PAPER` guard.
 
+**STATUS (2026-11-27):** superseded by the ledger. The project is closed and nothing on this roadmap is pending (ledger: PROJECT CLOSE).
+
 ## 12. Autonomous operation — running the loop
+
+**STATUS (2026-11-27):** do not launch the prompt below. No loop may run until the reopen conditions in the ledger's PROJECT CLOSE row are met and a new registration is ledgered. This section is kept as the record of how the loop was operated.
 
 **State lives in FILES, not the conversation.** Each iteration re-reads `AGENTS.md` plus `docs/ops/loop/{README,context,current,ledger}.md`, so **compaction is lossless for the loop** — losing chat history doesn't lose loop state. That's the whole point of the doc-driven design.
 
