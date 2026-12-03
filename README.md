@@ -4,6 +4,11 @@ MarketDump is a Kotlin/JVM bot for crypto paper trading. It trades BTCUSDT and E
 
 The project was an experiment. Its question was: "Can a committee of AI models find a profitable trade direction?" The answer was no.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results-dark.svg">
+  <img src="docs/assets/results-light.svg" width="960" alt="190 closed trades: 72 closed at take profit, 117 closed at stop loss, and 1 has an unknown exit. The win rate of the AI committee was 37.9%. A random direction with the same exits wins 38.9%.">
+</picture>
+
 ## Status
 
 The project is closed. The author stopped it on 2026-11-27.
