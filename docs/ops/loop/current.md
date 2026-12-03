@@ -29,7 +29,7 @@ Verified by the recovery session through the Coolify API, its audit log and SSH 
 ## Next action
 
 1. Optional: delete the stopped `marketdump` application in Coolify. A restart would need a new database and would start from empty tables.
-2. Before the repository goes public: the docs still name the host's IP address and Coolify resource IDs, in the current files and in git history. Decide whether to remove them.
+2. Before the repository goes public: the host IP address and Coolify IDs are gone from the local history (ledger: PROJECT CLOSE ADDENDUM 3). `origin/main` still holds the old history, and GitHub still serves old commits by hash. Publish through a new repository, or ask GitHub Support to purge the old commits before the visibility changes.
 
 ## Hard rails
 

@@ -763,3 +763,18 @@ The Loop-35 Codex-flagged "one thing that could reopen aggregation": a full coun
 **OEC:** none. No code, configuration in the repository or guardrail changed.
 
 **PROVENANCE:** recorded by a Claude session on 2026-12-03 at about 13:20Z. Item (a) is the operator's report. Item (b) comes from the operator's terminal output and an SSH probe that this session ran without logging in.
+
+## PROJECT CLOSE ADDENDUM 3 - host IP and Coolify IDs removed from git history (2026-12-03; operator instruction; no result-bearing run)
+
+**CONTEXT:** The operator plans to make the repository public. The docs and `scripts/db-query.sh` named the production host's IP address and 15 Coolify resource IDs, in the current files and in the history.
+
+**DONE:**
+(a) History was rewritten with `git filter-repo --replace-text`. The IP address became `<HOST_IP>`. The Coolify IDs became `<APP_UUID>`, `<DB_UUID>`, `<BACKUP_UUID>`, `<ENV_UUID>` and `<DEPLOY_UUID>`. After the rewrite, no object in the repository contains the IP address or any of the IDs.
+(b) The rewrite changed the hash of 111 of 191 commits. `1ec1c97` replaces the 65 old hashes cited in docs (226 occurrences in 24 files) with the new hash of the same commit, truncated to the original length. As in `91cd71c`, the Gate B2 terminal report and the prod-2026-07 dark-cohort profile keep their old hashes. filter-repo also replaced the old hashes cited in commit messages.
+(c) `scripts/db-query.sh` now holds placeholder host and database values. It could not run before this change either: the database was deleted on 2026-11-27.
+
+**NOT DONE:** `origin/main` on GitHub still holds the old history. GitHub also still serves commits from the 2026-11-27 email rewrite when asked by hash, checked on 2026-12-03 for three hashes; they show the old author email. A force push does not remove such commits. The operator decides how to publish: a new repository, or a GitHub Support request to purge the old commits before the visibility changes.
+
+**OEC:** none. No application code, runtime configuration or guardrail changed.
+
+**PROVENANCE:** recorded by a Claude session on 2026-12-03, from the filter-repo commit map, a search of every object in the rewritten repository, and GitHub API reads of the old hashes.
