@@ -25,11 +25,11 @@ Verified by the recovery session through the Coolify API, its audit log and SSH 
   - the operator reports that the MarketDump API keys are revoked at their providers, including the real (non-demo) Bybit pair and the AI keys; not verified by an agent;
   - the only keys still in use on the host belong to TgSummary;
   - root password SSH is off: the host offers `publickey` only, verified at about 13:15Z.
+- **Repository, 2026-12-03:** `turik2304/MarketDump` is public since 13:42Z. It is a new repository that holds only the scrubbed history (ledger: PROJECT CLOSE ADDENDUM 5 and 6).
 
 ## Next action
 
-1. Operator: switch `turik2304/MarketDump` to public when ready. It is a new private repository that holds only the scrubbed history (ledger: PROJECT CLOSE ADDENDUM 5).
-2. Keep `turik2304/MarketDump-old` private. It holds the old history, with the host IP address, the Coolify IDs and the old author email. Its Coolify deploy key and webhook are still attached and can be removed.
+1. Keep `turik2304/MarketDump-old` private. It holds the old history, with the host IP address, the Coolify IDs and the old author email. Its Coolify deploy key and webhook are still attached and can be removed.
 
 ## Hard rails
 

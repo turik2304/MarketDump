@@ -811,3 +811,18 @@ Connected networks and Docker cleanup were excluded, so built images may remain 
 **OEC:** none. No code, configuration in the repository or guardrail changed.
 
 **PROVENANCE:** recorded by a Claude session on 2026-12-03, from the GitHub API results and git output it observed while taking these actions.
+
+## PROJECT CLOSE ADDENDUM 6 - repository made public (2026-12-03; operator instruction; no result-bearing run)
+
+**DONE:** At 13:42Z, on the operator's instruction, the repository `turik2304/MarketDump` was switched from private to public, at tip `7ccff1f`. Nothing else changes: no loop is registered, and the project stays closed.
+
+**CHECKED WITHOUT A LOGIN, directly after the switch:**
+  - the repository and its README answer 200;
+  - `turik2304/MarketDump-old` answers 404, through the API and on the web;
+  - three hashes from the old history do not resolve in the public repository (422 through the API, 404 on the web).
+
+**NOT DONE:** the public repository has no licence file, and GitHub secret scanning is off for it. `MarketDump-old` still carries the Coolify deploy key and webhook.
+
+**OEC:** none. No code, configuration in the repository or guardrail changed.
+
+**PROVENANCE:** recorded by a Claude session on 2026-12-03, from the GitHub API and HTTP results it observed while taking this action.
