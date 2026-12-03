@@ -778,3 +778,17 @@ The Loop-35 Codex-flagged "one thing that could reopen aggregation": a full coun
 **OEC:** none. No application code, runtime configuration or guardrail changed.
 
 **PROVENANCE:** recorded by a Claude session on 2026-12-03, from the filter-repo commit map, a search of every object in the rewritten repository, and GitHub API reads of the old hashes.
+
+## PROJECT CLOSE ADDENDUM 4 - Coolify application deleted (2026-12-03; operator instruction; no result-bearing run)
+
+**DONE:** At about 13:30Z, the stopped `marketdump` application (`<APP_UUID>`) was deleted through the Coolify API, on the operator's instruction. The delete removed:
+  - the application resource, its deployment history and its link to the GitHub repository;
+  - its 62 environment entries, production and preview, including the revoked Bybit keys and the database password;
+  - its two volumes, `marketdump-logs` and `marketdump-reports`.
+Connected networks and Docker cleanup were excluded, so built images may remain on the host. After the delete, Coolify answers "not found" for the application, and TgSummary on the same host reports `running:healthy`.
+
+**LEFT IN COOLIFY:** the empty `MarketDump` project.
+
+**OEC:** none. No code, configuration in the repository or guardrail changed.
+
+**PROVENANCE:** recorded by a Claude session on 2026-12-03, from the Coolify API results it observed while taking this action.

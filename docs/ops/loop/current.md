@@ -17,7 +17,7 @@
 
 Verified by the recovery session through the Coolify API, its audit log and SSH reads of the host (ledger: PROJECT CLOSE ADDENDUM 1):
 
-- **Application:** `marketdump` stopped at 14:45Z. No container exists, and the Coolify resource remains, stopped. Auto-deploy on push to `main` was turned off at 14:47Z; the audit log records the change, but the API cannot read the value back.
+- **Application:** `marketdump` stopped at 14:45Z. The Coolify resource and its volumes were deleted on 2026-12-03 (ledger: PROJECT CLOSE ADDENDUM 4). Auto-deploy on push to `main` was turned off at 14:47Z; the audit log records the change, but the API cannot read the value back.
 - **Database:** `marketdump-db` and its 28 GB volume were deleted at 15:12Z.
 - **Backups:** every file in the database's backup folder was deleted. Two full dumps (2026-11-03, and one taken today) were read back completely before deletion, but never restored into a database. They now sit only in the operator's macOS Trash.
 - **Host:** 36 GB of the 48 GB disk is free. TgSummary still runs there.
@@ -28,8 +28,7 @@ Verified by the recovery session through the Coolify API, its audit log and SSH 
 
 ## Next action
 
-1. Optional: delete the stopped `marketdump` application in Coolify. A restart would need a new database and would start from empty tables.
-2. Before the repository goes public: the host IP address and Coolify IDs are gone from the local history (ledger: PROJECT CLOSE ADDENDUM 3). `origin/main` still holds the old history, and GitHub still serves old commits by hash. Publish through a new repository, or ask GitHub Support to purge the old commits before the visibility changes.
+1. Before the repository goes public: the host IP address and Coolify IDs are gone from the local history (ledger: PROJECT CLOSE ADDENDUM 3). `origin/main` still holds the old history, and GitHub still serves old commits by hash. Publish through a new repository, or ask GitHub Support to purge the old commits before the visibility changes.
 
 ## Hard rails
 
