@@ -826,3 +826,13 @@ Connected networks and Docker cleanup were excluded, so built images may remain 
 **OEC:** none. No code, configuration in the repository or guardrail changed.
 
 **PROVENANCE:** recorded by a Claude session on 2026-12-03, from the GitHub API and HTTP results it observed while taking this action.
+
+## PROJECT CLOSE ADDENDUM 7 - old GitHub repository deleted (2026-12-03; operator action; no result-bearing run)
+
+**DONE:** The operator deleted `turik2304/MarketDump-old` on GitHub. Its Coolify deploy key and webhook went with it. At 13:55Z, the GitHub API answered 404 for that repository by name and by ID, and the account listed one repository with the MarketDump name: the public one.
+
+**CLEANUP AFTER THE DELETE:** the remote `old` was removed from the operator's checkout, and the session's scratch copies of the old history were deleted. No copy of the unscrubbed history was kept on purpose. GitHub can restore a deleted repository for a limited time.
+
+**OEC:** none. No code, configuration in the repository or guardrail changed.
+
+**PROVENANCE:** recorded by a Claude session on 2026-12-03. The delete is the operator's report; the 404 answers are from GitHub API reads by this session.
