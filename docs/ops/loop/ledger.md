@@ -792,3 +792,22 @@ Connected networks and Docker cleanup were excluded, so built images may remain 
 **OEC:** none. No code, configuration in the repository or guardrail changed.
 
 **PROVENANCE:** recorded by a Claude session on 2026-12-03, from the Coolify API results it observed while taking this action.
+
+## PROJECT CLOSE ADDENDUM 5 - scrubbed history pushed to a new private GitHub repository (2026-12-03; operator instruction; no result-bearing run)
+
+**CONTEXT:** ADDENDUM 3 left the publishing route to the operator. The operator chose a new repository.
+
+**DONE (2026-12-03, about 13:40Z):**
+(a) The existing GitHub repository was renamed from `turik2304/MarketDump` to `turik2304/MarketDump-old`. It stays private and keeps the old history.
+(b) A new private repository `turik2304/MarketDump` was created. It is not a fork, so it shares no objects with the old one.
+(c) `main` was pushed to the new repository at `5eb363b`. In the operator's checkout, `origin` now points at the new repository and the remote `old` at the renamed one.
+
+**CHECKED BEFORE THE PUSH:** a clone of `main` alone (194 commits) was searched object by object, including the build outputs committed in `b3df8c9`. It contains no host IP address, no Coolify ID, no credential and no author email other than the current one. gitleaks reports two hits, both placeholder values in ADR-002 and ADR-004. A Gradle build from that clone succeeded.
+
+**CHECKED AFTER THE PUSH:** GitHub reports the same tip hash as the local `main`. The new repository has one branch, no deploy keys and no webhooks. Four hashes from the old history return "No commit found" there. One of them was also asked from `MarketDump-old`, where it still resolves.
+
+**NOT DONE:** the new repository is still private; the operator switches it to public. `MarketDump-old` still carries the Coolify deploy key and webhook. It must stay private: it holds the host IP address, the Coolify IDs and commits with the old author email.
+
+**OEC:** none. No code, configuration in the repository or guardrail changed.
+
+**PROVENANCE:** recorded by a Claude session on 2026-12-03, from the GitHub API results and git output it observed while taking these actions.

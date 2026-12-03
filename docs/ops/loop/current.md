@@ -28,7 +28,8 @@ Verified by the recovery session through the Coolify API, its audit log and SSH 
 
 ## Next action
 
-1. Before the repository goes public: the host IP address and Coolify IDs are gone from the local history (ledger: PROJECT CLOSE ADDENDUM 3). `origin/main` still holds the old history, and GitHub still serves old commits by hash. Publish through a new repository, or ask GitHub Support to purge the old commits before the visibility changes.
+1. Operator: switch `turik2304/MarketDump` to public when ready. It is a new private repository that holds only the scrubbed history (ledger: PROJECT CLOSE ADDENDUM 5).
+2. Keep `turik2304/MarketDump-old` private. It holds the old history, with the host IP address, the Coolify IDs and the old author email. Its Coolify deploy key and webhook are still attached and can be removed.
 
 ## Hard rails
 
