@@ -46,7 +46,7 @@ result-bearing run is the registration.
 - **`TERMINAL RUN INVALID`** (population/maturity/mixed-key/parity/artifact): NOT an economic fail —
   nothing was exposed. Fix the stated integrity cause; a contaminated cohort requires a NEW untouched
   560-row block (new anchor, addendum-recorded).
-- **`GATE_B2_PASS_PENDING_GATE_A`**: freeze the arm; Gate A maker-fill on it (registered `2e724cc`
+- **`GATE_B2_PASS_PENDING_GATE_A`**: freeze the arm; Gate A maker-fill on it (registered `2431b61`
   bars: ≥20 fills, netR>0, PF≥1.3, paired Δ≥0, fill-gap ≤10.0pp, DD ≤+1.5R, TP-taker sensitivity)
   with a NEW prediction commit BEFORE that run. PASS+PASS ⇒ propose **Flip 1** to the operator
   (`MARKETDUMP_DIRECTION_SOURCE=trend`, single env var; TREND ignores the AI cap — $0 AI engine).

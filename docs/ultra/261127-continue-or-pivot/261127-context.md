@@ -201,7 +201,7 @@ AI call reliability: of 4,173 calls, 4,023 succeeded, 78 returned malformed resp
 - The 03:00 UTC nightly backup (about 1.2 GB) will likely fill the disk again.
 
 **Deployed code.**
-- The running image is the Java 21 build from the pre-rewrite commit `32e6ce4` (now `0653d17`), so Java 21 reached production at some point after 2026-08-26 without a ledger entry.
+- The running image is the Java 21 build from the pre-rewrite commit `32e6ce4` (now `ef6d2b5`), so Java 21 reached production at some point after 2026-08-26 without a ledger entry.
 - Today's push of the rewritten history triggered a deploy. That deploy failed because the database was down, and Coolify rolled back to the same Java 21 image.
 
 **Security and access.**

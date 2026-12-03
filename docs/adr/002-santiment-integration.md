@@ -328,7 +328,7 @@ Per metric/slug. 5 failures → open 30 minutes → auto-recover.
 | `CompositeSignalDetector` (6 rules + calibration) | ✅ Implemented |
 | `SantimentCollectorImpl` | ✅ Implemented |
 | `SantimentModule` (Koin DI) | ✅ Implemented |
-| 429 / reset-window backoff (propagated from custom queries) | ✅ Implemented (`9e3e9e5`/`62242de`/`64fbebe`) |
+| 429 / reset-window backoff (propagated from custom queries) | ✅ Implemented (`1bcd954`/`cd97ee5`/`64fbebe`) |
 | Slug bridge + monthly-quota state (CAS month latch) + quota telemetry | ✅ Implemented (`6eccd93`/`64fbebe`/`54680a7`) |
 | Metric renames (deprecated → current Santiment IDs) | ✅ Implemented (`5315792`/`358e61f`) |
 | Cross-frequency signal snapshot + data-driven funding thresholds | ✅ Implemented (`ab6d8e5`) |

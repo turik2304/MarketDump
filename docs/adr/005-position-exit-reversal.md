@@ -299,9 +299,9 @@ sequenceDiagram
 | `DecisionEngineImpl` position-aware branch (Phase 1a) | ✅ Implemented (commit `f6297c8`) |
 | `ReversalGuard` (Phase 1b) | ✅ Implemented (commit `fb7d412`) |
 | Directional fallback policy §4.7 in `RiskManagerImpl` | ✅ Implemented (Phase 1b) |
-| Outcome capture for §4.4 baseline replay (Phase 2a) | ✅ Implemented (`b0f576c` — `OutcomeReconciliationWorker`); capture hardened C.P0′→C.P1 (`f5dbdab`→`37feac3`, see ADR-003 §11.4) |
-| Volatility-adaptive (ATR) exits + backtest gate (C.P0) | ✅ Shipped (`34a34c7`, enabled DEMO) — geometry & tuning policy in [ADR-006](006-adaptive-exit-tuning.md) |
-| NonAction counterfactual scoring / OPE-lite (B.P0′) | ✅ Shipped (`52f14e2`) — see [ADR-006](006-adaptive-exit-tuning.md) §4.5 |
+| Outcome capture for §4.4 baseline replay (Phase 2a) | ✅ Implemented (`b0f576c` — `OutcomeReconciliationWorker`); capture hardened C.P0′→C.P1 (`84702d9`→`00169e6`, see ADR-003 §11.4) |
+| Volatility-adaptive (ATR) exits + backtest gate (C.P0) | ✅ Shipped (`b55ced6`, enabled DEMO) — geometry & tuning policy in [ADR-006](006-adaptive-exit-tuning.md) |
+| NonAction counterfactual scoring / OPE-lite (B.P0′) | ✅ Shipped (`acd2754`) — see [ADR-006](006-adaptive-exit-tuning.md) §4.5 |
 | Auto-disable triggers §4.4 (5 triggers + `reversalChurnLimitPerWeek`) | 🔲 Phase 1c |
 | Multi-cycle confirmation (`reversalConfirmationCycles > 1`) | 🔲 Phase 1c |
 | Shadow → Active paper promotion (§4.6) | 🔲 Pending: 14 days + 20 hypothetical closes across 3 symbols |

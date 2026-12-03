@@ -505,7 +505,7 @@ adjustedConfidence = clamp(target, 0.0, 1.0) subject to:
 #### 11.5.6 Cold-Start and Retrieval Evaluation
 
 - **Cold-start mitigation** — Seed knowledge base with backtested decisions before paper trading phase.
-- **Retrieval evaluation** — Before using retrieved context in live decisions, run offline evaluation: measure whether retrieved cases actually improve decision quality vs no-retrieval baseline. Add BM25/full-text search only if evaluation shows token-sensitive retrieval misses. **Realized in eval-only form by B.P0′ NonAction OPE** (`NonActionScoringWorker`, `52f14e2`) — counterfactual scoring of rejected decisions over real forward klines; see [ADR-006](006-adaptive-exit-tuning.md) §4.5.
+- **Retrieval evaluation** — Before using retrieved context in live decisions, run offline evaluation: measure whether retrieved cases actually improve decision quality vs no-retrieval baseline. Add BM25/full-text search only if evaluation shows token-sensitive retrieval misses. **Realized in eval-only form by B.P0′ NonAction OPE** (`NonActionScoringWorker`, `acd2754`) — counterfactual scoring of rejected decisions over real forward klines; see [ADR-006](006-adaptive-exit-tuning.md) §4.5.
 
 #### 11.5.7 Exit-Parameter Calibration (scope boundary)
 
@@ -644,11 +644,11 @@ When live trading: max 30% of total capital on exchange at any time. Profits swe
 | Deliverable | Status |
 |-------------|--------|
 | Hybrid retrieval (SQL + pgvector) | 🔲 Planned (RAG / KnowledgeRetriever still unbuilt) |
-| Outcome tracking + feedback loop | ✅ Shipped + hardened (`b0f576c` foundation; C.P0′→C.P1 capture hardening `f5dbdab`→`37feac3` — see ADR-003 §11.4). `AppConfig.calibrationDecisionsAfter` excludes stub-era outcomes from learning. |
+| Outcome tracking + feedback loop | ✅ Shipped + hardened (`b0f576c` foundation; C.P0′→C.P1 capture hardening `84702d9`→`00169e6` — see ADR-003 §11.4). `AppConfig.calibrationDecisionsAfter` excludes stub-era outcomes from learning. |
 | Signal weight calibration | ✅ Shipped (Phase 3a, `972223e`) — durable contract §11.5.1 gating + §11.5.3 formula. |
 | Model trust evolution | ✅ Shipped (Phase 3a, `972223e`) — durable contract §11.5.2 + weighted-consensus semantics. |
-| Backtesting framework | ✅ Shipped (eval-only): `ExitRuleBacktestRunner` (`34a34c7`, lookahead-free ATR pre-check) + B.P0′ NonAction OPE (`52f14e2`). See [ADR-006](006-adaptive-exit-tuning.md). |
-| Adaptive (ATR) exits + tuning policy | ✅ Exits shipped (`34a34c7`, enabled DEMO); tuning policy governed by [ADR-006](006-adaptive-exit-tuning.md). |
+| Backtesting framework | ✅ Shipped (eval-only): `ExitRuleBacktestRunner` (`b55ced6`, lookahead-free ATR pre-check) + B.P0′ NonAction OPE (`acd2754`). See [ADR-006](006-adaptive-exit-tuning.md). |
+| Adaptive (ATR) exits + tuning policy | ✅ Exits shipped (`b55ced6`, enabled DEMO); tuning policy governed by [ADR-006](006-adaptive-exit-tuning.md). |
 
 **Milestone:** System learns from past decisions and improves over time.
 

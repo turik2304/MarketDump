@@ -11,7 +11,7 @@ run was already refused once, 07-13 — ledger §"Gate-A threshold REGISTRATION"
 
 ## Sealed cohort (pre-declared here; no discretion on run day)
 
-- `--cohort-from=1783765243000` (2026-07-11T10:20:43Z — the `324da44` dark deploy)
+- `--cohort-from=1783765243000` (2026-07-11T10:20:43Z — the `3784cb7` dark deploy)
 - `--cohort-through=1784974843000` (2026-07-25T10:20:43Z — deploy + exactly 14 days)
 - Expected N ≈ 328±4 dark rows (measured pace 23.4/day; 304 @ 07-24 07:42Z). Known missingness:
   2 zero-equity-skipped cycles (07-12, 07-21) = 4 dark rows, exogenous (Bybit REST blips), ≈1.2%.
@@ -20,10 +20,10 @@ run was already refused once, 07-13 — ledger §"Gate-A threshold REGISTRATION"
 ## Sequence (all local — the gates need NO prod deploy)
 
 0. **Post-seal push (any time after 07-25 10:20:43Z, decoupled from the gates):** push the banked
-   local commits (`abca895..HEAD`). Held pre-seal deliberately — a push triggers a Coolify
+   local commits (`3932a79..HEAD`). Held pre-seal deliberately — a push triggers a Coolify
    rebuild+redeploy and would put a third image into the cohort's final day (profile re-verification
    burden for zero benefit). After deploy: checklist BOOT-1/BOOT-2; expect the NEW
-   `POSITION_RECONCILIATION_FAILED` WARN band (~1–4/day DNS) in telemetry from then on (05af066).
+   `POSITION_RECONCILIATION_FAILED` WARN band (~1–4/day DNS) in telemetry from then on (8f3d39f).
 1. **Final accrual check:** re-run checklist WEEK-1-1 SQL for the sealed window; confirm final N,
    `dark_reason_rows` ≤ ~1 (the known 07-19 ETH row), `dark_priceless` = 0.
 2. **Predictions FIRST (registered: values at run time, committed BEFORE any result-bearing run).**
@@ -45,7 +45,7 @@ run was already refused once, 07-13 — ledger §"Gate-A threshold REGISTRATION"
    ```
    ./gradlew :app:decisionReplay --args='--mode=maker-fill --prediction="<P4 one-liner>" --profile=docs/ops/loop/profiles/prod-2026-07-dark-cohort.profile --cohort-from=1783765243000 --cohort-through=1784974843000 --trend-variant=<FROZEN> --trend-floor=<FROZEN> --tick-sizes=BTCUSDT:0.1,ETHUSDT:0.01 --quote-timeout-seconds=180 --max-requotes=3 --max-chase-bps=25 --max-signal-age-seconds=900'
    ```
-   Registered bars (`2e724cc`, pre-result): fill-gap ≤ 10.0pp, DD-regression ≤ 1.5R.
+   Registered bars (`2431b61`, pre-result): fill-gap ≤ 10.0pp, DD-regression ≤ 1.5R.
 6. **Outcomes (pre-committed):**
    - PASS + PASS → ledger results → propose **Flip 1** to operator (`MARKETDUMP_DIRECTION_SOURCE=trend`,
      single env var, independently revertible; observe ≥1wk + shadow-maker trace per the ladder).
