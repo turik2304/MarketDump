@@ -21,17 +21,15 @@ Verified by the recovery session through the Coolify API, its audit log and SSH 
 - **Database:** `marketdump-db` and its 28 GB volume were deleted at 15:12Z.
 - **Backups:** every file in the database's backup folder was deleted. Two full dumps (2026-11-03, and one taken today) were read back completely before deletion, but never restored into a database. They now sit only in the operator's macOS Trash.
 - **Host:** 36 GB of the 48 GB disk is free. TgSummary still runs there.
-- **Credentials:** from the dossier (section 8) and not re-verified:
-  - real (non-demo) Bybit keys are present in both Coolify scopes;
-  - the host accepts root password SSH;
-  - the AI keys are removed from Coolify, and provider-side revocation is unconfirmed.
+- **Credentials, updated 2026-12-03** (ledger: PROJECT CLOSE ADDENDUM 2):
+  - the operator reports that the MarketDump API keys are revoked at their providers, including the real (non-demo) Bybit pair and the AI keys; not verified by an agent;
+  - the only keys still in use on the host belong to TgSummary;
+  - root password SSH is off: the host offers `publickey` only, verified at about 13:15Z.
 
 ## Next action
 
-1. Operator: decide the fate of the real Bybit keys. If nothing else uses them, revoke them at Bybit; removing the Coolify entries alone does not. Agents do not touch Bybit credentials.
-2. Revoke the AI keys at the providers (PARK-3, carried over) and turn off root password SSH.
-3. Optional: delete the stopped `marketdump` application in Coolify. A restart would need a new database and would start from empty tables.
-4. Commit these doc changes and the research folder. A push no longer deploys while auto-deploy stays off.
+1. Optional: delete the stopped `marketdump` application in Coolify. A restart would need a new database and would start from empty tables.
+2. Before the repository goes public: the docs still name the host's IP address and Coolify resource IDs, in the current files and in git history. Decide whether to remove them.
 
 ## Hard rails
 

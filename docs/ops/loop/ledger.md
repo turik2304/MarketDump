@@ -740,3 +740,26 @@ The Loop-35 Codex-flagged "one thing that could reopen aggregation": a full coun
 **OEC:** none. No code, configuration in the repository or guardrail changed.
 
 **PROVENANCE:** recorded by the production-recovery session (Claude) on 2026-11-27 at about 15:20Z, from the tool results and audit events it observed while taking these actions.
+
+## PROJECT CLOSE ADDENDUM 2 - API keys revoked; root password SSH turned off (2026-12-03; operator actions; no result-bearing run)
+
+**CONTEXT:** Records PROJECT CLOSE open items (4) and (5), which ADDENDUM 1 left open. The operator did this work while preparing the repository for a possible public release.
+
+**DONE:**
+(a) API keys, reported by the operator and NOT verified by an agent: the MarketDump API keys are revoked at their providers. This includes the real (non-demo) Bybit pair and the AI provider keys. The only keys still in use on the host belong to TgSummary. Coolify entries that still hold the revoked values were not checked.
+(b) Root password SSH, verified on 2026-12-03 at about 13:15Z:
+  - Before: a login attempt with no credentials got `Permission denied (publickey,password)`.
+  - Key login as root with the operator's key worked before the change.
+  - The operator wrote `/etc/ssh/sshd_config.d/00-no-password.conf` with `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `PermitRootLogin prohibit-password`, then reloaded sshd after `sshd -t` passed.
+  - The effective configuration (`sshd -T`) read back `passwordauthentication no`, `kbdinteractiveauthentication no` and `permitrootlogin without-password`.
+  - After: a login attempt with no credentials got `Permission denied (publickey)`. Key login as root worked again after the reload.
+
+**OPEN ITEMS OF PROJECT CLOSE, STATUS:**
+(4) Done by the operator: (a).
+(5) Done: AI key revocation by the operator, (a); root password SSH, (b).
+
+**LEFT:** the stopped `marketdump` application resource in Coolify. Deleting it stays optional.
+
+**OEC:** none. No code, configuration in the repository or guardrail changed.
+
+**PROVENANCE:** recorded by a Claude session on 2026-12-03 at about 13:20Z. Item (a) is the operator's report. Item (b) comes from the operator's terminal output and an SSH probe that this session ran without logging in.
